@@ -1,38 +1,38 @@
 // swift-tools-version: 5.10
-// Stryx -- a wise open-source patching tool for Windows games on Apple Silicon.
+// Athena Patch Project -- Athena Patch Interface (library + headless CLI) and Athena Patch Client (macOS SwiftUI app).
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import PackageDescription
 
 let package = Package(
-    name: "Stryx",
+    name: "AthenaPatchProject",
     platforms: [
         .macOS(.v14),
     ],
     products: [
-        .library(name: "StryxCore", targets: ["StryxCore"]),
-        .executable(name: "stryx", targets: ["StryxCLI"]),
-        .executable(name: "StryxApp", targets: ["StryxApp"]),
+        .library(name: "AthenaPatchInterface", targets: ["AthenaPatchInterface"]),
+        .executable(name: "athena-patch", targets: ["AthenaPatchCLI"]),
+        .executable(name: "AthenaPatchClient", targets: ["AthenaPatchClient"]),
     ],
     targets: [
         .target(
-            name: "StryxCore",
-            path: "Sources/StryxCore"
+            name: "AthenaPatchInterface",
+            path: "Sources/AthenaPatchInterface"
         ),
         .executableTarget(
-            name: "StryxCLI",
-            dependencies: ["StryxCore"],
-            path: "Sources/StryxCLI"
+            name: "AthenaPatchCLI",
+            dependencies: ["AthenaPatchInterface"],
+            path: "Sources/AthenaPatchCLI"
         ),
         .executableTarget(
-            name: "StryxApp",
-            dependencies: ["StryxCore"],
-            path: "Sources/StryxApp"
+            name: "AthenaPatchClient",
+            dependencies: ["AthenaPatchInterface"],
+            path: "Sources/AthenaPatchClient"
         ),
         .testTarget(
-            name: "StryxCoreTests",
-            dependencies: ["StryxCore"],
-            path: "Tests/StryxCoreTests"
+            name: "AthenaPatchInterfaceTests",
+            dependencies: ["AthenaPatchInterface"],
+            path: "Tests/AthenaPatchInterfaceTests"
         ),
     ]
 )

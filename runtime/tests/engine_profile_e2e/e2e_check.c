@@ -1,5 +1,5 @@
-// e2e_check.c -- Target process verifying mgf-engine.dylib dyld constructor applies Stryx .env profiles.
-// Part of Stryx -- https://github.com/prsloan/Stryx
+// e2e_check.c -- Target process verifying mgf-engine.dylib dyld constructor applies Athena Patch .env profiles.
+// Part of Athena Patch -- https://github.com/prsloan/AthenaPatchProject
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <stdio.h>
@@ -28,7 +28,7 @@ int main(void)
     expect_env("D3DM_SUPPORT_DXR", "1");
 
     if (fail == 0) {
-        printf("PASS: mgf-engine.dylib dyld constructor applied Stryx profile cleanly (5/5)\n");
+        printf("PASS: mgf-engine.dylib dyld constructor applied Athena Patch profile cleanly (5/5)\n");
         return 0;
     }
     return 1;
