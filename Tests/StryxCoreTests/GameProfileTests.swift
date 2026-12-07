@@ -102,6 +102,28 @@ final class GameProfileTests: XCTestCase {
         XCTAssertEqual(HardwareProfile.parseChipFamily(from: "Intel Core i9"), .unknown)
     }
 
+    func testManifestValidationEnforcesGameContractInvariants() {
+        let invalid = GameManifest(
+            id: "Bad_ID",
+            title: " ",
+            steamAppId: 123,
+            executable: "",
+            supportTier: .testing,
+            graphicsBackend: "D3DMetal",
+            summary: "broken",
+            strategy: .declarative,
+            payloads: [],
+            defaultEnv: ["1BAD": "x"]
+        )
+        XCTAssertThrowsError(try invalid.validate()) { error in
+            guard let err = error as? ManifestValidationError else {
+                XCTFail("Expected ManifestValidationError, got \(error)")
+                return
+            }
+            XCTAssertEqual(err.issues.count, 5)
+        }
+    }
+
     private func loadRepoManifest(_ filename: String) throws -> GameManifest {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // StryxCoreTests

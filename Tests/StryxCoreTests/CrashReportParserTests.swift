@@ -66,4 +66,21 @@ final class CrashReportParserTests: XCTestCase {
         let summary = CrashReportParser.parseForzaXML(xml)
         XCTAssertTrue(summary.diagnosis.contains("0x887A0005"))
     }
+
+    func testDiagnosticEngineDispatchesForzaAndIgnoresUnknownLogs() throws {
+        let engine = CrashDiagnosticEngine.default()
+        let xml = """
+        <CrashReport>
+            <REASON_INFO Value="FHE21 (0x800705AA)"/>
+            <D3D_HR_ERROR Value="0x00000000"/>
+            <UserConfig_RTReflectionQuality Value="Off"/>
+        </CrashReport>
+        """
+        let diag = try XCTUnwrap(engine.diagnose(fileName: "CrashReport.xml", content: xml))
+        XCTAssertEqual(diag.engineName, "ForzaTech")
+        XCTAssertTrue(diag.headline.contains("0x800705AA"))
+        XCTAssertEqual(diag.details["reasonInfo"], "FHE21 (0x800705AA)")
+
+        XCTAssertNil(engine.diagnose(fileName: "random.log", content: "nothing here"))
+    }
 }

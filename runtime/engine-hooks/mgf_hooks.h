@@ -25,7 +25,7 @@
 #define MGF_HOOKS_H
 
 #include <dlfcn.h>
-#include "../../app/notproton-plugins/notproton_plugin.h"
+#include "../common/notproton_plugin.h"
 
 #include <mach-o/loader.h>
 #include <stdint.h>

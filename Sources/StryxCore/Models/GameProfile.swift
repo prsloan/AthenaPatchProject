@@ -114,16 +114,28 @@ public struct GameProfile: Equatable, Sendable {
     }
 }
 
+public struct ProfileResolution: Equatable, Sendable {
+    public let profile: GameProfile
+    public let appliedRuleIds: [String]
+
+    public init(profile: GameProfile, appliedRuleIds: [String]) {
+        self.profile = profile
+        self.appliedRuleIds = appliedRuleIds
+    }
+}
+
+/// Strategy protocol for resolving a game's hardware-tailored recommended runtime profile (DIP/OCP).
+public protocol ProfileResolving: Sendable {
+    func resolve(for manifest: GameManifest, hardware: HardwareProfile) -> ProfileResolution
+}
+
 /// Computes the hardware-aware recommended runtime profile for a game manifest.
-public struct HardwarePresetResolver: Sendable {
+public struct HardwarePresetResolver: ProfileResolving {
     public init() {}
 
-    public struct Resolution: Equatable, Sendable {
-        public let profile: GameProfile
-        public let appliedRuleIds: [String]
-    }
+    public typealias Resolution = ProfileResolution
 
-    public func resolve(for manifest: GameManifest, hardware: HardwareProfile) -> Resolution {
+    public func resolve(for manifest: GameManifest, hardware: HardwareProfile) -> ProfileResolution {
         var merged = manifest.defaultEnv
         var applied: [String] = []
         for rule in manifest.hardwareRules where rule.matches(hardware) {
@@ -133,6 +145,6 @@ public struct HardwarePresetResolver: Sendable {
             }
         }
         let appId = manifest.steamAppId ?? 0
-        return Resolution(profile: GameProfile(appId: appId, values: merged), appliedRuleIds: applied)
+        return ProfileResolution(profile: GameProfile(appId: appId, values: merged), appliedRuleIds: applied)
     }
 }

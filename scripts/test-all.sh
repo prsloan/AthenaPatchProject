@@ -5,16 +5,19 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-echo "==> [1/4] SwiftPM unit tests (StryxCoreTests, -warnings-as-errors)"
+echo "==> [1/5] SwiftPM unit tests (StryxCoreTests, -warnings-as-errors)"
 swift test -Xswiftc -warnings-as-errors
 
-echo "==> [2/4] Native C ASan/UBSan tests (runtime/common/profile_loader.h)"
+echo "==> [2/5] Native C ASan/UBSan tests (runtime/common/profile_loader.h)"
 bash runtime/tests/profile_loader/run.sh
 
-echo "==> [3/4] Declarative game manifest schema validation"
+echo "==> [3/5] Universal mgf-engine.dylib build + dyld E2E profile test"
+bash runtime/tests/engine_profile_e2e/run.sh
+
+echo "==> [4/5] Declarative game manifest schema validation"
 python3 scripts/validate-manifests.py
 
-echo "==> [4/4] Legacy FH6 installer options tests"
+echo "==> [5/5] Legacy FH6 installer options tests"
 python3 legacy/fixes/test-fh6-options.py
 
 RUNNER="${MGVF_CHECK_RUNNER:-$HOME/Library/Application Support/notproton/runners/crossover-27.0.0.41303-fex/CrossOver}"
