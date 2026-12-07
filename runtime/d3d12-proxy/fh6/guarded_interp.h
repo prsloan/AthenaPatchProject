@@ -30,7 +30,7 @@
 #if defined(__x86_64__) && !defined(__arm64ec__)
 
 #include <stdio.h>
-#include "../engine/rosetta-interp/mgf-x64-interp.h"
+#include "../../engine-hooks/rosetta-interp/mgf-x64-interp.h"
 
 static volatile LONG guarded_interp_active;
 static LONG guarded_interp_env_default;

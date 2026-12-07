@@ -11,11 +11,17 @@ let package = Package(
     ],
     products: [
         .library(name: "StryxCore", targets: ["StryxCore"]),
+        .executable(name: "stryx", targets: ["StryxCLI"]),
     ],
     targets: [
         .target(
             name: "StryxCore",
             path: "Sources/StryxCore"
+        ),
+        .executableTarget(
+            name: "StryxCLI",
+            dependencies: ["StryxCore"],
+            path: "Sources/StryxCLI"
         ),
         .testTarget(
             name: "StryxCoreTests",
