@@ -21,9 +21,8 @@
   ],
   "defaultEnv": {
     "WINEMSYNC": "1",
-    "D3DM_SUPPORT_DXR": "0",
     "MGF_FH6_GUARDED_INTERP": "1",
-    "MGF_FH6_ROSETTA_PACER": "60",
+    "MTL_HUD_ENABLED": "1",
     "NOTPROTON_MGF_ENGINE": "1",
     "NOTPROTON_ROSETTA_TRAP_BOOST": "1",
     "STEAM_DYLD_INSERT_LIBRARIES": ""
