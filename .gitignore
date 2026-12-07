@@ -1,0 +1,17 @@
+.DS_Store
+__pycache__/
+*.pyc
+.build/
+.swiftpm/
+*.app/
+*.dmg
+*.zip
+dist/
+runtime/build/
+# Never commit compiled runtime binaries — build via CI/Releases
+*.dll
+*.dylib
+*.exe
+*.so
+*.o
+*.a

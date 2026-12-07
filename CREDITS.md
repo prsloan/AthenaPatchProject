@@ -1,0 +1,23 @@
+# Credits & Upstream Attribution
+
+Stryx builds upon an active community of macOS gaming researchers, reverse engineers, and open-source contributors. All derived GPL-3.0 source trees retain their original license headers and provenance notes.
+
+## Upstream Projects
+
+- **MacGameFix** — [github.com/MathiasKowoll/MacGameFix](https://github.com/MathiasKowoll/MacGameFix) (GPL-3.0)
+  - Original collection of macOS CrossOver/Wine game fixes, `legacy/fixes/` shell installers, `runtime/engine-hooks/` native Wine hooks, and Forza Horizon 5/6 fix infrastructure from which Stryx originally forked before reorganizing into a standalone SwiftPM architecture.
+- **Highball (`tsshim`)** — Gauthier Piarrette ([github.com/gauthierpiarrette/highball](https://github.com/gauthierpiarrette/highball))
+  - Base D3D12 proxy architecture (`runtime/d3d12-proxy/`) and D3DMetal instrumentation.
+- **NotProton** — NotProtonNot ([github.com/NotProtonNot/NotProton](https://github.com/NotProtonNot/NotProton))
+  - Wine/CrossOver compatibility runner and plugin injection hooks (`inject.h`).
+- **fh5-crossover-steam-fix** — Andytizer ([github.com/Andytizer/fh5-crossover-steam-fix](https://github.com/Andytizer/fh5-crossover-steam-fix)) & **xvferxedd**
+  - Original Forza Horizon 5 D3D12 descriptor-stride translation (`stride.h`) and Xbox Live UDP socket workarounds.
+
+## Research & Bug Fixes
+
+- **ineshd** ([gethighball.com](https://gethighball.com))
+  - Root-cause analysis of the macOS 27 Metal narrow sparse BC texture mip bug (`highball-engine#35`) addressed by `runtime/d3d12-proxy/fh6/narrow_sparse.h`.
+- **Wine / CodeWeavers CrossOver / Apple Game Porting Toolkit (D3DMetal)**
+  - Underlying translation stack enabling DirectX 12 titles on Apple Silicon.
+
+If any attribution is missing or inaccurate, please open an issue or pull request on [prsloan/Stryx](https://github.com/prsloan/Stryx).

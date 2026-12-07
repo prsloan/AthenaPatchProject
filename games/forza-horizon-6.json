@@ -1,0 +1,82 @@
+{
+  "id": "forza-horizon-6",
+  "title": "Forza Horizon 6",
+  "steamAppId": 2483190,
+  "executable": "forzahorizon6.exe",
+  "carrierDirectory": null,
+  "supportTier": "verified",
+  "graphicsBackend": "D3DMetal 4 (D3D12)",
+  "summary": "Runs smoothly in Tokyo on Ultra (52–65 fps on M5 Pro) with fixes for SV_ShadingRate, dual-source PSOs, macOS 27 narrow sparse BC black building walls, fast guarded car-sound loading, and Rosetta exception handling.",
+  "testedHardware": [
+    "MacBook Pro M5 Pro (48 GB, macOS 27.3, CrossOver Preview 41303 Rosetta, D3DMetal 4.0b3)",
+    "MacBook Pro M4 Max (macOS 27.2, CrossOver Preview 41303 Rosetta, D3DMetal 4.0b3)"
+  ],
+  "strategy": "declarative",
+  "legacyInstaller": "install-fh6-fix.sh",
+  "payloads": [
+    {
+      "source": "d3d12-fh6.dll",
+      "destination": "d3d12.dll"
+    }
+  ],
+  "defaultEnv": {
+    "WINEMSYNC": "1",
+    "D3DM_SUPPORT_DXR": "0",
+    "MGF_FH6_GUARDED_INTERP": "1",
+    "MGF_FH6_ROSETTA_PACER": "auto",
+    "NOTPROTON_MGF_ENGINE": "1",
+    "NOTPROTON_ROSETTA_TRAP_BOOST": "1",
+    "STEAM_DYLD_INSERT_LIBRARIES": ""
+  },
+  "hardwareRules": [
+    {
+      "id": "m5-nvidia-identity",
+      "reason": "Prevents FHE21 startup crash (0x10 read AV) on Apple M5 Macs by reporting an NVIDIA RTX 4070 identity.",
+      "chipFamilies": ["m5"],
+      "env": {
+        "D3DM_VENDOR_ID": "4318",
+        "D3DM_DEVICE_ID": "10118",
+        "D3DM_DEVICE_DESCRIPTION": "NVIDIA GeForce RTX 4070"
+      }
+    },
+    {
+      "id": "macos27-narrow-sparse-bc",
+      "reason": "Promotes 1-block-wide (<= 4 px) sparse BC1-BC7 textures to committed storage so near-LOD Tokyo building walls do not turn glossy pitch-black on macOS 27.",
+      "minMacOSMajor": 27,
+      "env": {
+        "HB_TSSHIM_NARROW_SPARSE": "4"
+      }
+    },
+    {
+      "id": "low-core-thermal-cap",
+      "reason": "Caps exposed Wine worker CPUs to 8 on <= 12-core Macs to reduce heat; skipped on 14–18+ core Macs where capping starves GPU submission.",
+      "maxLogicalCores": 12,
+      "env": {
+        "WINENCPU": "8"
+      }
+    }
+  ],
+  "tips": [
+    "In-game: set VSync OFF and Frame Rate to 120 / Unlimited to avoid 14–16 ms missed-VSync stalls.",
+    "In-game: turning Controller Vibration OFF eliminates ~50 Hz synchronous corehaptics stalls while driving (reclaiming 7–10 ms/frame).",
+    "Keep Metal 4 enabled (do not set D3DM_MTL4=0); Metal 3 uses ~31% more render encoders in Tokyo.",
+    "Use a custom fan curve or cooling stand during long Ultra sessions to hold GPU Maximum performance state."
+  ],
+  "credits": [
+    {
+      "name": "Gauthier Piarrette (Highball)",
+      "url": "https://github.com/gauthierpiarrette/highball",
+      "note": "Highball tsshim D3D12 proxy base and FH6 D3DMetal measurements."
+    },
+    {
+      "name": "ineshd",
+      "url": "https://gethighball.com",
+      "note": "Root-cause diagnosis of the macOS 27 Metal narrow sparse BC texture mip bug (highball-engine#35)."
+    },
+    {
+      "name": "NotProtonNot",
+      "url": "https://github.com/NotProtonNot/NotProton",
+      "note": "Plugin injection hooks (inject.h) and NotProton compatibility runner."
+    }
+  ]
+}

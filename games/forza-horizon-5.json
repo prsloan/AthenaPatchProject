@@ -1,0 +1,38 @@
+{
+  "id": "forza-horizon-5",
+  "title": "Forza Horizon 5",
+  "steamAppId": 1551360,
+  "executable": "ForzaHorizon5.exe",
+  "carrierDirectory": null,
+  "supportTier": "playable",
+  "graphicsBackend": "D3DMetal 4 (D3D12)",
+  "summary": "Translates D3DMetal's 24-byte CBV/SRV/UAV descriptor stride to 32 bytes for ForzaTech's dynamic descriptor pool, fixes dual-source PSOs, and keeps Xbox online UDP sockets open.",
+  "testedHardware": [
+    "MacBook Pro M4 Max (CrossOver Preview 41303 Rosetta, D3DMetal 4.0b3)"
+  ],
+  "strategy": "legacyScript",
+  "legacyInstaller": "install-fh5-fix.sh",
+  "payloads": [],
+  "defaultEnv": {
+    "WINEMSYNC": "1",
+    "D3DM_VENDOR_ID": "4318",
+    "D3DM_DEVICE_ID": "10118",
+    "D3DM_DEVICE_DESCRIPTION": "NVIDIA GeForce RTX 4070"
+  },
+  "hardwareRules": [],
+  "tips": [
+    "Enable the NotProton Xbox sign-in window row on CrossOver Preview 41303."
+  ],
+  "credits": [
+    {
+      "name": "xvferxedd",
+      "url": null,
+      "note": "Original fh5-d3dmetal-fix descriptor-stride translation and Xbox UDP diagnosis."
+    },
+    {
+      "name": "Andytizer",
+      "url": "https://github.com/Andytizer/fh5-crossover-steam-fix",
+      "note": "Preserved upstream GPL-3.0 proxy source tree."
+    }
+  ]
+}
