@@ -41,6 +41,43 @@ public struct CrashDiagnosticEngine: Sendable {
         }
         return nil
     }
+
+    public func diagnoser(forEngine name: String) -> CrashDiagnosing? {
+        diagnosers.first { $0.engineName.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    /// Locates the newest crash report file for a specific `LibraryEntry` if its manifest declares
+    /// `crashReportSubpath` and the game has a Wine prefix on disk.
+    public func findLatestCrashReport(for entry: LibraryEntry) -> URL? {
+        guard let subpath = entry.manifest.crashReportSubpath,
+              let pfx = entry.installation?.compatDataPrefix else {
+            return nil
+        }
+        let base = pfx.appendingPathComponent(subpath, isDirectory: true)
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: base,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else {
+            return nil
+        }
+
+        let candidates: [URL] = items.compactMap { item in
+            if item.lastPathComponent.hasPrefix("report_") {
+                let xml = item.appendingPathComponent("CrashReport.xml")
+                return FileManager.default.fileExists(atPath: xml.path) ? xml : nil
+            }
+            if item.lastPathComponent.lowercased().contains("crashreport") {
+                return item
+            }
+            return nil
+        }
+
+        return candidates.max { a, b in
+            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return da < db
+        }
+    }
 }
 
 public struct ForzaCrashDiagnoser: CrashDiagnosing {

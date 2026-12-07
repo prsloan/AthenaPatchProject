@@ -47,6 +47,8 @@
       }
     },
     "tips": { "type": "array", "items": { "type": "string" } },
+    "crashEngine": { "type": ["string", "null"] },
+    "crashReportSubpath": { "type": ["string", "null"] },
     "credits": {
       "type": "array",
       "items": {

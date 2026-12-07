@@ -6,6 +6,8 @@
   "carrierDirectory": null,
   "supportTier": "verified",
   "graphicsBackend": "D3DMetal 4 (D3D12)",
+  "crashEngine": "ForzaTech",
+  "crashReportSubpath": "drive_c/users/steamuser/AppData/Local/ForzaHorizon6",
   "summary": "Runs smoothly in Tokyo on Ultra (52–65 fps on M5 Pro) with fixes for SV_ShadingRate, dual-source PSOs, macOS 27 narrow sparse BC black building walls, fast guarded car-sound loading, and Rosetta exception handling.",
   "testedHardware": [
     "MacBook Pro M5 Pro (48 GB, macOS 27.3, CrossOver Preview 41303 Rosetta, D3DMetal 4.0b3)",

@@ -5,16 +5,9 @@
 import AthenaPatchInterface
 import Foundation
 
-private struct DoctorCheckPayload: Codable {
-    let id: String
-    let label: String
-    let ok: Bool
-    let path: String
-}
-
 private struct DoctorOutputPayload: Codable {
     let hardware: HardwareProfile
-    let checks: [DoctorCheckPayload]
+    let checks: [ReadinessCheck]
 }
 
 private struct LibraryEntryPayload: Codable {
@@ -229,23 +222,8 @@ struct AthenaPatchCLI {
     }
 
     private static func runDoctor(engine: AthenaEngine, runtimeDir: URL, asJSON: Bool) {
-        let fs = LocalFileSystem()
-        let home = AthenaIdentity.homeDirectory()
-        let notProtonDir = home.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
-        let pluginHost = notProtonDir.appendingPathComponent("plugin-host.dylib")
-        let engineDylib = notProtonDir.appendingPathComponent("plugins/mgf-engine.dylib")
-        let sharedConf = notProtonDir.appendingPathComponent("plugins/mgf-shared.conf")
-        let fh6Payload = runtimeDir.appendingPathComponent("d3d12-fh6.dll")
-        let profilesDir = AthenaIdentity.profilesDirectory()
-
-        let checks = [
-            DoctorCheckPayload(id: "notproton", label: "NotProton support dir", ok: fs.directoryExists(at: notProtonDir), path: notProtonDir.path),
-            DoctorCheckPayload(id: "plugin-host", label: "NotProton plugin-host.dylib", ok: fs.fileExists(at: pluginHost), path: pluginHost.path),
-            DoctorCheckPayload(id: "engine-dylib", label: "NotProton mgf-engine.dylib", ok: fs.fileExists(at: engineDylib), path: engineDylib.path),
-            DoctorCheckPayload(id: "shared-conf", label: "NotProton mgf-shared.conf", ok: fs.fileExists(at: sharedConf), path: sharedConf.path),
-            DoctorCheckPayload(id: "fh6-payload", label: "Built runtime d3d12-fh6.dll", ok: fs.fileExists(at: fh6Payload), path: fh6Payload.path),
-            DoctorCheckPayload(id: "profiles", label: "AthenaPatch profiles dir", ok: fs.directoryExists(at: profilesDir), path: profilesDir.path),
-        ]
+        let checker = SystemReadinessChecker(runtimeBuildDirectory: runtimeDir)
+        let checks = checker.runChecks()
 
         if asJSON {
             try? printJSON(DoctorOutputPayload(hardware: engine.hardware, checks: checks))
@@ -254,7 +232,14 @@ struct AthenaPatchCLI {
 
         printHeader(engine: engine)
         for item in checks {
-            print("  [\(item.ok ? "OK" : "MISSING")] \(item.label): \(item.path)")
+            let tag: String
+            switch item.severity {
+            case .ok: tag = "OK"
+            case .warning: tag = "WARN"
+            case .missing: tag = "MISSING"
+            }
+            let ver = item.versionSummary.map { " (\($0))" } ?? ""
+            print("  [\(tag)] \(item.title)\(ver): \(item.detail)")
         }
     }
 

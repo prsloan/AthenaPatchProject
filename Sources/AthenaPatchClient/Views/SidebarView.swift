@@ -11,7 +11,7 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             brandHeader
                 .padding(.horizontal, 14)
-                .padding(.top, 14)
+                .padding(.top, 8)
                 .padding(.bottom, 10)
 
             searchAndFilterBar
@@ -29,11 +29,11 @@ struct SidebarView: View {
                 Section("System") {
                     Label {
                         HStack {
-                            Text("Diagnostics & Readiness")
+                            Text("System Readiness")
                             Spacer()
-                            let missing = viewModel.doctorChecks.filter { !$0.isHealthy }.count
-                            if missing > 0 {
-                                Text("\(missing)")
+                            let attention = viewModel.readinessChecks.filter { !$0.isHealthy }.count
+                            if attention > 0 {
+                                Text("\(attention)")
                                     .font(.caption2.bold())
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 1)
@@ -79,17 +79,17 @@ struct SidebarView: View {
             .frame(width: 34, height: 34)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(AthenaIdentity.clientName)
+                Text("Athena Patch")
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
-                Text("Apple Silicon Patcher")
+                Text("Apple Silicon Client")
                     .font(.caption2)
                     .foregroundStyle(AthenaTheme.muted)
             }
             Spacer()
             Button {
                 Task {
-                    viewModel.refreshDoctor()
+                    viewModel.refreshReadiness()
                     await viewModel.refreshLibrary()
                 }
             } label: {
@@ -98,7 +98,7 @@ struct SidebarView: View {
                     .foregroundStyle(AthenaTheme.muted)
             }
             .buttonStyle(.plain)
-            .help("Rescan Steam libraries and profiles")
+            .help("Rescan Steam libraries, readiness, and profiles")
         }
     }
 
