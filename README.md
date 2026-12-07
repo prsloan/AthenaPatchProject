@@ -32,7 +32,15 @@ Stryx/
 
 ## Quickstart & Testing
 
-Run the entire local verification suite (SwiftPM unit tests with `-warnings-as-errors`, C ASan/UBSan tests, declarative manifest validation, and Wine PE mock-COM tests when CrossOver is installed):
+Run the `stryx` CLI directly via SwiftPM:
+
+```bash
+swift run stryx doctor
+swift run stryx status --all
+swift run stryx apply forza-horizon-6
+```
+
+Run the entire local verification suite (SwiftPM unit tests with `-warnings-as-errors`, C ASan/UBSan tests, universal `mgf-engine.dylib` dyld E2E test, declarative manifest validation, and Wine PE mock-COM tests when CrossOver is installed):
 
 ```bash
 bash scripts/test-all.sh
@@ -43,13 +51,14 @@ Or run individual checks:
 ```bash
 swift test -Xswiftc -warnings-as-errors
 bash runtime/tests/profile_loader/run.sh
+bash runtime/tests/engine_profile_e2e/run.sh
 python3 scripts/validate-manifests.py
 ```
 
 ## Roadmap
 
 - [x] **Phase 0 / 2 — Foundation:** `StryxCore` SwiftPM engine, declarative manifest schema, `GameProfile` `.env` store, `profile_loader.h`, XCTest + C ASan/UBSan suites, GitHub Actions CI.
-- [ ] **Phase 1 — Runtime Profile Hook:** Wire `profile_loader.h` into `runtime/engine-hooks/` so per-game `.env` profiles apply automatically with empty Steam Launch Options.
+- [x] **Phase 1 — Runtime Profile Hook & CLI:** Wired `profile_loader.h` into `runtime/engine-hooks/mgf-engine.c`, added `StryxCLI` (`stryx`) and source build scripts (`scripts/build-engine.sh`, `scripts/build-fh6-d3d12.sh`), verified live end-to-end on Forza Horizon 6 (45–52 FPS in night-time Shibuya, ~92% GPU utilization, zero in-process env vars in Steam Launch Options).
 - [ ] **Phase 3 — Native macOS App (`StryxApp`):** SwiftUI app with Library + "Show unowned" catalog, unified Game Detail toggles, and built-in Crash Diagnostics.
 - [ ] **Phase 4 — Unified Runtime & Release Pipeline:** Consolidate D3D12 proxy builds into a single release workflow with Apple Developer ID signing and notarization, and ship cross-game runtime toggles (e.g., async controller haptics).
 
