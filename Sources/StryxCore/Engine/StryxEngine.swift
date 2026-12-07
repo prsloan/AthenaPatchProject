@@ -24,20 +24,25 @@ public final class StryxEngine: Sendable {
     public let profileStore: ProfileStoring
     public let coordinator: InstallCoordinator
     public let hardware: HardwareProfile
-    private let presetResolver = HardwarePresetResolver()
+    public let presetResolver: ProfileResolving
+    public let diagnostics: CrashDiagnosticEngine
 
     public init(
         catalog: GameCatalog,
         discovery: GameDiscovering,
         profileStore: ProfileStoring,
         coordinator: InstallCoordinator,
-        hardware: HardwareProfile = .current()
+        hardware: HardwareProfile = .current(),
+        presetResolver: ProfileResolving = HardwarePresetResolver(),
+        diagnostics: CrashDiagnosticEngine = .default()
     ) {
         self.catalog = catalog
         self.discovery = discovery
         self.profileStore = profileStore
         self.coordinator = coordinator
         self.hardware = hardware
+        self.presetResolver = presetResolver
+        self.diagnostics = diagnostics
     }
 
     /// Builds the library list. When `includeUnowned` is `false`, returns only locally installed

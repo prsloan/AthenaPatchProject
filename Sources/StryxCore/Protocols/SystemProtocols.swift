@@ -4,20 +4,25 @@
 import CryptoKit
 import Foundation
 
-// MARK: - Filesystem abstraction
+// MARK: - Filesystem abstraction (ISP-segregated read/write seams)
 
-public protocol FileSystemProtocol: Sendable {
+public protocol FileSystemReading: Sendable {
     func fileExists(at url: URL) -> Bool
     func directoryExists(at url: URL) -> Bool
-    func createDirectory(at url: URL) throws
     func contentsOfDirectory(at url: URL) throws -> [URL]
     func readData(at url: URL) throws -> Data
+    func sha256Hex(at url: URL) throws -> String
+}
+
+public protocol FileSystemWriting: Sendable {
+    func createDirectory(at url: URL) throws
     func writeDataAtomically(_ data: Data, to url: URL) throws
     func copyItem(from src: URL, to dst: URL) throws
     func moveItem(from src: URL, to dst: URL) throws
     func removeItem(at url: URL) throws
-    func sha256Hex(at url: URL) throws -> String
 }
+
+public typealias FileSystemProtocol = FileSystemReading & FileSystemWriting
 
 public struct LocalFileSystem: FileSystemProtocol {
     public init() {}

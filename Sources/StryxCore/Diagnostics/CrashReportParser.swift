@@ -1,7 +1,69 @@
-// StryxCore -- Diagnostics parser for ForzaTech CrashReport.xml files.
+// StryxCore -- Extensible crash diagnostics protocol and ForzaTech CrashReport.xml diagnoser.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import Foundation
+
+/// Engine-agnostic crash diagnosis returned by any registered `CrashDiagnosing` implementation.
+public struct CrashDiagnosis: Equatable, Sendable {
+    public let engineName: String
+    public let headline: String
+    public let details: [String: String]
+
+    public init(engineName: String, headline: String, details: [String: String] = [:]) {
+        self.engineName = engineName
+        self.headline = headline
+        self.details = details
+    }
+}
+
+/// Open/Closed extension seam for game-engine crash parsers (ForzaTech, UE5, Unity, RE Engine, etc.).
+public protocol CrashDiagnosing: Sendable {
+    var engineName: String { get }
+    func canDiagnose(fileName: String, content: String) -> Bool
+    func diagnose(_ content: String) -> CrashDiagnosis
+}
+
+/// Dispatches a crash log to the first matching `CrashDiagnosing` implementation.
+public struct CrashDiagnosticEngine: Sendable {
+    public let diagnosers: [CrashDiagnosing]
+
+    public init(diagnosers: [CrashDiagnosing]) {
+        self.diagnosers = diagnosers
+    }
+
+    public static func `default`() -> CrashDiagnosticEngine {
+        CrashDiagnosticEngine(diagnosers: [ForzaCrashDiagnoser()])
+    }
+
+    public func diagnose(fileName: String, content: String) -> CrashDiagnosis? {
+        for diagnoser in diagnosers where diagnoser.canDiagnose(fileName: fileName, content: content) {
+            return diagnoser.diagnose(content)
+        }
+        return nil
+    }
+}
+
+public struct ForzaCrashDiagnoser: CrashDiagnosing {
+    public let engineName = "ForzaTech"
+
+    public init() {}
+
+    public func canDiagnose(fileName: String, content: String) -> Bool {
+        fileName.lowercased().contains("crashreport") && content.contains("<CrashReport")
+    }
+
+    public func diagnose(_ content: String) -> CrashDiagnosis {
+        let summary = CrashReportParser.parseForzaXML(content)
+        var details: [String: String] = [:]
+        if let reasonInfo = summary.reasonInfo { details["reasonInfo"] = reasonInfo }
+        if let hr = summary.d3dHrError { details["d3dHrError"] = hr }
+        if let exc = summary.exception { details["exception"] = exc }
+        if let used = summary.vramUsedMB, let budget = summary.vramBudgetMB {
+            details["vram"] = "\(used) / \(budget) MB"
+        }
+        return CrashDiagnosis(engineName: engineName, headline: summary.diagnosis, details: details)
+    }
+}
 
 public struct ForzaCrashSummary: Equatable, Sendable {
     public let reason: String?

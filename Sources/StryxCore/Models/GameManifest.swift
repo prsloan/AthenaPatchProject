@@ -164,4 +164,48 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         guard let appId = steamAppId else { return nil }
         return URL(string: "https://store.steampowered.com/app/\(appId)/")
     }
+
+    /// Enforces core invariants every supported game manifest must satisfy (Swift's value-type
+    /// alternative to an abstract Game base class without requiring recompilation to add titles).
+    public func validate() throws {
+        var issues: [String] = []
+        let idValid = !id.isEmpty && id.unicodeScalars.allSatisfy { s in
+            (s >= "a" && s <= "z") || (s >= "0" && s <= "9") || s == "-"
+        }
+        if !idValid { issues.append("id '\(id)' must match ^[a-z0-9-]+$") }
+        if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { issues.append("title must not be empty") }
+        if executable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { issues.append("executable must not be empty") }
+
+        switch strategy {
+        case .declarative:
+            if payloads.isEmpty { issues.append("declarative strategy requires at least one payload") }
+        case .legacyScript:
+            if (legacyInstaller ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                issues.append("legacyScript strategy requires legacyInstaller")
+            }
+        case .notProtonPlugin:
+            break
+        }
+
+        for key in defaultEnv.keys where !GameProfile.isValidEnvKey(key) {
+            issues.append("invalid defaultEnv key '\(key)'")
+        }
+        for rule in hardwareRules {
+            for key in rule.env.keys where !GameProfile.isValidEnvKey(key) {
+                issues.append("invalid env key '\(key)' in hardwareRule '\(rule.id)'")
+            }
+        }
+        if !issues.isEmpty {
+            throw ManifestValidationError(manifestId: id, issues: issues)
+        }
+    }
+}
+
+public struct ManifestValidationError: Error, Equatable, Sendable, LocalizedError {
+    public let manifestId: String
+    public let issues: [String]
+
+    public var errorDescription: String? {
+        "Invalid manifest '\(manifestId)': \(issues.joined(separator: "; "))"
+    }
 }

@@ -25,6 +25,9 @@ jobs:
       - name: Run C profile_loader ASan/UBSan tests
         run: bash runtime/tests/profile_loader/run.sh
 
+      - name: Build universal mgf-engine.dylib and run dyld E2E profile test
+        run: bash runtime/tests/engine_profile_e2e/run.sh
+
       - name: Validate declarative game manifests
         run: python3 scripts/validate-manifests.py
 

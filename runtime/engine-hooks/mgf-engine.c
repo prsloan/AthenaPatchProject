@@ -42,6 +42,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "mgf_hooks.h"
+#include "../common/profile_loader.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -122,8 +123,15 @@ static void arm(const struct mach_header_64 *mh, intptr_t slide, const char *ima
 }
 
 __attribute__((constructor)) static void mgf_engine_init(void) {
-    const char *only = getenv("MGF_ENGINE_FIXES");
     unsigned app = this_app(), arms = 0, starts = 0;
+    if (app) {
+        int loaded = stryx_apply_profile_for_app(app);
+        if (loaded >= 0) {
+            fprintf(stderr, TAG ": app %u: loaded Stryx profile (%d env var%s applied)\n",
+                    app, loaded, loaded == 1 ? "" : "s");
+        }
+    }
+    const char *only = getenv("MGF_ENGINE_FIXES");
     for (unsigned i = 0; i < COUNT; i++) {
         wanted[i] = (only && *only) ? listed(only, FIXES[i].name) : for_app(&FIXES[i], app);
         if (!wanted[i]) continue;

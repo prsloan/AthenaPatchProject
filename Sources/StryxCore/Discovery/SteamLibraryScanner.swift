@@ -11,7 +11,7 @@ public struct GameCatalog: Sendable {
         self.manifests = manifests.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 
-    public static func load(from directory: URL, fs: FileSystemProtocol = LocalFileSystem()) throws -> GameCatalog {
+    public static func load(from directory: URL, fs: FileSystemReading = LocalFileSystem()) throws -> GameCatalog {
         guard fs.directoryExists(at: directory) else { return GameCatalog(manifests: []) }
         let decoder = JSONDecoder()
         let files = try fs.contentsOfDirectory(at: directory)
@@ -20,7 +20,9 @@ public struct GameCatalog: Sendable {
         var loaded: [GameManifest] = []
         for file in files {
             let data = try fs.readData(at: file)
-            loaded.append(try decoder.decode(GameManifest.self, from: data))
+            let manifest = try decoder.decode(GameManifest.self, from: data)
+            try manifest.validate()
+            loaded.append(manifest)
         }
         return GameCatalog(manifests: loaded)
     }
@@ -34,13 +36,13 @@ public struct GameCatalog: Sendable {
 /// without requiring Steam to be running or launching subprocesses.
 public struct SteamLibraryScanner: GameDiscovering {
     private let steamRoots: [URL]
-    private let fs: FileSystemProtocol
+    private let fs: FileSystemReading
 
     public init(
         steamRoots: [URL] = [
             StryxIdentity.homeDirectory().appendingPathComponent("Library/Application Support/Steam", isDirectory: true),
         ],
-        fs: FileSystemProtocol = LocalFileSystem()
+        fs: FileSystemReading = LocalFileSystem()
     ) {
         self.steamRoots = steamRoots
         self.fs = fs
