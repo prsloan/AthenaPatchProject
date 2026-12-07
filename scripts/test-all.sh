@@ -5,7 +5,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-echo "==> [1/5] SwiftPM unit tests (StryxCoreTests, -warnings-as-errors)"
+echo "==> [1/5] SwiftPM build (StryxCore, stryx, StryxApp) & unit tests (-warnings-as-errors)"
+swift build -Xswiftc -warnings-as-errors
 swift test -Xswiftc -warnings-as-errors
 
 echo "==> [2/5] Native C ASan/UBSan tests (runtime/common/profile_loader.h)"

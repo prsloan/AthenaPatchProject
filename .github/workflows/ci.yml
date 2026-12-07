@@ -19,6 +19,9 @@ jobs:
       - name: Swift toolchain version
         run: swift --version
 
+      - name: Build StryxApp and StryxCLI (warnings-as-errors)
+        run: swift build -Xswiftc -warnings-as-errors
+
       - name: Run StryxCore XCTest suite (warnings-as-errors)
         run: swift test --enable-test-discovery -Xswiftc -warnings-as-errors
 
