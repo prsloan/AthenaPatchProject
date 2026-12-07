@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Unified local & CI test runner for Stryx.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+echo "==> [1/4] SwiftPM unit tests (StryxCoreTests, -warnings-as-errors)"
+swift test -Xswiftc -warnings-as-errors
+
+echo "==> [2/4] Native C ASan/UBSan tests (runtime/common/profile_loader.h)"
+bash runtime/tests/profile_loader/run.sh
+
+echo "==> [3/4] Declarative game manifest schema validation"
+python3 scripts/validate-manifests.py
+
+echo "==> [4/4] Legacy FH6 installer options tests"
+python3 legacy/fixes/test-fh6-options.py
+
+RUNNER="${MGVF_CHECK_RUNNER:-$HOME/Library/Application Support/notproton/runners/crossover-27.0.0.41303-fex/CrossOver}"
+if [[ -x "$RUNNER/lib/wine/x86_64-unix/wine" ]] && [[ -f "runtime/tests/fh6-narrow-sparse/run.sh" ]]; then
+    echo "==> [Bonus] Wine PE mock-COM tests (runtime/tests/fh6-narrow-sparse)"
+    bash runtime/tests/fh6-narrow-sparse/run.sh
+fi
+
+echo "ALL STRYX CHECKS PASSED."

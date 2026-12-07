@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stryx Game Manifest",
+  "type": "object",
+  "required": ["id", "title", "executable", "supportTier", "graphicsBackend", "summary", "strategy"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+    "title": { "type": "string", "minLength": 1 },
+    "steamAppId": { "type": ["integer", "null"], "minimum": 1 },
+    "executable": { "type": "string", "minLength": 1 },
+    "carrierDirectory": { "type": ["string", "null"] },
+    "supportTier": { "type": "string", "enum": ["verified", "playable", "testing", "experimental"] },
+    "graphicsBackend": { "type": "string", "minLength": 1 },
+    "summary": { "type": "string", "minLength": 1 },
+    "testedHardware": { "type": "array", "items": { "type": "string" } },
+    "strategy": { "type": "string", "enum": ["declarative", "legacyScript", "notProtonPlugin"] },
+    "legacyInstaller": { "type": ["string", "null"] },
+    "payloads": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["source", "destination"],
+        "properties": {
+          "source": { "type": "string", "minLength": 1 },
+          "destination": { "type": "string", "minLength": 1 },
+          "sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" }
+        }
+      }
+    },
+    "defaultEnv": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "hardwareRules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "reason", "env"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "chipFamilies": { "type": ["array", "null"], "items": { "type": "string", "enum": ["m1", "m2", "m3", "m4", "m5", "unknown"] } },
+          "minMacOSMajor": { "type": ["integer", "null"], "minimum": 14 },
+          "maxLogicalCores": { "type": ["integer", "null"], "minimum": 1 },
+          "env": { "type": "object", "additionalProperties": { "type": "string" } }
+        }
+      }
+    },
+    "tips": { "type": "array", "items": { "type": "string" } },
+    "credits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "note"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "url": { "type": ["string", "null"] },
+          "note": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

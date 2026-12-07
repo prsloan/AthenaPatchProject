@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Validate all declarative games/*.json manifests against Stryx schema invariants."""
+
+import json
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+GAMES_DIR = ROOT / "games"
+SCHEMA_PATH = GAMES_DIR / "schema" / "game.schema.json"
+
+ID_RE = re.compile(r"^[a-z0-9-]+$")
+ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+TIERS = {"verified", "playable", "testing", "experimental"}
+STRATEGIES = {"declarative", "legacyScript", "notProtonPlugin"}
+CHIPS = {"m1", "m2", "m3", "m4", "m5", "unknown"}
+
+
+def validate_env_map(path: pathlib.Path, label: str, env: object, errors: list[str]) -> None:
+    if not isinstance(env, dict):
+        errors.append(f"{path.name}: {label} must be an object")
+        return
+    for k, v in env.items():
+        if not isinstance(k, str) or not ENV_KEY_RE.match(k):
+            errors.append(f"{path.name}: invalid env key {k!r} in {label}")
+        if not isinstance(v, str):
+            errors.append(f"{path.name}: env value for {k!r} in {label} must be a string")
+
+
+def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[int]) -> list[str]:
+    errors: list[str] = []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return [f"{path.name}: invalid JSON ({exc})"]
+
+    if not isinstance(data, dict):
+        return [f"{path.name}: root must be an object"]
+
+    for req in ("id", "title", "executable", "supportTier", "graphicsBackend", "summary", "strategy"):
+        if req not in data or not isinstance(data[req], str) or not data[req].strip():
+            errors.append(f"{path.name}: missing or empty string field {req!r}")
+
+    gid = data.get("id")
+    if isinstance(gid, str):
+        if not ID_RE.match(gid):
+            errors.append(f"{path.name}: id {gid!r} must match ^[a-z0-9-]+$")
+        if path.stem != gid:
+            errors.append(f"{path.name}: filename stem {path.stem!r} must match id {gid!r}")
+        if gid in seen_ids:
+            errors.append(f"{path.name}: duplicate id {gid!r}")
+        seen_ids.add(gid)
+
+    app_id = data.get("steamAppId")
+    if app_id is not None:
+        if not isinstance(app_id, int) or isinstance(app_id, bool) or app_id < 1:
+            errors.append(f"{path.name}: steamAppId must be positive integer or null")
+        elif app_id in seen_app_ids:
+            errors.append(f"{path.name}: duplicate steamAppId {app_id}")
+        else:
+            seen_app_ids.add(app_id)
+
+    if data.get("supportTier") not in TIERS:
+        errors.append(f"{path.name}: invalid supportTier {data.get('supportTier')!r}")
+
+    strategy = data.get("strategy")
+    if strategy not in STRATEGIES:
+        errors.append(f"{path.name}: invalid strategy {strategy!r}")
+
+    payloads = data.get("payloads", [])
+    if not isinstance(payloads, list):
+        errors.append(f"{path.name}: payloads must be a list")
+    else:
+        if strategy == "declarative" and len(payloads) == 0:
+            errors.append(f"{path.name}: declarative strategy must declare at least one payload")
+        for idx, item in enumerate(payloads):
+            if not isinstance(item, dict):
+                errors.append(f"{path.name}: payloads[{idx}] must be an object")
+                continue
+            for req in ("source", "destination"):
+                if not isinstance(item.get(req), str) or not item[req].strip():
+                    errors.append(f"{path.name}: payloads[{idx}].{req} must be non-empty string")
+            sha = item.get("sha256")
+            if sha is not None and (not isinstance(sha, str) or not SHA256_RE.match(sha)):
+                errors.append(f"{path.name}: payloads[{idx}].sha256 must be 64-char hex or null")
+
+    if strategy == "legacyScript":
+        legacy = data.get("legacyInstaller")
+        if not isinstance(legacy, str) or not legacy.strip():
+            errors.append(f"{path.name}: legacyScript strategy requires legacyInstaller")
+        elif not (ROOT / "legacy" / "fixes" / legacy).is_file():
+            errors.append(f"{path.name}: legacyInstaller legacy/fixes/{legacy} does not exist")
+
+    validate_env_map(path, "defaultEnv", data.get("defaultEnv", {}), errors)
+
+    rules = data.get("hardwareRules", [])
+    if not isinstance(rules, list):
+        errors.append(f"{path.name}: hardwareRules must be a list")
+    else:
+        for idx, rule in enumerate(rules):
+            if not isinstance(rule, dict):
+                errors.append(f"{path.name}: hardwareRules[{idx}] must be an object")
+                continue
+            for req in ("id", "reason"):
+                if not isinstance(rule.get(req), str) or not rule[req].strip():
+                    errors.append(f"{path.name}: hardwareRules[{idx}].{req} must be non-empty string")
+            chips = rule.get("chipFamilies")
+            if chips is not None:
+                if not isinstance(chips, list) or any(c not in CHIPS for c in chips):
+                    errors.append(f"{path.name}: hardwareRules[{idx}].chipFamilies has invalid entry")
+            validate_env_map(path, f"hardwareRules[{idx}].env", rule.get("env"), errors)
+
+    return errors
+
+
+def main() -> int:
+    # Ensure the schema itself is valid JSON.
+    json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+
+    manifests = sorted(GAMES_DIR.glob("*.json"))
+    if not manifests:
+        print("ERROR: no game manifests found in games/", file=sys.stderr)
+        return 1
+
+    all_errors: list[str] = []
+    seen_ids: set[str] = set()
+    seen_app_ids: set[int] = set()
+    for path in manifests:
+        all_errors.extend(validate_manifest(path, seen_ids, seen_app_ids))
+
+    if all_errors:
+        for err in all_errors:
+            print(f"FAIL: {err}", file=sys.stderr)
+        return 1
+
+    print(f"OK: validated {len(manifests)} Stryx game manifest(s)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
