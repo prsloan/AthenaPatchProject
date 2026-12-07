@@ -23,7 +23,7 @@
     "WINEMSYNC": "1",
     "D3DM_SUPPORT_DXR": "0",
     "MGF_FH6_GUARDED_INTERP": "1",
-    "MGF_FH6_ROSETTA_PACER": "auto",
+    "MGF_FH6_ROSETTA_PACER": "60",
     "NOTPROTON_MGF_ENGINE": "1",
     "NOTPROTON_ROSETTA_TRAP_BOOST": "1",
     "STEAM_DYLD_INSERT_LIBRARIES": ""
@@ -57,6 +57,7 @@
     }
   ],
   "tips": [
+    "Steam on macOS still injects gameoverlayrenderer.dylib even when the Steam Overlay checkbox is unchecked (only setting SteamNoOverlayUI=1). Keep STEAM_DYLD_INSERT_LIBRARIES=\"\" in Steam Launch Options to prevent overlay_shim from forcing Metal 4 frames through a Metal 3 compositing buffer.",
     "In-game: set VSync OFF and Frame Rate to 120 / Unlimited to avoid 14–16 ms missed-VSync stalls.",
     "In-game: turning Controller Vibration OFF eliminates ~50 Hz synchronous corehaptics stalls while driving (reclaiming 7–10 ms/frame).",
     "Keep Metal 4 enabled (do not set D3DM_MTL4=0); Metal 3 uses ~31% more render encoders in Tokyo.",
