@@ -3,8 +3,8 @@
 
 import Foundation
 
-/// High-level state driving clear, honest client actions (`Apply Recommended Fix`, `Up to Date`,
-/// `Sync Recommended Profile`, `Update Available`, etc.).
+/// High-level state driving clear, honest client actions (`Apply Latest Patch`, `Up to Date`,
+/// `Sync Default Profile`, `Update Available`, etc.).
 public enum PatchHealthState: Equatable, Sendable {
     case unowned
     case notPatched
@@ -14,17 +14,40 @@ public enum PatchHealthState: Equatable, Sendable {
     case error(String)
 }
 
-/// Per-game payload readiness status (checked in the game's own detail context, not global diagnostics).
+/// Live deployment status of a declarative payload inside a game's installation folder.
+public enum PayloadDeploymentState: Equatable, Sendable {
+    /// Installed in the game folder and matches the current payload SHA-256.
+    case deployed(sha256Prefix: String, hasBackup: Bool)
+    /// Not deployed in the game folder (no file at destination; stock state).
+    case notDeployed
+    /// A file is present at the destination whose SHA-256 differs from the current payload
+    /// (an outdated Athena payload when `hasBackup` is true, or an unpatched stock/different file).
+    case outdated(installedPrefix: String, availablePrefix: String, hasBackup: Bool)
+    /// The local source payload binary has not been built or downloaded yet.
+    case sourceMissing
+}
+
+/// Per-game payload status combining local source readiness and live game-folder deployment state.
 public struct PayloadAvailability: Equatable, Sendable, Identifiable {
     public var id: String { payload.source + "->" + payload.destination }
     public let payload: FilePayload
     public let isAvailable: Bool
     public let sourcePath: String
+    public let destinationPath: String?
+    public let deploymentState: PayloadDeploymentState
 
-    public init(payload: FilePayload, isAvailable: Bool, sourcePath: String) {
+    public init(
+        payload: FilePayload,
+        isAvailable: Bool,
+        sourcePath: String,
+        destinationPath: String? = nil,
+        deploymentState: PayloadDeploymentState? = nil
+    ) {
         self.payload = payload
         self.isAvailable = isAvailable
         self.sourcePath = sourcePath
+        self.destinationPath = destinationPath
+        self.deploymentState = deploymentState ?? (isAvailable ? .notDeployed : .sourceMissing)
     }
 }
 
@@ -199,18 +222,65 @@ public final class AthenaEngine: Sendable {
         )
     }
 
-    /// Checks whether all declarative payloads for a specific game are built/present locally.
+    /// Checks both local source availability and live game-folder deployment state for a game's payloads.
     public func payloadReadiness(
         for manifest: GameManifest,
+        installation: InstalledGame? = nil,
         runtimeDirectory: URL,
         fs: FileSystemReading = LocalFileSystem()
     ) -> [PayloadAvailability] {
         manifest.payloads.map { payload in
-            let url = runtimeDirectory.appendingPathComponent(payload.source)
+            let srcURL = runtimeDirectory.appendingPathComponent(payload.source)
+            let srcExists = fs.fileExists(at: srcURL)
+            let dstURL = installation?.installDirectory.appendingPathComponent(payload.destination)
+
+            guard srcExists else {
+                return PayloadAvailability(
+                    payload: payload,
+                    isAvailable: false,
+                    sourcePath: srcURL.path,
+                    destinationPath: dstURL?.path,
+                    deploymentState: .sourceMissing
+                )
+            }
+
+            guard let dstURL, fs.fileExists(at: dstURL) else {
+                return PayloadAvailability(
+                    payload: payload,
+                    isAvailable: true,
+                    sourcePath: srcURL.path,
+                    destinationPath: dstURL?.path,
+                    deploymentState: .notDeployed
+                )
+            }
+
+            let backupURL = URL(fileURLWithPath: dstURL.path + DeclarativeManifestStrategy.backupSuffix)
+            let hasBackup = fs.fileExists(at: backupURL)
+
+            let expectedHash = (payload.sha256 ?? (try? fs.sha256Hex(at: srcURL)))?.lowercased()
+            let actualHash = (try? fs.sha256Hex(at: dstURL))?.lowercased()
+
+            let state: PayloadDeploymentState
+            if let expectedHash, let actualHash {
+                if actualHash == expectedHash {
+                    state = .deployed(sha256Prefix: String(actualHash.prefix(8)), hasBackup: hasBackup)
+                } else {
+                    state = .outdated(
+                        installedPrefix: String(actualHash.prefix(8)),
+                        availablePrefix: String(expectedHash.prefix(8)),
+                        hasBackup: hasBackup
+                    )
+                }
+            } else {
+                state = .notDeployed
+            }
+
             return PayloadAvailability(
                 payload: payload,
-                isAvailable: fs.fileExists(at: url),
-                sourcePath: url.path
+                isAvailable: true,
+                sourcePath: srcURL.path,
+                destinationPath: dstURL.path,
+                deploymentState: state
             )
         }
     }

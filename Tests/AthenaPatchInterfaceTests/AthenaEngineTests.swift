@@ -100,18 +100,92 @@ final class AthenaEngineTests: XCTestCase {
         XCTAssertEqual(fh6Entry.manifest.crashEngine, "ForzaTech")
         XCTAssertNotNil(engine.diagnostics.diagnoser(forEngine: "ForzaTech"))
 
-        // 7. Payload readiness reports d3d12-fh6.dll available in runtimeDir
-        let readiness = engine.payloadReadiness(for: fh6Entry.manifest, runtimeDirectory: runtimeDir)
-        XCTAssertEqual(readiness.count, 1)
-        XCTAssertTrue(readiness[0].isAvailable)
+        // 7. Payload readiness reflects live deployment in the game folder (deployed while patched)
+        let deployedReadiness = engine.payloadReadiness(
+            for: fh6Entry.manifest,
+            installation: fh6Entry.installation,
+            runtimeDirectory: runtimeDir
+        )
+        XCTAssertEqual(deployedReadiness.count, 1)
+        XCTAssertTrue(deployedReadiness[0].isAvailable)
+        if case .deployed(let prefix, let hasBackup) = deployedReadiness[0].deploymentState {
+            XCTAssertEqual(prefix.count, 8)
+            XCTAssertFalse(hasBackup)
+        } else {
+            XCTFail("Expected .deployed state after apply, got \(deployedReadiness[0].deploymentState)")
+        }
 
-        // 8. revertManagedPatches cleanly restores FH6 and deletes its profile
+        // 8. revertManagedPatches cleanly restores FH6, deletes its profile, and flips payload state to .notDeployed
         let revertRes = try await engine.revertManagedPatches()
         XCTAssertTrue(revertRes.succeeded, revertRes.message)
         XCTAssertNil(try profileStore.loadProfile(for: 2483190))
         let afterRestore = try await engine.loadLibrary(includeUnowned: false)
         XCTAssertEqual(afterRestore[0].fixStatus, .notInstalled)
         XCTAssertEqual(afterRestore[0].patchState, .notPatched)
+
+        let stockReadiness = engine.payloadReadiness(
+            for: fh6Entry.manifest,
+            installation: fh6Entry.installation,
+            runtimeDirectory: runtimeDir
+        )
+        XCTAssertEqual(stockReadiness[0].deploymentState, .notDeployed)
+        XCTAssertTrue(stockReadiness[0].isAvailable)
+    }
+
+    func testPayloadDeploymentStateDetectsBackupsOutdatedAndMissingSource() async throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let catalog = try GameCatalog.load(from: repoRoot.appendingPathComponent("games"))
+        let fh6Manifest = try XCTUnwrap(catalog.manifests.first { $0.id == "forza-horizon-6" })
+        let installation = InstalledGame(steamAppId: 2483190, name: "Forza Horizon 6", installDirectory: fh6Dir)
+
+        let engine = AthenaEngine(
+            catalog: catalog,
+            discovery: StubDiscovery(installed: [installation]),
+            profileStore: ProfileStore(profilesDirectory: profilesDir),
+            coordinator: InstallCoordinator(strategies: [
+                .declarative: DeclarativeManifestStrategy(runtimeDirectory: runtimeDir),
+            ])
+        )
+
+        // Pre-existing stock file at destination before patching -> .outdated(..., hasBackup: false)
+        let dstURL = fh6Dir.appendingPathComponent("d3d12.dll")
+        try Data("STOCK-GAME-DLL".utf8).write(to: dstURL)
+        let beforePatch = engine.payloadReadiness(for: fh6Manifest, installation: installation, runtimeDirectory: runtimeDir)
+        if case .outdated(_, _, let hasBackup) = beforePatch[0].deploymentState {
+            XCTAssertFalse(hasBackup)
+        } else {
+            XCTFail("Expected .outdated(hasBackup: false) for stock file, got \(beforePatch[0].deploymentState)")
+        }
+
+        // Apply patch -> backs up stock file and deploys payload -> .deployed(..., hasBackup: true)
+        let entries = try await engine.loadLibrary(includeUnowned: false)
+        let applyRes = try await engine.applyRecommended(for: entries[0])
+        XCTAssertTrue(applyRes.succeeded, applyRes.message)
+        let afterPatch = engine.payloadReadiness(for: fh6Manifest, installation: installation, runtimeDirectory: runtimeDir)
+        if case .deployed(_, let hasBackup) = afterPatch[0].deploymentState {
+            XCTAssertTrue(hasBackup)
+        } else {
+            XCTFail("Expected .deployed(hasBackup: true), got \(afterPatch[0].deploymentState)")
+        }
+
+        // Rebuild payload source with new bytes -> .outdated(..., hasBackup: true)
+        try Data("NEW-FH6-PROXY-V2".utf8).write(to: runtimeDir.appendingPathComponent("d3d12-fh6.dll"))
+        let afterRebuild = engine.payloadReadiness(for: fh6Manifest, installation: installation, runtimeDirectory: runtimeDir)
+        if case .outdated(let installed, let available, let hasBackup) = afterRebuild[0].deploymentState {
+            XCTAssertNotEqual(installed, available)
+            XCTAssertTrue(hasBackup)
+        } else {
+            XCTFail("Expected .outdated(hasBackup: true) after source rebuild, got \(afterRebuild[0].deploymentState)")
+        }
+
+        // Missing source binary -> .sourceMissing
+        try FileManager.default.removeItem(at: runtimeDir.appendingPathComponent("d3d12-fh6.dll"))
+        let missingSource = engine.payloadReadiness(for: fh6Manifest, installation: installation, runtimeDirectory: runtimeDir)
+        XCTAssertEqual(missingSource[0].deploymentState, .sourceMissing)
+        XCTAssertFalse(missingSource[0].isAvailable)
     }
 
     func testSystemReadinessCheckerDetectsRunnersAndHookVersionDrift() throws {

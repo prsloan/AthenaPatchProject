@@ -129,7 +129,7 @@ struct GameDetailView: View {
                 Button {
                     Task { await viewModel.applyRecommended(for: entry) }
                 } label: {
-                    Label("Apply Recommended Fix", systemImage: "sparkles")
+                    Label("Apply Latest Patch", systemImage: "sparkles")
                         .font(.callout.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
@@ -221,22 +221,19 @@ struct GameDetailView: View {
     // MARK: - Per-Game Payload Readiness (scoped strictly to this game)
 
     private var payloadReadinessCard: some View {
-        let items = viewModel.payloadReadiness(for: entry.manifest)
+        let items = viewModel.payloadReadiness(for: entry)
         return VStack(alignment: .leading, spacing: 8) {
             Label("Game Patch Payloads", systemImage: "shippingbox.fill")
                 .font(.headline)
                 .foregroundStyle(.white)
             ForEach(items) { item in
                 HStack(spacing: 8) {
-                    Image(systemName: item.isAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(item.isAvailable ? AthenaTheme.emerald : AthenaTheme.amber)
+                    payloadStatusIcon(for: item.deploymentState)
                     Text("\(item.payload.source) → \(item.payload.destination)")
                         .font(.caption.monospaced().weight(.semibold))
                         .foregroundStyle(.white)
                     Spacer()
-                    Text(item.isAvailable ? "Ready" : "Not built yet")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(item.isAvailable ? AthenaTheme.emerald : AthenaTheme.amber)
+                    payloadStatusBadge(for: item)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -247,6 +244,68 @@ struct GameDetailView: View {
             }
         }
         .athenaCard()
+    }
+
+    @ViewBuilder
+    private func payloadStatusIcon(for state: PayloadDeploymentState) -> some View {
+        switch state {
+        case .deployed:
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(AthenaTheme.emerald)
+        case .notDeployed:
+            Image(systemName: "circle.dashed")
+                .foregroundStyle(AthenaTheme.muted)
+        case .outdated(_, _, let hasBackup):
+            Image(systemName: hasBackup ? "arrow.down.circle.fill" : "doc.badge.gearshape")
+                .foregroundStyle(AthenaTheme.amber)
+        case .sourceMissing:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(AthenaTheme.crimson)
+        }
+    }
+
+    @ViewBuilder
+    private func payloadStatusBadge(for item: PayloadAvailability) -> some View {
+        switch item.deploymentState {
+        case .deployed(let sha256Prefix, let hasBackup):
+            HStack(spacing: 6) {
+                if hasBackup {
+                    Text("Backup preserved")
+                        .font(.caption2)
+                        .foregroundStyle(AthenaTheme.muted)
+                }
+                Text("Deployed (\(sha256Prefix))")
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .foregroundStyle(AthenaTheme.emerald)
+            }
+        case .notDeployed:
+            HStack(spacing: 6) {
+                if item.isAvailable {
+                    Text("Payload built")
+                        .font(.caption2)
+                        .foregroundStyle(AthenaTheme.muted)
+                }
+                Text("Not deployed (Stock)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(AthenaTheme.gold)
+            }
+        case .outdated(let installedPrefix, let availablePrefix, let hasBackup):
+            HStack(spacing: 6) {
+                if hasBackup {
+                    Text("Update available (\(installedPrefix) → \(availablePrefix))")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(AthenaTheme.amber)
+                } else {
+                    Text("Stock / different file (\(installedPrefix))")
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(AthenaTheme.amber)
+                }
+            }
+        case .sourceMissing:
+            Text("Source not built yet")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(AthenaTheme.crimson)
+        }
     }
 
     // MARK: - Dynamic Contextual Crash Diagnostics Widget
@@ -409,7 +468,7 @@ struct GameDetailView: View {
             Divider().overlay(AthenaTheme.border)
 
             if sortedKeys.isEmpty {
-                Text("No active .env profile yet. Click \"Apply Recommended Fix\" above to generate one for your Mac.")
+                Text("No active .env profile yet. Click \"Apply Latest Patch\" above to generate one for your Mac.")
                     .font(.callout)
                     .foregroundStyle(AthenaTheme.muted)
             } else {
