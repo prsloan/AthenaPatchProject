@@ -125,9 +125,9 @@ static void arm(const struct mach_header_64 *mh, intptr_t slide, const char *ima
 __attribute__((constructor)) static void mgf_engine_init(void) {
     unsigned app = this_app(), arms = 0, starts = 0;
     if (app) {
-        int loaded = stryx_apply_profile_for_app(app);
+        int loaded = athena_apply_profile_for_app(app);
         if (loaded >= 0) {
-            fprintf(stderr, TAG ": app %u: loaded Stryx profile (%d env var%s applied)\n",
+            fprintf(stderr, TAG ": app %u: loaded Athena Patch profile (%d env var%s applied)\n",
                     app, loaded, loaded == 1 ? "" : "s");
         }
     }

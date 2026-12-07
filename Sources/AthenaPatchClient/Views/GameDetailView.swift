@@ -1,0 +1,418 @@
+// AthenaPatchClient -- Unified per-game detail view: Apply/Restore, Live .env Profile toggles, Discovery Steam links, Tips & Credits.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import AppKit
+import AthenaPatchInterface
+import SwiftUI
+
+struct GameDetailView: View {
+    let entry: LibraryEntry
+    @ObservedObject var viewModel: AthenaClientViewModel
+
+    @State private var newEnvKey: String = ""
+    @State private var newEnvValue: String = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                heroCard
+
+                if entry.isOwnedAndInstalled {
+                    profileEditorCard
+                    minimalLaunchOptionsCard
+                } else {
+                    unownedDiscoveryCard
+                }
+
+                if !entry.manifest.tips.isEmpty {
+                    tipsCard
+                }
+
+                if !entry.manifest.testedHardware.isEmpty || !entry.manifest.credits.isEmpty {
+                    hardwareAndCreditsCard
+                }
+            }
+            .padding(24)
+        }
+        .background(AthenaTheme.canvas)
+    }
+
+    // MARK: - Hero
+
+    private var heroCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text(entry.manifest.title)
+                            .font(.title.bold())
+                            .foregroundStyle(.white)
+                        SupportTierBadge(tier: entry.manifest.supportTier)
+                        StatusBadge(status: entry.fixStatus)
+                    }
+                    HStack(spacing: 12) {
+                        Label(entry.manifest.graphicsBackend, systemImage: "cube.transparent")
+                        if let appId = entry.manifest.steamAppId {
+                            Label("Steam AppID \(appId)", systemImage: "gamecontroller")
+                        }
+                        Label(entry.manifest.strategy.rawValue, systemImage: "wrench.and.screwdriver")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(AthenaTheme.muted)
+                }
+                Spacer()
+            }
+
+            Text(entry.manifest.summary)
+                .font(.callout)
+                .foregroundStyle(.white.opacity(0.9))
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !entry.recommendedProfile.appliedRuleIds.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "wand.and.stars")
+                        .font(.caption)
+                        .foregroundStyle(AthenaTheme.gold)
+                    Text("Matched rules for your \(viewModel.engine.hardware.chipBrand):")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AthenaTheme.muted)
+                    ForEach(entry.recommendedProfile.appliedRuleIds, id: \.self) { ruleId in
+                        Text(ruleId)
+                            .font(.caption2.monospaced())
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .foregroundStyle(AthenaTheme.gold)
+                            .background(Capsule().fill(AthenaTheme.gold.opacity(0.15)))
+                    }
+                }
+            }
+
+            if entry.isOwnedAndInstalled {
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await viewModel.applyRecommended(for: entry) }
+                    } label: {
+                        Label(
+                            entry.fixStatus == .installed ? "Re-Apply Recommended" : "Apply Recommended",
+                            systemImage: "sparkles"
+                        )
+                        .font(.callout.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AthenaTheme.violet)
+                    .disabled(viewModel.isBusy)
+
+                    if entry.fixStatus != .notInstalled {
+                        Button(role: .destructive) {
+                            Task { await viewModel.restore(for: entry, deleteProfile: true) }
+                        } label: {
+                            Label("Restore Stock", systemImage: "arrow.uturn.backward")
+                                .font(.callout)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(viewModel.isBusy)
+                    }
+
+                    Spacer()
+
+                    if let dir = entry.installation?.installDirectory {
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([dir])
+                        } label: {
+                            Label("Reveal Folder", systemImage: "folder")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(AthenaTheme.heroGradient)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(AthenaTheme.gold.opacity(0.35), lineWidth: 1)
+        )
+    }
+
+    // MARK: - Unowned Discovery Card
+
+    private var unownedDiscoveryCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Image(systemName: "bag.fill")
+                    .foregroundStyle(AthenaTheme.gold)
+                Text("Not installed in your Steam library")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+            }
+            Text("Athena Patch already has a verified profile and \(entry.recommendedProfile.profile.values.count) tuned settings ready for your \(viewModel.engine.hardware.chipBrand). Once installed via Steam, Athena Patch will detect it automatically.")
+                .font(.callout)
+                .foregroundStyle(AthenaTheme.muted)
+
+            HStack(spacing: 10) {
+                if let clientURL = entry.manifest.steamClientStoreURL {
+                    Button {
+                        viewModel.openURL(clientURL)
+                    } label: {
+                        Label("Open in Steam Store", systemImage: "arrow.up.forward.app")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AthenaTheme.gold)
+                    .foregroundStyle(.black)
+                }
+                if let webURL = entry.manifest.steamWebStoreURL {
+                    Button {
+                        viewModel.openURL(webURL)
+                    } label: {
+                        Label("View on Web", systemImage: "safari")
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .athenaCard(elevated: true)
+    }
+
+    // MARK: - Live Runtime Profile Editor
+
+    private var profileEditorCard: some View {
+        let appId = entry.manifest.steamAppId ?? 0
+        let activeValues = entry.activeProfile?.values ?? [:]
+        let sortedKeys = activeValues.keys.sorted()
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Live Runtime Profile (.env)")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text("Loaded automatically by mgf-engine.dylib before D3DMetal starts — edit anytime without restarting Steam.")
+                        .font(.caption)
+                        .foregroundStyle(AthenaTheme.muted)
+                }
+                Spacer()
+                if appId > 0 {
+                    let url = viewModel.engine.profileStore.profileURL(for: appId)
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    } label: {
+                        Label("Reveal .env", systemImage: "doc.text")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(entry.activeProfile == nil)
+                }
+            }
+
+            if appId > 0 {
+                // Quick curated toggles for high-value runtime flags.
+                HStack(spacing: 16) {
+                    quickBoolToggle(
+                        title: "Metal Performance HUD",
+                        key: "MTL_HUD_ENABLED",
+                        appId: appId,
+                        isOn: activeValues["MTL_HUD_ENABLED"] == "1"
+                    )
+                    quickBoolToggle(
+                        title: "Disable Ray Tracing (DXR Off)",
+                        key: "D3DM_SUPPORT_DXR",
+                        appId: appId,
+                        isOn: activeValues["D3DM_SUPPORT_DXR"] == "0",
+                        onValue: "0",
+                        offValue: nil
+                    )
+                }
+                .padding(.vertical, 4)
+            }
+
+            Divider().overlay(AthenaTheme.border)
+
+            if sortedKeys.isEmpty {
+                Text("No active .env profile yet. Click \"Apply Recommended\" above to generate one for your Mac.")
+                    .font(.callout)
+                    .foregroundStyle(AthenaTheme.muted)
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(sortedKeys, id: \.self) { key in
+                        HStack(spacing: 8) {
+                            Text(key)
+                                .font(.caption.monospaced().weight(.semibold))
+                                .foregroundStyle(AthenaTheme.gold)
+                                .frame(minWidth: 230, alignment: .leading)
+                            Text(activeValues[key].map { $0.isEmpty ? "\"\"" : $0 } ?? "")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.white.opacity(0.9))
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button {
+                                Task { await viewModel.setProfileValue(nil, forKey: key, appId: appId) }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(AthenaTheme.muted)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Remove \(key)")
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(AthenaTheme.canvas.opacity(0.65))
+                        )
+                    }
+                }
+            }
+
+            if appId > 0 {
+                HStack(spacing: 8) {
+                    TextField("ENV_KEY", text: $newEnvKey)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                        .frame(maxWidth: 220)
+                    TextField("value", text: $newEnvValue)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                    Button("Set") {
+                        let k = newEnvKey.trimmingCharacters(in: .whitespaces)
+                        let v = newEnvValue
+                        guard GameProfile.isValidEnvKey(k) else {
+                            viewModel.lastError = "Invalid environment variable key '\(k)'."
+                            return
+                        }
+                        newEnvKey = ""
+                        newEnvValue = ""
+                        Task { await viewModel.setProfileValue(v, forKey: k, appId: appId) }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(newEnvKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                .padding(.top, 4)
+            }
+        }
+        .athenaCard()
+    }
+
+    private func quickBoolToggle(
+        title: String,
+        key: String,
+        appId: UInt32,
+        isOn: Bool,
+        onValue: String = "1",
+        offValue: String? = nil
+    ) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { isOn },
+            set: { enabled in
+                Task {
+                    await viewModel.setProfileValue(enabled ? onValue : offValue, forKey: key, appId: appId)
+                }
+            }
+        ))
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .tint(AthenaTheme.gold)
+    }
+
+    // MARK: - Minimal Launch Options
+
+    private var minimalLaunchOptionsCard: some View {
+        let launchLine = AthenaClientViewModel.minimalSteamLaunchOptions(for: entry.manifest)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Minimal Steam Launch Options (One-Time)")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Spacer()
+                Button {
+                    viewModel.copyToClipboard(launchLine, label: "Steam Launch Options")
+                } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+            }
+            Text("Only pre-Wine runner/overlay tokens stay in Steam; all GPU, D3DMetal, HUD, and proxy variables live in your Athena Patch .env profile.")
+                .font(.caption)
+                .foregroundStyle(AthenaTheme.muted)
+            Text(launchLine)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(AthenaTheme.canvas)
+                )
+        }
+        .athenaCard()
+    }
+
+    // MARK: - Tips & Credits
+
+    private var tipsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Recommended In-Game & Performance Tips", systemImage: "lightbulb.fill")
+                .font(.headline)
+                .foregroundStyle(AthenaTheme.gold)
+            ForEach(entry.manifest.tips, id: \.self) { tip in
+                HStack(alignment: .top, spacing: 8) {
+                    Text("•")
+                        .foregroundStyle(AthenaTheme.violet)
+                    Text(tip)
+                        .font(.callout)
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+            }
+        }
+        .athenaCard()
+    }
+
+    private var hardwareAndCreditsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !entry.manifest.testedHardware.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Validated Hardware")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    ForEach(entry.manifest.testedHardware, id: \.self) { hw in
+                        Text("• \(hw)")
+                            .font(.caption)
+                            .foregroundStyle(AthenaTheme.muted)
+                    }
+                }
+            }
+
+            if !entry.manifest.credits.isEmpty {
+                Divider().overlay(AthenaTheme.border)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Upstream Credits")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    ForEach(entry.manifest.credits, id: \.name) { credit in
+                        HStack(alignment: .top, spacing: 6) {
+                            if let urlStr = credit.url, let url = URL(string: urlStr) {
+                                Button(credit.name) {
+                                    viewModel.openURL(url)
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption.weight(.semibold))
+                            } else {
+                                Text(credit.name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            Text("— \(credit.note)")
+                                .font(.caption)
+                                .foregroundStyle(AthenaTheme.muted)
+                        }
+                    }
+                }
+            }
+        }
+        .athenaCard()
+    }
+}

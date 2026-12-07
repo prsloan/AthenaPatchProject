@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Unified local & CI test runner for Stryx.
+# Unified local & CI test runner for Athena Patch.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-echo "==> [1/5] SwiftPM build (StryxCore, stryx, StryxApp) & unit tests (-warnings-as-errors)"
+echo "==> [1/5] SwiftPM build (AthenaPatchInterface, athena-patch, AthenaPatchClient) & unit tests (-warnings-as-errors)"
 swift build -Xswiftc -warnings-as-errors
 swift test -Xswiftc -warnings-as-errors
 
@@ -27,4 +27,4 @@ if [[ -x "$RUNNER/lib/wine/x86_64-unix/wine" ]] && [[ -f "runtime/tests/fh6-narr
     bash runtime/tests/fh6-narrow-sparse/run.sh
 fi
 
-echo "ALL STRYX CHECKS PASSED."
+echo "ALL ATHENA PATCH CHECKS PASSED."

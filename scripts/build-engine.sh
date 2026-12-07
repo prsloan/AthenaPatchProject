@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build Stryx's universal (arm64 + x86_64) mgf-engine.dylib with embedded Stryx .env profile loader.
+# Build Athena Patch's universal (arm64 + x86_64) mgf-engine.dylib with embedded Athena Patch .env profile loader.
 # Output is written to runtime/build/mgf-engine.dylib (gitignored; never committed to Git).
 #
 # Usage:
 #   bash scripts/build-engine.sh [output_path]
 #
-# Part of Stryx -- https://github.com/prsloan/Stryx
+# Part of Athena Patch -- https://github.com/prsloan/AthenaPatchProject
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 

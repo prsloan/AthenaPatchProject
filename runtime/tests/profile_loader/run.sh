@@ -2,7 +2,7 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
-OUT="$(mktemp -t stryx-profile-loader-test.XXXXXX)"
+OUT="$(mktemp -t athena-profile-loader-test.XXXXXX)"
 trap 'rm -f "$OUT"' EXIT
 
 /usr/bin/clang -std=c11 -O2 -Wall -Wextra -Werror \

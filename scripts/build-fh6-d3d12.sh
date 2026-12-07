@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build the Forza Horizon 6 D3D12 compatibility proxy from Stryx's source tree.
+# Build the Forza Horizon 6 D3D12 compatibility proxy from Athena Patch's source tree.
 # Output defaults to runtime/build/d3d12-fh6.dll (gitignored; never committed to Git).
 #
 # Usage:
 #   bash scripts/build-fh6-d3d12.sh [output_path]
 #
-# Part of Stryx -- https://github.com/prsloan/Stryx
+# Part of Athena Patch -- https://github.com/prsloan/AthenaPatchProject
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 

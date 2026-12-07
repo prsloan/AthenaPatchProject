@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Stryx Game Manifest",
+  "title": "Athena Patch Game Manifest",
   "type": "object",
   "required": ["id", "title", "executable", "supportTier", "graphicsBackend", "summary", "strategy"],
   "properties": {

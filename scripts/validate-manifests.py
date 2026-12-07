@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate all declarative games/*.json manifests against Stryx schema invariants."""
+"""Validate all declarative games/*.json manifests against Athena Patch schema invariants."""
 
 import json
 import pathlib
@@ -135,7 +135,7 @@ def main() -> int:
             print(f"FAIL: {err}", file=sys.stderr)
         return 1
 
-    print(f"OK: validated {len(manifests)} Stryx game manifest(s)")
+    print(f"OK: validated {len(manifests)} Athena Patch game manifest(s)")
     return 0
 
 

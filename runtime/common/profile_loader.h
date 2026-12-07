@@ -1,33 +1,33 @@
-// profile_loader.h: zero-dependency runtime loader for Stryx per-game `.env` profiles.
+// profile_loader.h: zero-dependency runtime loader for Athena Patch per-game `.env` profiles.
 //
-// Reads `~/Library/Application Support/Stryx/profiles/<app_id>.env` (or `$STRYX_HOME/...`)
+// Reads `~/Library/Application Support/AthenaPatch/profiles/<app_id>.env` (or `$ATHENA_PATCH_HOME/...`)
 // inside a native dylib constructor BEFORE D3DMetal, Wine, or the game initializes, and applies
 // each `KEY=VALUE` via `setenv(key, value, 0)` (respecting explicit user overrides in Steam).
 //
-// Format rules (matches StryxCore's `GameProfile.serializeEnv` / `parseEnv`):
+// Format rules (matches AthenaPatchInterface's `GameProfile.serializeEnv` / `parseEnv`):
 // - Blank lines and lines whose first non-whitespace byte is `#` are ignored.
 // - Keys match `[A-Za-z_][A-Za-z0-9_]*`, max 127 bytes.
 // - Values may be unquoted (inline `#` comments stripped, trailing whitespace trimmed) or
 //   double-quoted with `\"`, `\\`, and `\n` escapes (supports empty `KEY=""` values).
 // - Safe for dyld constructors: stack-only buffers, no heap allocation, bounded line lengths.
 //
-// Part of Stryx -- https://github.com/prsloan/Stryx
+// Part of Athena Patch -- https://github.com/prsloan/AthenaPatchProject
 // SPDX-License-Identifier: GPL-3.0-or-later
-#ifndef STRYX_PROFILE_LOADER_H
-#define STRYX_PROFILE_LOADER_H
+#ifndef ATHENA_PROFILE_LOADER_H
+#define ATHENA_PROFILE_LOADER_H
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define STRYX_PROFILE_MAX_LINE 2048
-#define STRYX_PROFILE_MAX_KEY  128
-#define STRYX_PROFILE_MAX_VAL  1024
+#define ATHENA_PROFILE_MAX_LINE 2048
+#define ATHENA_PROFILE_MAX_KEY  128
+#define ATHENA_PROFILE_MAX_VAL  1024
 
-typedef void (*stryx_env_setter_fn)(const char *key, const char *value, void *ctx);
+typedef void (*athena_env_setter_fn)(const char *key, const char *value, void *ctx);
 
-static int stryx_is_valid_env_key(const char *key)
+static int athena_is_valid_env_key(const char *key)
 {
     size_t i;
     if (!key || !key[0]) return 0;
@@ -41,7 +41,7 @@ static int stryx_is_valid_env_key(const char *key)
 
 // Parses a single `.env` line into `key_out` and `val_out`.
 // Returns 1 if a valid KEY=VALUE pair was parsed, 0 for blank/comment/malformed lines.
-static int stryx_parse_env_line(const char *line, char *key_out, size_t key_cap,
+static int athena_parse_env_line(const char *line, char *key_out, size_t key_cap,
                                 char *val_out, size_t val_cap)
 {
     const char *p = line;
@@ -62,7 +62,7 @@ static int stryx_parse_env_line(const char *line, char *key_out, size_t key_cap,
     if (klen == 0 || klen >= key_cap) return 0;
     memcpy(key_out, kstart, klen);
     key_out[klen] = '\0';
-    if (!stryx_is_valid_env_key(key_out)) return 0;
+    if (!athena_is_valid_env_key(key_out)) return 0;
 
     vstart = eq + 1;
     while (*vstart == ' ' || *vstart == '\t') vstart++;
@@ -114,19 +114,19 @@ static int stryx_parse_env_line(const char *line, char *key_out, size_t key_cap,
 
 // Loads all KEY=VALUE pairs from `path`, invoking `setter` for each valid entry.
 // Returns the number of entries applied, or -1 if the file could not be opened.
-static int stryx_load_env_file(const char *path, stryx_env_setter_fn setter, void *ctx)
+static int athena_load_env_file(const char *path, athena_env_setter_fn setter, void *ctx)
 {
     FILE *fp;
-    char line[STRYX_PROFILE_MAX_LINE];
-    char key[STRYX_PROFILE_MAX_KEY];
-    char val[STRYX_PROFILE_MAX_VAL];
+    char line[ATHENA_PROFILE_MAX_LINE];
+    char key[ATHENA_PROFILE_MAX_KEY];
+    char val[ATHENA_PROFILE_MAX_VAL];
     int applied = 0;
 
     if (!path || !setter) return -1;
     fp = fopen(path, "r");
     if (!fp) return -1;
     while (fgets(line, (int)sizeof line, fp)) {
-        if (stryx_parse_env_line(line, key, sizeof key, val, sizeof val)) {
+        if (athena_parse_env_line(line, key, sizeof key, val, sizeof val)) {
             setter(key, val, ctx);
             applied++;
         }
@@ -135,7 +135,7 @@ static int stryx_load_env_file(const char *path, stryx_env_setter_fn setter, voi
     return applied;
 }
 
-static void stryx_posix_setenv_no_overwrite(const char *key, const char *value, void *ctx)
+static void athena_posix_setenv_no_overwrite(const char *key, const char *value, void *ctx)
 {
     int *actually_set = (int *)ctx;
     if (getenv(key) == NULL) {
@@ -143,11 +143,11 @@ static void stryx_posix_setenv_no_overwrite(const char *key, const char *value, 
     }
 }
 
-// Resolves `~/Library/Application Support/Stryx/profiles/<app_id>.env` (honoring `$STRYX_HOME`)
+// Resolves `~/Library/Application Support/AthenaPatch/profiles/<app_id>.env` (honoring `$ATHENA_PATCH_HOME`)
 // and applies every unset variable via `setenv(..., 0)`. Returns count newly applied, or -1 if absent.
-static int stryx_apply_profile_for_app(unsigned app_id)
+static int athena_apply_profile_for_app(unsigned app_id)
 {
-    const char *home = getenv("STRYX_HOME");
+    const char *home = getenv("ATHENA_PATCH_HOME");
     char path[1024];
     int n, newly_set = 0;
 
@@ -155,11 +155,11 @@ static int stryx_apply_profile_for_app(unsigned app_id)
     if (!home || !*home) home = getenv("HOME");
     if (!home || !*home) return -1;
 
-    n = snprintf(path, sizeof path, "%s/Library/Application Support/Stryx/profiles/%u.env", home, app_id);
+    n = snprintf(path, sizeof path, "%s/Library/Application Support/AthenaPatch/profiles/%u.env", home, app_id);
     if (n <= 0 || (size_t)n >= sizeof path) return -1;
 
-    if (stryx_load_env_file(path, stryx_posix_setenv_no_overwrite, &newly_set) < 0) return -1;
+    if (athena_load_env_file(path, athena_posix_setenv_no_overwrite, &newly_set) < 0) return -1;
     return newly_set;
 }
 
-#endif // STRYX_PROFILE_LOADER_H
+#endif // ATHENA_PROFILE_LOADER_H

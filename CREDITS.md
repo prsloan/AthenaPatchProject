@@ -1,11 +1,11 @@
 # Credits & Upstream Attribution
 
-Stryx builds upon an active community of macOS gaming researchers, reverse engineers, and open-source contributors. All derived GPL-3.0 source trees retain their original license headers and provenance notes.
+**Athena Patch Project** builds upon an active community of macOS gaming researchers, reverse engineers, and open-source contributors. All derived GPL-3.0 source trees retain their original license headers and provenance notes.
 
 ## Upstream Projects
 
 - **MacGameFix** — [github.com/MathiasKowoll/MacGameFix](https://github.com/MathiasKowoll/MacGameFix) (GPL-3.0)
-  - Original collection of macOS CrossOver/Wine game fixes, `legacy/fixes/` shell installers, `runtime/engine-hooks/` native Wine hooks, and Forza Horizon 5/6 fix infrastructure from which Stryx originally forked before reorganizing into a standalone SwiftPM architecture.
+  - Original collection of macOS CrossOver/Wine game fixes, `legacy/fixes/` shell installers, `runtime/engine-hooks/` native Wine hooks, and Forza Horizon 5/6 fix infrastructure from which Athena Patch Project originally forked before reorganizing into a standalone SwiftPM interface + client architecture.
 - **Highball (`tsshim`)** — Gauthier Piarrette ([github.com/gauthierpiarrette/highball](https://github.com/gauthierpiarrette/highball))
   - Base D3D12 proxy architecture (`runtime/d3d12-proxy/`) and D3DMetal instrumentation.
 - **NotProton** — NotProtonNot ([github.com/NotProtonNot/NotProton](https://github.com/NotProtonNot/NotProton))
@@ -20,4 +20,4 @@ Stryx builds upon an active community of macOS gaming researchers, reverse engin
 - **Wine / CodeWeavers CrossOver / Apple Game Porting Toolkit (D3DMetal)**
   - Underlying translation stack enabling DirectX 12 titles on Apple Silicon.
 
-If any attribution is missing or inaccurate, please open an issue or pull request on [prsloan/Stryx](https://github.com/prsloan/Stryx).
+If any attribution is missing or inaccurate, please open an issue or pull request on [prsloan/AthenaPatchProject](https://github.com/prsloan/AthenaPatchProject).
