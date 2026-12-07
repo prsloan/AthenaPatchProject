@@ -93,8 +93,12 @@ final class AthenaClientViewModel: ObservableObject {
         }
     }
 
-    func payloadReadiness(for manifest: GameManifest) -> [PayloadAvailability] {
-        engine.payloadReadiness(for: manifest, runtimeDirectory: runtimeDir)
+    func payloadReadiness(for entry: LibraryEntry) -> [PayloadAvailability] {
+        engine.payloadReadiness(
+            for: entry.manifest,
+            installation: entry.installation,
+            runtimeDirectory: runtimeDir
+        )
     }
 
     func applyRecommended(for entry: LibraryEntry) async {
