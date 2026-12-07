@@ -3,6 +3,31 @@
 
 import Foundation
 
+/// High-level state driving clear, honest client actions (`Apply Recommended Fix`, `Up to Date`,
+/// `Sync Recommended Profile`, `Update Available`, etc.).
+public enum PatchHealthState: Equatable, Sendable {
+    case unowned
+    case notPatched
+    case upToDate
+    case profileDrifted(changedKeys: [String])
+    case updateAvailable(reason: String)
+    case error(String)
+}
+
+/// Per-game payload readiness status (checked in the game's own detail context, not global diagnostics).
+public struct PayloadAvailability: Equatable, Sendable, Identifiable {
+    public var id: String { payload.source + "->" + payload.destination }
+    public let payload: FilePayload
+    public let isAvailable: Bool
+    public let sourcePath: String
+
+    public init(payload: FilePayload, isAvailable: Bool, sourcePath: String) {
+        self.payload = payload
+        self.isAvailable = isAvailable
+        self.sourcePath = sourcePath
+    }
+}
+
 /// Represents a single entry in the user's Library (either installed locally or discoverable via "Show unowned").
 public struct LibraryEntry: Equatable, Sendable, Identifiable {
     public var id: String { manifest.id }
@@ -13,6 +38,34 @@ public struct LibraryEntry: Equatable, Sendable, Identifiable {
     public let recommendedProfile: HardwarePresetResolver.Resolution
 
     public var isOwnedAndInstalled: Bool { installation != nil }
+
+    /// Computes whether the game is unpatched, fully up to date, has profile drift, or has an update available.
+    public var patchState: PatchHealthState {
+        switch fixStatus {
+        case .unowned:
+            return .unowned
+        case .notInstalled:
+            return .notPatched
+        case .partiallyInstalled(let reason):
+            return .updateAvailable(reason: reason)
+        case .error(let msg):
+            return .error(msg)
+        case .installed:
+            guard manifest.steamAppId != nil, !recommendedProfile.profile.values.isEmpty else {
+                return .upToDate
+            }
+            guard let active = activeProfile else {
+                return .profileDrifted(changedKeys: recommendedProfile.profile.values.keys.sorted())
+            }
+            var diffKeys: [String] = []
+            for (k, expectedVal) in recommendedProfile.profile.values {
+                if active.values[k] != expectedVal {
+                    diffKeys.append(k)
+                }
+            }
+            return diffKeys.isEmpty ? .upToDate : .profileDrifted(changedKeys: diffKeys.sorted())
+        }
+    }
 }
 
 /// Primary engine facade consumed by the SwiftUI app and CLI.
@@ -110,5 +163,55 @@ public final class AthenaEngine: Sendable {
             try profileStore.deleteProfile(for: appId)
         }
         return res
+    }
+
+    /// Reverts only games currently managed/patched by Athena Patch Interface (restoring payloads and
+    /// removing Athena `.env` profiles). Does not attempt to modify third-party tool installations.
+    public func revertManagedPatches() async throws -> FixOperationResult {
+        let entries = try await loadLibrary(includeUnowned: false)
+        var reverted: [String] = []
+        var failures: [String] = []
+
+        for entry in entries {
+            let hasPatch: Bool
+            switch entry.fixStatus {
+            case .installed, .partiallyInstalled: hasPatch = true
+            default: hasPatch = false
+            }
+            guard hasPatch || entry.activeProfile != nil else { continue }
+            let res = try await restore(for: entry, deleteProfile: true)
+            if res.succeeded {
+                reverted.append(entry.manifest.title)
+            } else {
+                failures.append("\(entry.manifest.title): \(res.message)")
+            }
+        }
+
+        if !failures.isEmpty {
+            return FixOperationResult(succeeded: false, message: "Errors reverting: \(failures.joined(separator: "; "))")
+        }
+        if reverted.isEmpty {
+            return FixOperationResult(succeeded: true, message: "No Athena-managed patches or profiles were active.")
+        }
+        return FixOperationResult(
+            succeeded: true,
+            message: "Reverted Athena-managed patches for: \(reverted.joined(separator: ", "))."
+        )
+    }
+
+    /// Checks whether all declarative payloads for a specific game are built/present locally.
+    public func payloadReadiness(
+        for manifest: GameManifest,
+        runtimeDirectory: URL,
+        fs: FileSystemReading = LocalFileSystem()
+    ) -> [PayloadAvailability] {
+        manifest.payloads.map { payload in
+            let url = runtimeDirectory.appendingPathComponent(payload.source)
+            return PayloadAvailability(
+                payload: payload,
+                isAvailable: fs.fileExists(at: url),
+                sourcePath: url.path
+            )
+        }
     }
 }

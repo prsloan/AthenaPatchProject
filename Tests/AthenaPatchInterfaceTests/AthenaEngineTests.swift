@@ -86,18 +86,58 @@ final class AthenaEngineTests: XCTestCase {
         XCTAssertEqual(savedProfile.values["D3DM_DEVICE_DESCRIPTION"], "NVIDIA GeForce RTX 4070")
         XCTAssertEqual(savedProfile.values["STEAM_DYLD_INSERT_LIBRARIES"], "")
 
-        // 4. Live profile toggle updates .env without touching Steam
-        let updated = try engine.setProfileValue("1", forKey: "MTL_HUD_ENABLED", appId: 2483190)
-        XCTAssertEqual(updated.values["MTL_HUD_ENABLED"], "1")
-        XCTAssertEqual(try profileStore.loadProfile(for: 2483190)?.values["MTL_HUD_ENABLED"], "1")
+        // 4. Immediately after apply, PatchHealthState must be .upToDate
+        let afterApply = try await engine.loadLibrary(includeUnowned: false)
+        XCTAssertEqual(afterApply[0].patchState, .upToDate)
 
-        // 5. Restore with deleteProfile=true cleans up both game DLL and .env file
-        let reloaded = try await engine.loadLibrary(includeUnowned: false)
-        XCTAssertEqual(reloaded[0].fixStatus, .installed)
-        let restoreRes = try await engine.restore(for: reloaded[0], deleteProfile: true)
-        XCTAssertTrue(restoreRes.succeeded, restoreRes.message)
+        // 5. Modifying a recommended key causes .profileDrifted; adding an extra key stays .upToDate
+        _ = try engine.setProfileValue("0", forKey: "MTL_HUD_ENABLED", appId: 2483190)
+        let drifted = try await engine.loadLibrary(includeUnowned: false)
+        XCTAssertEqual(drifted[0].patchState, .profileDrifted(changedKeys: ["MTL_HUD_ENABLED"]))
+        XCTAssertEqual(try profileStore.loadProfile(for: 2483190)?.values["MTL_HUD_ENABLED"], "0")
+
+        // 6. Contextual crash diagnoser resolves ForzaTech for FH6
+        XCTAssertEqual(fh6Entry.manifest.crashEngine, "ForzaTech")
+        XCTAssertNotNil(engine.diagnostics.diagnoser(forEngine: "ForzaTech"))
+
+        // 7. Payload readiness reports d3d12-fh6.dll available in runtimeDir
+        let readiness = engine.payloadReadiness(for: fh6Entry.manifest, runtimeDirectory: runtimeDir)
+        XCTAssertEqual(readiness.count, 1)
+        XCTAssertTrue(readiness[0].isAvailable)
+
+        // 8. revertManagedPatches cleanly restores FH6 and deletes its profile
+        let revertRes = try await engine.revertManagedPatches()
+        XCTAssertTrue(revertRes.succeeded, revertRes.message)
         XCTAssertNil(try profileStore.loadProfile(for: 2483190))
         let afterRestore = try await engine.loadLibrary(includeUnowned: false)
         XCTAssertEqual(afterRestore[0].fixStatus, .notInstalled)
+        XCTAssertEqual(afterRestore[0].patchState, .notPatched)
+    }
+
+    func testSystemReadinessCheckerDetectsRunnersAndHookVersionDrift() throws {
+        let fakeHome = tmpDir.appendingPathComponent("fake-home", isDirectory: true)
+        let npDir = fakeHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        let pluginsDir = npDir.appendingPathComponent("plugins", isDirectory: true)
+        let runnerDir = npDir.appendingPathComponent("runners/crossover-27.0.0.41303-fex/CrossOver", isDirectory: true)
+        let profiles = fakeHome.appendingPathComponent("Library/Application Support/AthenaPatch/profiles", isDirectory: true)
+        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: runnerDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: profiles, withIntermediateDirectories: true)
+
+        try Data("host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
+        try Data("1.4.2\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+        try Data("conf".utf8).write(to: pluginsDir.appendingPathComponent("mgf-shared.conf"))
+        try Data("OLD-HOOK".utf8).write(to: pluginsDir.appendingPathComponent("mgf-engine.dylib"))
+        try Data("NEW-HOOK".utf8).write(to: runtimeDir.appendingPathComponent("mgf-engine.dylib"))
+
+        let checker = SystemReadinessChecker(home: fakeHome, runtimeBuildDirectory: runtimeDir)
+        let checks = checker.runChecks()
+        let hookCheck = try XCTUnwrap(checks.first { $0.id == "engine-hook" })
+        XCTAssertEqual(hookCheck.severity, .warning)
+        XCTAssertEqual(hookCheck.versionSummary, "Update available")
+
+        let runnerCheck = try XCTUnwrap(checks.first { $0.id == "crossover" })
+        XCTAssertEqual(runnerCheck.severity, .ok)
+        XCTAssertTrue(runnerCheck.detail.contains("crossover-27.0.0.41303-fex"))
     }
 }

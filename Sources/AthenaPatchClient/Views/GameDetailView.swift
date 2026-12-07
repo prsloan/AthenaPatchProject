@@ -1,9 +1,11 @@
-// AthenaPatchClient -- Unified per-game detail view: Apply/Restore, Live .env Profile toggles, Discovery Steam links, Tips & Credits.
+// AthenaPatchClient -- Unified per-game detail view: state-driven Apply/Up-to-Date CTA,
+// per-game payload readiness, dynamic contextual Crash Diagnostics widget, Live .env Profile editor, and Discovery links.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AppKit
 import AthenaPatchInterface
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct GameDetailView: View {
     let entry: LibraryEntry
@@ -11,6 +13,7 @@ struct GameDetailView: View {
 
     @State private var newEnvKey: String = ""
     @State private var newEnvValue: String = ""
+    @State private var showingCrashImporter = false
 
     var body: some View {
         ScrollView {
@@ -18,8 +21,15 @@ struct GameDetailView: View {
                 heroCard
 
                 if entry.isOwnedAndInstalled {
+                    if !entry.manifest.payloads.isEmpty {
+                        payloadReadinessCard
+                    }
                     profileEditorCard
                     minimalLaunchOptionsCard
+                    if let crashEngine = entry.manifest.crashEngine,
+                       viewModel.engine.diagnostics.diagnoser(forEngine: crashEngine) != nil {
+                        contextualCrashWidget(engineName: crashEngine)
+                    }
                 } else {
                     unownedDiscoveryCard
                 }
@@ -35,9 +45,18 @@ struct GameDetailView: View {
             .padding(24)
         }
         .background(AthenaTheme.canvas)
+        .fileImporter(
+            isPresented: $showingCrashImporter,
+            allowedContentTypes: [.xml, .plainText, .log],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                viewModel.inspectCrashFile(at: url, for: entry)
+            }
+        }
     }
 
-    // MARK: - Hero
+    // MARK: - Hero & Honest State-Driven CTA
 
     private var heroCard: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -88,43 +107,7 @@ struct GameDetailView: View {
             }
 
             if entry.isOwnedAndInstalled {
-                HStack(spacing: 10) {
-                    Button {
-                        Task { await viewModel.applyRecommended(for: entry) }
-                    } label: {
-                        Label(
-                            entry.fixStatus == .installed ? "Re-Apply Recommended" : "Apply Recommended",
-                            systemImage: "sparkles"
-                        )
-                        .font(.callout.weight(.semibold))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AthenaTheme.violet)
-                    .disabled(viewModel.isBusy)
-
-                    if entry.fixStatus != .notInstalled {
-                        Button(role: .destructive) {
-                            Task { await viewModel.restore(for: entry, deleteProfile: true) }
-                        } label: {
-                            Label("Restore Stock", systemImage: "arrow.uturn.backward")
-                                .font(.callout)
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(viewModel.isBusy)
-                    }
-
-                    Spacer()
-
-                    if let dir = entry.installation?.installDirectory {
-                        Button {
-                            NSWorkspace.shared.activateFileViewerSelecting([dir])
-                        } label: {
-                            Label("Reveal Folder", systemImage: "folder")
-                                .font(.caption)
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
+                actionBar
             }
         }
         .padding(20)
@@ -136,6 +119,201 @@ struct GameDetailView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(AthenaTheme.gold.opacity(0.35), lineWidth: 1)
         )
+    }
+
+    @ViewBuilder
+    private var actionBar: some View {
+        HStack(spacing: 10) {
+            switch entry.patchState {
+            case .notPatched:
+                Button {
+                    Task { await viewModel.applyRecommended(for: entry) }
+                } label: {
+                    Label("Apply Recommended Fix", systemImage: "sparkles")
+                        .font(.callout.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AthenaTheme.violet)
+                .disabled(viewModel.isBusy)
+
+            case .upToDate:
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(AthenaTheme.emerald)
+                    Text("Up to Date")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(AthenaTheme.emerald)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(AthenaTheme.emerald.opacity(0.15))
+                )
+
+            case .profileDrifted(let changedKeys):
+                Button {
+                    Task { await viewModel.applyRecommended(for: entry) }
+                } label: {
+                    Label("Sync Recommended Profile (\(changedKeys.count))", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.callout.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AthenaTheme.gold)
+                .foregroundStyle(.black)
+                .disabled(viewModel.isBusy)
+                .help("Differs from recommended defaults on: \(changedKeys.joined(separator: ", "))")
+
+            case .updateAvailable(let reason):
+                Button {
+                    Task { await viewModel.applyRecommended(for: entry) }
+                } label: {
+                    Label("Update Available", systemImage: "arrow.down.circle.fill")
+                        .font(.callout.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AthenaTheme.amber)
+                .foregroundStyle(.black)
+                .disabled(viewModel.isBusy)
+                .help(reason)
+
+            case .error(let msg):
+                Button {
+                    Task { await viewModel.applyRecommended(for: entry) }
+                } label: {
+                    Label("Repair Fix", systemImage: "wrench.and.screwdriver.fill")
+                        .font(.callout.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AthenaTheme.crimson)
+                .disabled(viewModel.isBusy)
+                .help(msg)
+
+            case .unowned:
+                EmptyView()
+            }
+
+            if entry.fixStatus != .notInstalled {
+                Button(role: .destructive) {
+                    Task { await viewModel.restore(for: entry, deleteProfile: true) }
+                } label: {
+                    Label("Restore Stock", systemImage: "arrow.uturn.backward")
+                        .font(.callout)
+                }
+                .buttonStyle(.bordered)
+                .disabled(viewModel.isBusy)
+            }
+
+            Spacer()
+
+            if let dir = entry.installation?.installDirectory {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([dir])
+                } label: {
+                    Label("Reveal Folder", systemImage: "folder")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+    }
+
+    // MARK: - Per-Game Payload Readiness (scoped strictly to this game)
+
+    private var payloadReadinessCard: some View {
+        let items = viewModel.payloadReadiness(for: entry.manifest)
+        return VStack(alignment: .leading, spacing: 8) {
+            Label("Game Patch Payloads", systemImage: "shippingbox.fill")
+                .font(.headline)
+                .foregroundStyle(.white)
+            ForEach(items) { item in
+                HStack(spacing: 8) {
+                    Image(systemName: item.isAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(item.isAvailable ? AthenaTheme.emerald : AthenaTheme.amber)
+                    Text("\(item.payload.source) → \(item.payload.destination)")
+                        .font(.caption.monospaced().weight(.semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Text(item.isAvailable ? "Ready" : "Not built yet")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(item.isAvailable ? AthenaTheme.emerald : AthenaTheme.amber)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(AthenaTheme.canvas.opacity(0.65))
+                )
+            }
+        }
+        .athenaCard()
+    }
+
+    // MARK: - Dynamic Contextual Crash Diagnostics Widget
+
+    private func contextualCrashWidget(engineName: String) -> some View {
+        let currentResult = viewModel.crashResultsByGame[entry.id]
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("\(engineName) Crash Diagnostics", systemImage: "waveform.path.ecg")
+                    .font(.headline)
+                    .foregroundStyle(AthenaTheme.violet)
+                Spacer()
+                if entry.manifest.crashReportSubpath != nil {
+                    Button("Scan Latest Crash") {
+                        viewModel.scanLatestCrash(for: entry)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AthenaTheme.violet)
+                }
+                Button("Inspect Log…") {
+                    showingCrashImporter = true
+                }
+                .buttonStyle(.bordered)
+            }
+
+            Text("Contextual crash analyzer loaded for \(entry.manifest.title) (\(engineName) engine).")
+                .font(.caption)
+                .foregroundStyle(AthenaTheme.muted)
+
+            if let result = currentResult {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(result.sourcePath)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(AthenaTheme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Text(result.diagnosis.headline)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if !result.diagnosis.details.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(result.diagnosis.details.keys.sorted(), id: \.self) { key in
+                                HStack {
+                                    Text("\(key):")
+                                        .font(.caption.monospaced().weight(.semibold))
+                                        .foregroundStyle(AthenaTheme.muted)
+                                    Text(result.diagnosis.details[key] ?? "")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(AthenaTheme.surfaceElevated)
+                )
+            }
+        }
+        .athenaCard()
     }
 
     // MARK: - Unowned Discovery Card
@@ -209,7 +387,6 @@ struct GameDetailView: View {
             }
 
             if appId > 0 {
-                // Quick curated toggles for high-value runtime flags.
                 HStack(spacing: 16) {
                     quickBoolToggle(
                         title: "Metal Performance HUD",
@@ -232,7 +409,7 @@ struct GameDetailView: View {
             Divider().overlay(AthenaTheme.border)
 
             if sortedKeys.isEmpty {
-                Text("No active .env profile yet. Click \"Apply Recommended\" above to generate one for your Mac.")
+                Text("No active .env profile yet. Click \"Apply Recommended Fix\" above to generate one for your Mac.")
                     .font(.callout)
                     .foregroundStyle(AthenaTheme.muted)
             } else {

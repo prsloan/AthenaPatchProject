@@ -116,6 +116,10 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
     public let hardwareRules: [HardwareProfileRule]
     public let tips: [String]
     public let credits: [CreditEntry]
+    /// Optional crash diagnostics engine identifier (e.g., `"ForzaTech"`), enabling a dynamic contextual widget in clients.
+    public let crashEngine: String?
+    /// Optional relative path inside a game's `compatdata/<appId>/pfx/` directory where crash reports are written.
+    public let crashReportSubpath: String?
 
     public init(
         id: String,
@@ -133,7 +137,9 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         defaultEnv: [String: String] = [:],
         hardwareRules: [HardwareProfileRule] = [],
         tips: [String] = [],
-        credits: [CreditEntry] = []
+        credits: [CreditEntry] = [],
+        crashEngine: String? = nil,
+        crashReportSubpath: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -151,6 +157,8 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         self.hardwareRules = hardwareRules
         self.tips = tips
         self.credits = credits
+        self.crashEngine = crashEngine
+        self.crashReportSubpath = crashReportSubpath
     }
 
     /// Native Steam client deep-link for opening the game's store page directly.

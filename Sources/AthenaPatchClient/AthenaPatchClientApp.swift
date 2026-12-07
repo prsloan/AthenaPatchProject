@@ -1,4 +1,4 @@
-// AthenaPatchClient -- Native macOS SwiftUI desktop app entrypoint.
+// AthenaPatchClient -- Native macOS SwiftUI desktop app entrypoint with seamless midnight chrome.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AppKit
@@ -10,7 +10,6 @@ struct AthenaPatchClientApp: App {
     @StateObject private var viewModel = AthenaClientViewModel()
 
     init() {
-        // Ensure `swift run AthenaPatchClient` activates cleanly as a foreground macOS app window.
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
@@ -20,11 +19,14 @@ struct AthenaPatchClientApp: App {
             RootContentView(viewModel: viewModel)
                 .frame(minWidth: 960, minHeight: 640)
                 .preferredColorScheme(.dark)
+                .toolbarBackground(AthenaTheme.canvas, for: .windowToolbar)
+                .toolbarBackground(.visible, for: .windowToolbar)
                 .task {
                     await viewModel.bootstrap()
                 }
         }
-        .windowStyle(.titleBar)
+        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unifiedCompact)
     }
 }
 
@@ -52,6 +54,7 @@ private struct RootContentView: View {
                     emptyDetailState
                 }
             }
+            .navigationSplitViewStyle(.balanced)
         }
         .background(AthenaTheme.canvas)
     }

@@ -1,43 +1,47 @@
-// AthenaPatchClient -- System Readiness Doctor and Crash Report Diagnostics view.
+// AthenaPatchClient -- Global System Readiness (CrossOver, NotProton, engine hook versions)
+// and scoped "Revert Athena-Managed Patches" rollback action.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AthenaPatchInterface
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct DiagnosticsView: View {
     @ObservedObject var viewModel: AthenaClientViewModel
-    @State private var showingFileImporter = false
+    @State private var confirmRevert = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                doctorCard
-                crashAnalyzerCard
+                readinessCard
+                managedRollbackCard
             }
             .padding(24)
         }
         .background(AthenaTheme.canvas)
-        .fileImporter(
-            isPresented: $showingFileImporter,
-            allowedContentTypes: [.xml, .plainText, .log],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                viewModel.inspectCrashFile(at: url)
+        .alert("Revert Athena-Managed Patches?", isPresented: $confirmRevert) {
+            Button("Cancel", role: .cancel) {}
+            Button("Revert Managed Patches", role: .destructive) {
+                Task { await viewModel.revertManagedPatches() }
             }
+        } message: {
+            Text("This removes game payloads and .env profiles applied by Athena Patch Interface. Patches installed by third-party tools (such as MacGameFix) are not modified.")
         }
     }
 
-    private var doctorCard: some View {
+    private var readinessCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Environment Readiness", systemImage: "checkmark.shield.fill")
-                    .font(.headline)
-                    .foregroundStyle(AthenaTheme.gold)
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Host System Readiness", systemImage: "checkmark.shield.fill")
+                        .font(.headline)
+                        .foregroundStyle(AthenaTheme.gold)
+                    Text("Checks installed CrossOver / NotProton runners and whether your Athena runtime hook is up to date.")
+                        .font(.caption)
+                        .foregroundStyle(AthenaTheme.muted)
+                }
                 Spacer()
                 Button {
-                    viewModel.refreshDoctor()
+                    viewModel.refreshReadiness()
                 } label: {
                     Label("Re-check", systemImage: "arrow.clockwise")
                         .font(.caption)
@@ -46,18 +50,28 @@ struct DiagnosticsView: View {
             }
 
             VStack(spacing: 8) {
-                ForEach(viewModel.doctorChecks) { item in
+                ForEach(viewModel.readinessChecks) { item in
                     HStack(spacing: 10) {
-                        Image(systemName: item.isHealthy ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(item.isHealthy ? AthenaTheme.emerald : AthenaTheme.amber)
+                        Image(systemName: iconName(for: item.severity))
+                            .foregroundStyle(color(for: item.severity))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title)
-                                .font(.callout.weight(.medium))
-                                .foregroundStyle(.white)
+                            HStack(spacing: 8) {
+                                Text(item.title)
+                                    .font(.callout.weight(.medium))
+                                    .foregroundStyle(.white)
+                                if let ver = item.versionSummary {
+                                    Text(ver)
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .foregroundStyle(color(for: item.severity))
+                                        .background(Capsule().fill(color(for: item.severity).opacity(0.16)))
+                                }
+                            }
                             Text(item.detail)
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(AthenaTheme.muted)
-                                .lineLimit(1)
+                                .lineLimit(2)
                                 .truncationMode(.middle)
                         }
                         Spacer()
@@ -73,76 +87,42 @@ struct DiagnosticsView: View {
         .athenaCard()
     }
 
-    private var crashAnalyzerCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private var managedRollbackCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Crash Diagnostics", systemImage: "waveform.path.ecg")
+                Label("Athena-Managed Cleanup", systemImage: "arrow.uturn.backward.circle.fill")
                     .font(.headline)
-                    .foregroundStyle(AthenaTheme.violet)
+                    .foregroundStyle(.white)
                 Spacer()
-                Button("Scan Latest FH6 Crash") {
-                    viewModel.scanLatestForzaCrashReport()
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(AthenaTheme.violet)
-
-                Button("Open Log File…") {
-                    showingFileImporter = true
+                Button(role: .destructive) {
+                    confirmRevert = true
+                } label: {
+                    Label("Revert Athena-Managed Patches", systemImage: "trash")
                 }
                 .buttonStyle(.bordered)
+                .disabled(viewModel.isBusy)
             }
 
-            Text("Parses game crash reports (starting with ForzaTech CrashReport.xml) through Athena Patch Interface's extensible CrashDiagnosticEngine.")
+            Text("Restores backed-up files and deletes .env profiles for games patched by Athena Patch Interface. Third-party tools installed alongside Athena (such as MacGameFix) are left untouched.")
                 .font(.caption)
                 .foregroundStyle(AthenaTheme.muted)
-
-            if let diag = viewModel.crashDiagnosis {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(diag.engineName)
-                            .font(.caption.bold())
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .foregroundStyle(AthenaTheme.gold)
-                            .background(Capsule().fill(AthenaTheme.gold.opacity(0.18)))
-                        if let path = viewModel.crashSourcePath {
-                            Text(path)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(AthenaTheme.muted)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                    }
-
-                    Text(diag.headline)
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.white)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if !diag.details.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(diag.details.keys.sorted(), id: \.self) { key in
-                                HStack {
-                                    Text("\(key):")
-                                        .font(.caption.monospaced().weight(.semibold))
-                                        .foregroundStyle(AthenaTheme.muted)
-                                    Text(diag.details[key] ?? "")
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.white)
-                                }
-                            }
-                        }
-                        .padding(.top, 4)
-                    }
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(AthenaTheme.surfaceElevated)
-                )
-            }
         }
         .athenaCard()
+    }
+
+    private func iconName(for severity: ReadinessCheck.Severity) -> String {
+        switch severity {
+        case .ok: return "checkmark.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .missing: return "xmark.octagon.fill"
+        }
+    }
+
+    private func color(for severity: ReadinessCheck.Severity) -> Color {
+        switch severity {
+        case .ok: return AthenaTheme.emerald
+        case .warning: return AthenaTheme.amber
+        case .missing: return AthenaTheme.crimson
+        }
     }
 }
