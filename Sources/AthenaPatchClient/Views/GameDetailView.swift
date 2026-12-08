@@ -25,7 +25,9 @@ struct GameDetailView: View {
                         payloadReadinessCard
                     }
                     profileEditorCard
-                    minimalLaunchOptionsCard
+                    if AthenaClientViewModel.minimalSteamLaunchOptions(for: entry.manifest) != "%command%" {
+                        minimalLaunchOptionsCard
+                    }
                     if let crashEngine = entry.manifest.crashEngine,
                        viewModel.engine.diagnostics.diagnoser(forEngine: crashEngine) != nil {
                         contextualCrashWidget(engineName: crashEngine)
@@ -72,7 +74,7 @@ struct GameDetailView: View {
                     HStack(spacing: 12) {
                         Label(entry.manifest.graphicsBackend, systemImage: "cube.transparent")
                         if let appId = entry.manifest.steamAppId {
-                            Label("Steam AppID \(appId)", systemImage: "gamecontroller")
+                            Label("Steam AppID \(String(appId))", systemImage: "gamecontroller")
                         }
                         Label(entry.manifest.strategy.rawValue, systemImage: "wrench.and.screwdriver")
                     }
@@ -453,14 +455,16 @@ struct GameDetailView: View {
                         appId: appId,
                         isOn: activeValues["MTL_HUD_ENABLED"] == "1"
                     )
-                    quickBoolToggle(
-                        title: "Disable Ray Tracing (DXR Off)",
-                        key: "D3DM_SUPPORT_DXR",
-                        appId: appId,
-                        isOn: activeValues["D3DM_SUPPORT_DXR"] == "0",
-                        onValue: "0",
-                        offValue: nil
-                    )
+                    if entry.manifest.graphicsBackend.localizedCaseInsensitiveContains("D3D") {
+                        quickBoolToggle(
+                            title: "Disable Ray Tracing (DXR Off)",
+                            key: "D3DM_SUPPORT_DXR",
+                            appId: appId,
+                            isOn: activeValues["D3DM_SUPPORT_DXR"] == "0",
+                            onValue: "0",
+                            offValue: nil
+                        )
+                    }
                 }
                 .padding(.vertical, 4)
             }
@@ -468,7 +472,7 @@ struct GameDetailView: View {
             Divider().overlay(AthenaTheme.border)
 
             if sortedKeys.isEmpty {
-                Text("No active .env profile yet. Click \"Apply Latest Patch\" above to generate one for your Mac.")
+                Text(emptyProfileMessage)
                     .font(.callout)
                     .foregroundStyle(AthenaTheme.muted)
             } else {
@@ -530,6 +534,16 @@ struct GameDetailView: View {
             }
         }
         .athenaCard()
+    }
+
+    private var emptyProfileMessage: String {
+        if entry.recommendedProfile.profile.values.isEmpty {
+            return "No runtime variables are required for \(entry.manifest.title). Use the options above or fields below to add optional overrides."
+        }
+        if entry.fixStatus == .installed {
+            return "No runtime variables are currently set."
+        }
+        return "No active .env profile yet. Click \"Apply Latest Patch\" above to generate one for your Mac."
     }
 
     private func quickBoolToggle(
