@@ -217,7 +217,7 @@ public enum CrashReportParser {
             return "Ray Tracing is enabled (\(rtReflectionQuality ?? "")), which triggers FHE21 startup/loading crashes on D3DMetal 4. Disable Ray Tracing (`D3DM_SUPPORT_DXR=0`)."
         }
         if infoLower.contains("800705aa") {
-            return "ForzaTech internal resource-pool exhaustion (0x800705AA / ERROR_NO_SYSTEM_RESOURCES, D3D_HR=\(d3dHr ?? "unknown")). Typically occurs after long high-density sessions."
+            return "ForzaTech CBV/SRV/UAV descriptor pool exhaustion (0x800705AA / ERROR_NO_SYSTEM_RESOURCES, D3D_HR=\(d3dHr ?? "unknown")). Enable HB_DESC_STRIDE=1 (24-to-32-byte descriptor stride translation) and update d3d12-fh6.dll."
         }
         if exception == "ACCESS_VIOLATION_READ" && exceptionInfo == "0x0000000000000010" && !gpuLower.contains("nvidia") {
             return "Known Apple Silicon startup crash (FHE21 at 0x10, observed on M4/M5) without NVIDIA GPU identity spoofing. Enable the RTX 4070 identity preset in the game's Athena Patch profile."

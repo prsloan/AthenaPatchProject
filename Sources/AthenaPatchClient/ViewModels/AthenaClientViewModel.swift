@@ -101,11 +101,11 @@ final class AthenaClientViewModel: ObservableObject {
         )
     }
 
-    func applyRecommended(for entry: LibraryEntry) async {
+    func applyRecommended(for entry: LibraryEntry, resetProfileToDefaults: Bool = false) async {
         isBusy = true
         defer { isBusy = false }
         do {
-            let res = try await engine.applyRecommended(for: entry)
+            let res = try await engine.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
             if res.succeeded {
                 statusBanner = res.message
                 lastError = nil
@@ -114,6 +114,23 @@ final class AthenaClientViewModel: ObservableObject {
             }
             await refreshLibrary()
             refreshReadiness()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func resetProfileToDefaults(for entry: LibraryEntry) async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let updated = try engine.resetProfileToDefaults(for: entry)
+            if let updated {
+                statusBanner = "Reset \(entry.manifest.title) .env profile to standard defaults (\(updated.values.count) settings)."
+            } else {
+                statusBanner = "Cleared custom .env overrides for \(entry.manifest.title)."
+            }
+            lastError = nil
+            await refreshLibrary()
         } catch {
             lastError = error.localizedDescription
         }

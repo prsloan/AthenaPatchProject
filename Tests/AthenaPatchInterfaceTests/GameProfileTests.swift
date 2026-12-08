@@ -71,6 +71,7 @@ final class GameProfileTests: XCTestCase {
         XCTAssertEqual(res.profile.values["D3DM_VENDOR_ID"], "4318")
         XCTAssertEqual(res.profile.values["D3DM_DEVICE_ID"], "10118")
         XCTAssertEqual(res.profile.values["D3DM_DEVICE_DESCRIPTION"], "NVIDIA GeForce RTX 4070")
+        XCTAssertEqual(res.profile.values["HB_DESC_STRIDE"], "1")
         XCTAssertEqual(res.profile.values["HB_TSSHIM_NARROW_SPARSE"], "4")
         XCTAssertEqual(res.profile.values["STEAM_DYLD_INSERT_LIBRARIES"], "")
         XCTAssertNil(res.profile.values["WINENCPU"], "18-core Mac should not cap WINENCPU to 8")
@@ -91,6 +92,7 @@ final class GameProfileTests: XCTestCase {
         XCTAssertEqual(res.profile.values["D3DM_VENDOR_ID"], "4318", "All Apple Silicon Macs receive NVIDIA RTX 4070 identity (PR #306)")
         XCTAssertEqual(res.profile.values["D3DM_DEVICE_ID"], "10118")
         XCTAssertEqual(res.profile.values["D3DM_DEVICE_DESCRIPTION"], "NVIDIA GeForce RTX 4070")
+        XCTAssertEqual(res.profile.values["HB_DESC_STRIDE"], "1")
         XCTAssertNil(res.profile.values["HB_TSSHIM_NARROW_SPARSE"], "macOS 26 should not trigger macOS 27 sparse rule")
         XCTAssertEqual(res.profile.values["WINENCPU"], "8")
     }
