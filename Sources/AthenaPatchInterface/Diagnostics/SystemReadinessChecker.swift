@@ -42,15 +42,18 @@ public struct SystemReadinessChecker: Sendable {
     private let fs: FileSystemReading
     private let home: URL
     private let runtimeBuildDirectory: URL?
+    private let fallbackCacheDirectory: URL?
 
     public init(
         fs: FileSystemReading = LocalFileSystem(),
         home: URL = AthenaIdentity.homeDirectory(),
-        runtimeBuildDirectory: URL? = nil
+        runtimeBuildDirectory: URL? = nil,
+        fallbackCacheDirectory: URL? = nil
     ) {
         self.fs = fs
         self.home = home
         self.runtimeBuildDirectory = runtimeBuildDirectory
+        self.fallbackCacheDirectory = fallbackCacheDirectory
     }
 
     public func runChecks() -> [ReadinessCheck] {
@@ -99,9 +102,11 @@ public struct SystemReadinessChecker: Sendable {
         let athenaHook = notProtonDir.appendingPathComponent("plugins/\(AthenaHookManager.dylibName)")
         let legacyHook = notProtonDir.appendingPathComponent("plugins/mgf-engine.dylib")
         let builtAthena = runtimeBuildDirectory?.appendingPathComponent(AthenaHookManager.dylibName)
+        let cachedAthena = fallbackCacheDirectory?.appendingPathComponent(AthenaHookManager.dylibName)
         let builtLegacy = runtimeBuildDirectory?.appendingPathComponent("mgf-engine.dylib")
         let builtHook: URL? = {
             if let a = builtAthena, fs.fileExists(at: a) { return a }
+            if let c = cachedAthena, fs.fileExists(at: c) { return c }
             if let l = builtLegacy, fs.fileExists(at: l) { return l }
             return nil
         }()
