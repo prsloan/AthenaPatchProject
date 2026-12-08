@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build Athena Patch's universal (arm64 + x86_64) mgf-engine.dylib with embedded Athena Patch .env profile loader.
-# Output is written to runtime/build/mgf-engine.dylib (gitignored; never committed to Git).
+# Build Athena Patch's universal (arm64 + x86_64) athena-engine.dylib with embedded .env profile loader.
+# Output defaults to runtime/build/athena-engine.dylib (gitignored; never committed to Git).
 #
 # Usage:
 #   bash scripts/build-engine.sh [output_path]
@@ -12,7 +12,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/runtime/engine-hooks"
 HOOKABLE="$ROOT/legacy/fixes/d3dmetal-hookable/mgf-d3dmetal-hookable.c"
-OUT="${1:-$ROOT/runtime/build/mgf-engine.dylib}"
+OUT="${1:-$ROOT/runtime/build/athena-engine.dylib}"
+DYLIB_NAME="$(basename "$OUT")"
 
 mkdir -p "$(dirname "$OUT")"
 
@@ -21,7 +22,7 @@ mkdir -p "$(dirname "$OUT")"
     -mmacosx-version-min=15.0 \
     -Werror=unguarded-availability-new \
     -std=c17 -dynamiclib -O2 -Wall -Wextra -Werror \
-    -install_name @rpath/mgf-engine.dylib \
+    -install_name "@rpath/$DYLIB_NAME" \
     -o "$OUT" \
     "$SRC/mgf-engine.c" \
     "$SRC/low-allocations/mgf-low-allocations.c" \
@@ -36,5 +37,5 @@ mkdir -p "$(dirname "$OUT")"
     -DMGF_ENGINE "$HOOKABLE"
 
 /usr/bin/codesign -f -s - "$OUT" 2>/dev/null
-echo "Built universal mgf-engine.dylib -> $OUT"
+echo "Built universal $DYLIB_NAME -> $OUT"
 shasum -a 256 "$OUT"

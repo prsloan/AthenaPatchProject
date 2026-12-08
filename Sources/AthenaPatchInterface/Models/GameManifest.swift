@@ -113,6 +113,23 @@ public struct CreditEntry: Codable, Equatable, Sendable {
     }
 }
 
+/// Recommendation for which Steam/NotProton Compatibility Tool a game runs best under.
+public struct CompatToolRecommendation: Codable, Equatable, Sendable {
+    /// Glob/prefix pattern matched against folders in Steam's `compatibilitytools.d/`
+    /// (e.g., `"notproton-fex-rosetta-*"` or `"notproton-26.*"`).
+    public let pattern: String
+    /// Human-friendly label shown in the client (e.g., `"NotProton CrossOver Preview (Rosetta)"`).
+    public let label: String
+    /// Plain-English explanation of why this compatibility tool is recommended.
+    public let reason: String
+
+    public init(pattern: String, label: String, reason: String) {
+        self.pattern = pattern
+        self.label = label
+        self.reason = reason
+    }
+}
+
 /// Single source of truth for a supported game, driving discovery, "Show unowned" catalog display,
 /// Steam Store deep-links, recommended profile generation, and installation.
 public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
@@ -140,6 +157,8 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
     public let crashEngine: String?
     /// Optional relative path inside a game's `compatdata/<appId>/pfx/` directory where crash reports are written.
     public let crashReportSubpath: String?
+    /// Optional recommended Steam/NotProton Compatibility Tool for automatic configuration.
+    public let recommendedCompatTool: CompatToolRecommendation?
 
     public init(
         id: String,
@@ -159,7 +178,8 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         tips: [String] = [],
         credits: [CreditEntry] = [],
         crashEngine: String? = nil,
-        crashReportSubpath: String? = nil
+        crashReportSubpath: String? = nil,
+        recommendedCompatTool: CompatToolRecommendation? = nil
     ) {
         self.id = id
         self.title = title
@@ -179,6 +199,7 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         self.credits = credits
         self.crashEngine = crashEngine
         self.crashReportSubpath = crashReportSubpath
+        self.recommendedCompatTool = recommendedCompatTool
     }
 
     /// Native Steam client deep-link for opening the game's store page directly.

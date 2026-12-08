@@ -23,11 +23,17 @@ struct GameDetailView: View {
                 heroCard
 
                 if entry.isOwnedAndInstalled {
+                    if entry.manifest.recommendedCompatTool != nil {
+                        compatToolCard
+                    }
+                    if let legacy = viewModel.launchOptionsInspection(for: entry), legacy.needsMigration {
+                        legacyLaunchMigrationCard(inspection: legacy)
+                    }
                     if !entry.manifest.payloads.isEmpty {
                         payloadReadinessCard
                     }
                     profileEditorCard
-                    if AthenaClientViewModel.minimalSteamLaunchOptions(for: entry.manifest) != "%command%" {
+                    if AthenaClientViewModel.minimalSteamLaunchOptions(for: entry.manifest, useAthenaHook: isAthenaHookActive) != "%command%" {
                         minimalLaunchOptionsCard
                     }
                     if let crashEngine = entry.manifest.crashEngine,
@@ -220,6 +226,118 @@ struct GameDetailView: View {
                 .buttonStyle(.bordered)
             }
         }
+    }
+
+    // MARK: - Steam Compatibility Tool Auto-Configuration
+
+    private var isAthenaHookActive: Bool {
+        if case .upToDate = viewModel.hookStatus { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private var compatToolCard: some View {
+        let status = viewModel.compatToolStatus(for: entry)
+        switch status {
+        case .notApplicable:
+            EmptyView()
+
+        case .configured(let activeTool, let isInherited, let label):
+            HStack(spacing: 10) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(AthenaTheme.emerald)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Compatibility Tool: \(label)")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text("Steam is configured to \(activeTool)\(isInherited ? " (inherited global default)" : "").")
+                        .font(.caption)
+                        .foregroundStyle(AthenaTheme.muted)
+                }
+                Spacer()
+                Text("Configured")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(AthenaTheme.emerald)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(AthenaTheme.emerald.opacity(0.16)))
+            }
+            .athenaCard()
+
+        case .mismatch(let activeTool, let isInherited, let targetTool, let label, let reason):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(AthenaTheme.amber)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Recommended Compatibility Tool: \(label)")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Text("Currently: \(activeTool ?? "none")\(isInherited ? " (global default)" : "") → Recommended: \(targetTool)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(AthenaTheme.amber)
+                    }
+                    Spacer()
+                    Button {
+                        Task { await viewModel.applyRecommendedCompatTool(for: entry) }
+                    } label: {
+                        Label("Configure in Steam", systemImage: "wand.and.stars")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AthenaTheme.gold)
+                    .foregroundStyle(.black)
+                    .disabled(viewModel.isBusy)
+                }
+                Text("\(reason) (Quit Steam first so Steam doesn't overwrite config.vdf on exit.)")
+                    .font(.caption)
+                    .foregroundStyle(AthenaTheme.muted)
+            }
+            .athenaCard()
+
+        case .toolMissing(let pattern, let label, let reason):
+            HStack(spacing: 10) {
+                Image(systemName: "xmark.octagon.fill")
+                    .foregroundStyle(AthenaTheme.crimson)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Missing Compatibility Tool: \(label)")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text("Expected \(pattern) in Steam compatibilitytools.d. \(reason)")
+                        .font(.caption)
+                        .foregroundStyle(AthenaTheme.muted)
+                }
+                Spacer()
+            }
+            .athenaCard()
+        }
+    }
+
+    // MARK: - Legacy Steam Launch Options Migration
+
+    private func legacyLaunchMigrationCard(inspection: LaunchOptionsInspection) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Legacy Steam Launch Options Detected", systemImage: "arrow.right.doc.on.clipboard")
+                    .font(.headline)
+                    .foregroundStyle(AthenaTheme.gold)
+                Spacer()
+                Button {
+                    Task { await viewModel.migrateLegacyLaunchOptions(for: entry) }
+                } label: {
+                    Label("Migrate to Athena .env", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AthenaTheme.gold)
+                .foregroundStyle(.black)
+                .disabled(viewModel.isBusy)
+            }
+            Text("Found \(inspection.migratableEnv.count) in-process variable(s) in Steam Launch Options (\(inspection.migratableEnv.keys.sorted().joined(separator: ", "))). Migrating moves them into your Athena .env profile and trims Steam Launch Options (quit Steam first).")
+                .font(.caption)
+                .foregroundStyle(AthenaTheme.muted)
+        }
+        .athenaCard(elevated: true)
     }
 
     // MARK: - Per-Game Payload Readiness (scoped strictly to this game)
@@ -627,7 +745,7 @@ struct GameDetailView: View {
     // MARK: - Minimal Launch Options
 
     private var minimalLaunchOptionsCard: some View {
-        let launchLine = AthenaClientViewModel.minimalSteamLaunchOptions(for: entry.manifest)
+        let launchLine = AthenaClientViewModel.minimalSteamLaunchOptions(for: entry.manifest, useAthenaHook: isAthenaHookActive)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Minimal Steam Launch Options (One-Time)")
