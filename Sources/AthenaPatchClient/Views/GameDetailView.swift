@@ -344,10 +344,26 @@ struct GameDetailView: View {
 
     private var payloadReadinessCard: some View {
         let items = viewModel.payloadReadiness(for: entry)
+        let hasMissingSource = items.contains { $0.deploymentState == .sourceMissing }
         return VStack(alignment: .leading, spacing: 8) {
-            Label("Game Patch Payloads", systemImage: "shippingbox.fill")
-                .font(.headline)
-                .foregroundStyle(.white)
+            HStack {
+                Label("Game Patch Payloads", systemImage: "shippingbox.fill")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Spacer()
+                if hasMissingSource {
+                    Button {
+                        Task { await viewModel.fetchPayloads(for: entry) }
+                    } label: {
+                        Label("Download Verified Payload", systemImage: "arrow.down.circle")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AthenaTheme.gold)
+                    .foregroundStyle(.black)
+                    .disabled(viewModel.isBusy)
+                }
+            }
             ForEach(items) { item in
                 HStack(spacing: 8) {
                     payloadStatusIcon(for: item.deploymentState)

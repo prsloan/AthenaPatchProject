@@ -13,6 +13,7 @@ struct DiagnosticsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 readinessCard
+                updatesAndPayloadsCard
                 managedRollbackCard
             }
             .padding(24)
@@ -122,6 +123,84 @@ struct DiagnosticsView: View {
         case .updateAvailable: return "Update Athena Hook"
         default: return "Install Athena Hook"
         }
+    }
+
+    private var updatesAndPayloadsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("Release Payloads & Background Updates", systemImage: "arrow.down.to.line.circle.fill")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text("Download SHA-256 verified release payloads without a local compiler, or enable an opt-in daily launchd update check.")
+                        .font(.caption)
+                        .foregroundStyle(AthenaTheme.muted)
+                }
+                Spacer()
+                Button {
+                    Task { await viewModel.checkForRemoteUpdates() }
+                } label: {
+                    Label("Check Updates", systemImage: "magnifyingglass")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .disabled(viewModel.isBusy)
+
+                Button {
+                    Task { await viewModel.fetchPayloads() }
+                } label: {
+                    Label("Sync Payloads", systemImage: "arrow.down.circle")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .disabled(viewModel.isBusy)
+            }
+
+            Divider().overlay(AthenaTheme.border)
+
+            HStack {
+                Toggle(isOn: Binding(
+                    get: { viewModel.updateAgentStatus.isEnabled },
+                    set: { enabled in
+                        Task { await viewModel.setBackgroundUpdateChecker(enabled: enabled) }
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Daily Background Update Checker (launchd)")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.white)
+                        Text("Runs headless `athena-patch check-updates --json` daily with zero GUI memory footprint when closed.")
+                            .font(.caption2)
+                            .foregroundStyle(AthenaTheme.muted)
+                    }
+                }
+                .toggleStyle(.switch)
+                .tint(AthenaTheme.gold)
+                .disabled(viewModel.isBusy)
+            }
+
+            if let report = viewModel.lastUpdateReport {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(report.hasUpdates
+                         ? "\(report.updates.count) update(s) available in \(report.releaseTag):"
+                         : "Up to date with \(report.releaseTag).")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(report.hasUpdates ? AthenaTheme.amber : AthenaTheme.emerald)
+                    ForEach(report.updates, id: \.fileName) { item in
+                        Text("• \(item.targetTitle) (\(item.fileName)): \(item.installedSha256Prefix ?? "none") → \(item.latestSha256Prefix)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(AthenaTheme.muted)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(AthenaTheme.canvas.opacity(0.65))
+                )
+            }
+        }
+        .athenaCard()
     }
 
     private var managedRollbackCard: some View {

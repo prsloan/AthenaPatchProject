@@ -8,13 +8,31 @@ import Foundation
 /// and verifies payloads by SHA-256 so re-installing or restoring is idempotent and reversible.
 public struct DeclarativeManifestStrategy: FixStrategy {
     private let runtimeDirectory: URL
+    private let fallbackRuntimeDirectory: URL?
     private let fs: FileSystemProtocol
 
     public static let backupSuffix = ".athena-original"
 
-    public init(runtimeDirectory: URL, fs: FileSystemProtocol = LocalFileSystem()) {
+    public init(
+        runtimeDirectory: URL,
+        fallbackRuntimeDirectory: URL? = nil,
+        fs: FileSystemProtocol = LocalFileSystem()
+    ) {
         self.runtimeDirectory = runtimeDirectory
+        self.fallbackRuntimeDirectory = fallbackRuntimeDirectory
         self.fs = fs
+    }
+
+    /// Resolves a payload's source URL, preferring `runtimeDirectory` (dev build) and falling back
+    /// to `fallbackRuntimeDirectory` (downloaded verified payload cache).
+    public func resolveSourceURL(for payload: FilePayload) -> URL {
+        let primary = runtimeDirectory.appendingPathComponent(payload.source)
+        if fs.fileExists(at: primary) { return primary }
+        if let fallback = fallbackRuntimeDirectory {
+            let cached = fallback.appendingPathComponent(payload.source)
+            if fs.fileExists(at: cached) { return cached }
+        }
+        return primary
     }
 
     /// Resolves the backup path for a payload: either its explicit PE-forwarder target
@@ -34,7 +52,7 @@ public struct DeclarativeManifestStrategy: FixStrategy {
         var missingOrOutdated: [String] = []
 
         for payload in manifest.payloads {
-            let src = runtimeDirectory.appendingPathComponent(payload.source)
+            let src = resolveSourceURL(for: payload)
             let dst = installation.installDirectory.appendingPathComponent(payload.destination)
             let backup = Self.backupURL(for: payload, in: installation.installDirectory)
             let backupExists = fs.fileExists(at: backup)
@@ -79,7 +97,7 @@ public struct DeclarativeManifestStrategy: FixStrategy {
         }
         var installedFiles: [String] = []
         for payload in manifest.payloads {
-            let src = runtimeDirectory.appendingPathComponent(payload.source)
+            let src = resolveSourceURL(for: payload)
             let dst = installation.installDirectory.appendingPathComponent(payload.destination)
             let backup = Self.backupURL(for: payload, in: installation.installDirectory)
 
