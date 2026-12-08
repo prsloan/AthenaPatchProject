@@ -28,18 +28,10 @@ struct SidebarView: View {
 
                 Section("System") {
                     Label {
-                        HStack {
+                        HStack(spacing: 6) {
                             Text("System Readiness")
                             Spacer()
-                            let attention = viewModel.readinessChecks.filter { !$0.isHealthy }.count
-                            if attention > 0 {
-                                Text("\(attention)")
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .foregroundStyle(AthenaTheme.amber)
-                                    .background(Capsule().fill(AthenaTheme.amber.opacity(0.18)))
-                            }
+                            readinessBlip
                         }
                     } icon: {
                         Image(systemName: "stethoscope")
@@ -58,6 +50,47 @@ struct SidebarView: View {
                 .padding(12)
         }
         .background(AthenaTheme.canvas)
+    }
+
+    @ViewBuilder
+    private var readinessBlip: some View {
+        let checks = viewModel.readinessChecks
+        let missingCount = checks.filter { $0.severity == .missing }.count
+        let warningCount = checks.filter { $0.severity == .warning }.count
+        let attentionCount = missingCount + warningCount
+
+        if checks.isEmpty {
+            Circle()
+                .fill(AthenaTheme.muted.opacity(0.5))
+                .frame(width: 8, height: 8)
+                .help("Checking host readiness…")
+        } else if missingCount > 0 {
+            HStack(spacing: 5) {
+                Text("\(attentionCount)")
+                    .font(.caption2.bold().monospacedDigit())
+                    .foregroundStyle(AthenaTheme.crimson)
+                statusDot(color: AthenaTheme.crimson)
+            }
+            .help("\(missingCount) required component(s) missing — click to inspect")
+        } else if warningCount > 0 {
+            HStack(spacing: 5) {
+                Text("\(warningCount)")
+                    .font(.caption2.bold().monospacedDigit())
+                    .foregroundStyle(AthenaTheme.amber)
+                statusDot(color: AthenaTheme.amber)
+            }
+            .help("\(warningCount) readiness warning(s) — click to review")
+        } else {
+            statusDot(color: AthenaTheme.emerald)
+                .help("All \(checks.count) host readiness checks passed")
+        }
+    }
+
+    private func statusDot(color: Color) -> some View {
+        Circle()
+            .fill(color)
+            .frame(width: 8, height: 8)
+            .shadow(color: color.opacity(0.65), radius: 3)
     }
 
     private var brandHeader: some View {
