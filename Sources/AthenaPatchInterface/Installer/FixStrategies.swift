@@ -17,14 +17,29 @@ public struct DeclarativeManifestStrategy: FixStrategy {
         self.fs = fs
     }
 
+    /// Resolves the backup path for a payload: either its explicit PE-forwarder target
+    /// (`forwardOriginalTo`, e.g., `steam_api64_real.dll`) or `<destination>.athena-original`.
+    public static func backupURL(for payload: FilePayload, in installDirectory: URL) -> URL {
+        if let forward = payload.forwardOriginalTo {
+            return installDirectory.appendingPathComponent(forward)
+        }
+        let dst = installDirectory.appendingPathComponent(payload.destination)
+        return URL(fileURLWithPath: dst.path + Self.backupSuffix)
+    }
+
     public func status(for manifest: GameManifest, installation: InstalledGame) async -> FixStatus {
         guard !manifest.payloads.isEmpty else { return .notInstalled }
         var matched = 0
+        var hasExistingBackup = false
         var missingOrOutdated: [String] = []
 
         for payload in manifest.payloads {
             let src = runtimeDirectory.appendingPathComponent(payload.source)
             let dst = installation.installDirectory.appendingPathComponent(payload.destination)
+            let backup = Self.backupURL(for: payload, in: installation.installDirectory)
+            let backupExists = fs.fileExists(at: backup)
+            if backupExists { hasExistingBackup = true }
+
             guard fs.fileExists(at: dst) else {
                 missingOrOutdated.append("\(payload.destination) missing")
                 continue
@@ -36,7 +51,11 @@ public struct DeclarativeManifestStrategy: FixStrategy {
                 let expectedHash = try payload.sha256 ?? fs.sha256Hex(at: src)
                 let actualHash = try fs.sha256Hex(at: dst)
                 if actualHash.lowercased() == expectedHash.lowercased() {
-                    matched += 1
+                    if let forward = payload.forwardOriginalTo, !backupExists {
+                        missingOrOutdated.append("\(forward) missing (verify game files in Steam)")
+                    } else {
+                        matched += 1
+                    }
                 } else {
                     missingOrOutdated.append("\(payload.destination) differs")
                 }
@@ -46,7 +65,7 @@ public struct DeclarativeManifestStrategy: FixStrategy {
         }
 
         if matched == manifest.payloads.count { return .installed }
-        if matched == 0 { return .notInstalled }
+        if matched == 0 && !hasExistingBackup { return .notInstalled }
         return .partiallyInstalled(reason: missingOrOutdated.joined(separator: "; "))
     }
 
@@ -58,7 +77,7 @@ public struct DeclarativeManifestStrategy: FixStrategy {
         for payload in manifest.payloads {
             let src = runtimeDirectory.appendingPathComponent(payload.source)
             let dst = installation.installDirectory.appendingPathComponent(payload.destination)
-            let backup = URL(fileURLWithPath: dst.path + Self.backupSuffix)
+            let backup = Self.backupURL(for: payload, in: installation.installDirectory)
 
             guard fs.fileExists(at: src) else {
                 return FixOperationResult(succeeded: false, message: "Missing runtime payload: \(payload.source)")
@@ -71,10 +90,27 @@ public struct DeclarativeManifestStrategy: FixStrategy {
                         message: "Checksum mismatch for \(payload.source): expected \(expected), got \(srcHash)"
                     )
                 }
-                // Only back up an existing file if no backup exists yet AND it isn't already our payload.
-                if fs.fileExists(at: dst) && !fs.fileExists(at: backup) {
+
+                // Forwarder proxies require the game's real original DLL to exist at `forwardOriginalTo`.
+                if let forward = payload.forwardOriginalTo, !fs.fileExists(at: backup) {
+                    guard fs.fileExists(at: dst) else {
+                        return FixOperationResult(
+                            succeeded: false,
+                            message: "Cannot install forwarder proxy: \(payload.destination) is missing (verify game files in Steam)."
+                        )
+                    }
                     let existingHash = try fs.sha256Hex(at: dst)
-                    if existingHash != srcHash {
+                    if existingHash.lowercased() == srcHash.lowercased() {
+                        return FixOperationResult(
+                            succeeded: false,
+                            message: "Cannot install forwarder proxy: \(payload.destination) is already patched but \(forward) is missing (verify game files in Steam)."
+                        )
+                    }
+                    try fs.copyItem(from: dst, to: backup)
+                } else if fs.fileExists(at: dst) && !fs.fileExists(at: backup) {
+                    // Standard drop-in / replacement payload: preserve any pre-existing non-matching file.
+                    let existingHash = try fs.sha256Hex(at: dst)
+                    if existingHash.lowercased() != srcHash.lowercased() {
                         try fs.copyItem(from: dst, to: backup)
                     }
                 }
@@ -97,12 +133,14 @@ public struct DeclarativeManifestStrategy: FixStrategy {
         var restored: [String] = []
         for payload in manifest.payloads {
             let dst = installation.installDirectory.appendingPathComponent(payload.destination)
-            let backup = URL(fileURLWithPath: dst.path + Self.backupSuffix)
+            let backup = Self.backupURL(for: payload, in: installation.installDirectory)
             do {
                 if fs.fileExists(at: backup) {
                     try fs.moveItem(from: backup, to: dst)
-                    restored.append("\(payload.destination) (restored backup)")
-                } else if fs.fileExists(at: dst) {
+                    restored.append("\(payload.destination) (restored original)")
+                } else if payload.forwardOriginalTo == nil && fs.fileExists(at: dst) {
+                    // Only remove drop-in DLLs (where stock ships no file). Never delete a stock carrier DLL
+                    // when `forwardOriginalTo` is declared and no forwarded backup exists.
                     try fs.removeItem(at: dst)
                     restored.append("\(payload.destination) (removed)")
                 }

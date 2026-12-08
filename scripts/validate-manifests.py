@@ -82,6 +82,9 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
             for req in ("source", "destination"):
                 if not isinstance(item.get(req), str) or not item[req].strip():
                     errors.append(f"{path.name}: payloads[{idx}].{req} must be non-empty string")
+            fwd = item.get("forwardOriginalTo")
+            if fwd is not None and (not isinstance(fwd, str) or not fwd.strip()):
+                errors.append(f"{path.name}: payloads[{idx}].forwardOriginalTo must be non-empty string or null")
             sha = item.get("sha256")
             if sha is not None and (not isinstance(sha, str) or not SHA256_RE.match(sha)):
                 errors.append(f"{path.name}: payloads[{idx}].sha256 must be 64-char hex or null")

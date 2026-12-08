@@ -161,4 +161,78 @@ final class FixStrategiesTests: XCTestCase {
         let res = await strategy.restore(manifest: manifest, installation: install)
         XCTAssertTrue(res.succeeded)
     }
+
+    func testForwarderProxyLifecycleUpgradeAndStockProtection() async throws {
+        let subDir = gameDir.appendingPathComponent("Buckshot Roulette_windows", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+
+        let stockBytes = Data("STOCK-STEAM-API64".utf8)
+        let oldMGFProxy = Data("OLD-MGF-PROXY".utf8)
+        let newAthenaProxy = Data("NEW-ATHENA-PROXY".utf8)
+
+        let liveURL = subDir.appendingPathComponent("steam_api64.dll")
+        let realURL = subDir.appendingPathComponent("steam_api64_real.dll")
+        try newAthenaProxy.write(to: runtimeDir.appendingPathComponent("steam_api64-buckshot.dll"))
+
+        let manifest = GameManifest(
+            id: "buckshot-roulette",
+            title: "Buckshot Roulette",
+            steamAppId: 2835570,
+            executable: "Buckshot Roulette.exe",
+            carrierDirectory: "Buckshot Roulette_windows",
+            supportTier: .verified,
+            graphicsBackend: "Vulkan (MoltenVK)",
+            summary: "Test forwarder proxy",
+            strategy: .declarative,
+            payloads: [
+                FilePayload(
+                    source: "steam_api64-buckshot.dll",
+                    destination: "Buckshot Roulette_windows/steam_api64.dll",
+                    forwardOriginalTo: "Buckshot Roulette_windows/steam_api64_real.dll"
+                ),
+            ]
+        )
+        let install = InstalledGame(steamAppId: 2835570, name: "Buckshot Roulette", installDirectory: gameDir)
+        let fs = LocalFileSystem()
+        let strategy = DeclarativeManifestStrategy(runtimeDirectory: runtimeDir, fs: fs)
+
+        // 1. Simulate pre-existing MacGameFix install (older proxy + steam_api64_real.dll)
+        try oldMGFProxy.write(to: liveURL)
+        try stockBytes.write(to: realURL)
+
+        let preStatus = await strategy.status(for: manifest, installation: install)
+        if case .partiallyInstalled = preStatus {
+            // Expected: update available without overwriting real original
+        } else {
+            XCTFail("Expected .partiallyInstalled for pre-existing proxy + real backup, got \(preStatus)")
+        }
+
+        // 2. Apply updates proxy in place and MUST preserve stockBytes in steam_api64_real.dll
+        let upgradeRes = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertTrue(upgradeRes.succeeded, upgradeRes.message)
+        XCTAssertEqual(try Data(contentsOf: liveURL), newAthenaProxy)
+        XCTAssertEqual(try Data(contentsOf: realURL), stockBytes)
+        let installedStatus = await strategy.status(for: manifest, installation: install)
+        XCTAssertEqual(installedStatus, .installed)
+
+        // 3. Restore moves steam_api64_real.dll back to steam_api64.dll
+        let restoreRes = await strategy.restore(manifest: manifest, installation: install)
+        XCTAssertTrue(restoreRes.succeeded, restoreRes.message)
+        XCTAssertEqual(try Data(contentsOf: liveURL), stockBytes)
+        XCTAssertFalse(fs.fileExists(at: realURL))
+        let stockStatus = await strategy.status(for: manifest, installation: install)
+        XCTAssertEqual(stockStatus, .notInstalled)
+
+        // 4. Calling restore again on a stock install MUST NOT delete stock steam_api64.dll
+        let secondRestore = await strategy.restore(manifest: manifest, installation: install)
+        XCTAssertTrue(secondRestore.succeeded)
+        XCTAssertTrue(fs.fileExists(at: liveURL))
+        XCTAssertEqual(try Data(contentsOf: liveURL), stockBytes)
+
+        // 5. Fresh install from stock preserves stock into steam_api64_real.dll
+        let freshInstall = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertTrue(freshInstall.succeeded, freshInstall.message)
+        XCTAssertEqual(try Data(contentsOf: liveURL), newAthenaProxy)
+        XCTAssertEqual(try Data(contentsOf: realURL), stockBytes)
+    }
 }
