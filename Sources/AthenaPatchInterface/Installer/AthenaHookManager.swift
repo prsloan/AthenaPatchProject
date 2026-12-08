@@ -20,13 +20,16 @@ public struct AthenaHookManager: Sendable {
     private let fs: FileSystemProtocol
     private let home: URL
     private let runtimeBuildDirectory: URL
+    private let fallbackCacheDirectory: URL?
 
     public init(
         runtimeBuildDirectory: URL,
+        fallbackCacheDirectory: URL? = nil,
         home: URL = AthenaIdentity.homeDirectory(),
         fs: FileSystemProtocol = LocalFileSystem()
     ) {
         self.runtimeBuildDirectory = runtimeBuildDirectory
+        self.fallbackCacheDirectory = fallbackCacheDirectory
         self.home = home
         self.fs = fs
     }
@@ -50,6 +53,10 @@ public struct AthenaHookManager: Sendable {
     public var builtDylibURL: URL {
         let primary = runtimeBuildDirectory.appendingPathComponent(Self.dylibName)
         if fs.fileExists(at: primary) { return primary }
+        if let fallback = fallbackCacheDirectory {
+            let cached = fallback.appendingPathComponent(Self.dylibName)
+            if fs.fileExists(at: cached) { return cached }
+        }
         let legacy = runtimeBuildDirectory.appendingPathComponent("mgf-engine.dylib")
         if fs.fileExists(at: legacy) { return legacy }
         return primary

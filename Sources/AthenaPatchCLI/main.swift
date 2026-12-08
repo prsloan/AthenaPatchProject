@@ -50,10 +50,14 @@ struct AthenaPatchCLI {
             let repoRoot = resolveRepoRoot()
             let catalog = try GameCatalog.load(from: repoRoot.appendingPathComponent("games", isDirectory: true))
             let runtimeDir = repoRoot.appendingPathComponent("runtime/build", isDirectory: true)
+            let cacheDir = AthenaIdentity.payloadsDirectory()
             let legacyDir = repoRoot.appendingPathComponent("legacy/fixes", isDirectory: true)
 
             let coordinator = InstallCoordinator(strategies: [
-                .declarative: DeclarativeManifestStrategy(runtimeDirectory: runtimeDir),
+                .declarative: DeclarativeManifestStrategy(
+                    runtimeDirectory: runtimeDir,
+                    fallbackRuntimeDirectory: cacheDir
+                ),
                 .legacyScript: LegacyScriptStrategy(scriptsDirectory: legacyDir),
             ])
             let engine = AthenaEngine(
@@ -65,7 +69,7 @@ struct AthenaPatchCLI {
 
             switch command {
             case "--version", "-v", "version":
-                print("\(AthenaIdentity.cliName) 0.1.0 (\(AthenaIdentity.interfaceName))")
+                print("\(AthenaIdentity.cliName) \(AthenaIdentity.version) (\(AthenaIdentity.interfaceName))")
 
             case "--help", "-h", "help":
                 printUsage()
@@ -199,10 +203,87 @@ struct AthenaPatchCLI {
                 print("Removed \(key) from \(engine.profileStore.profileURL(for: appId).path) (\(updated.values.count) remaining vars)")
 
             case "install-hook":
-                let hookMgr = AthenaHookManager(runtimeBuildDirectory: runtimeDir)
+                let hookMgr = AthenaHookManager(
+                    runtimeBuildDirectory: runtimeDir,
+                    fallbackCacheDirectory: cacheDir
+                )
                 let res = try hookMgr.installOrUpdate()
                 print(res.message)
                 exit(res.succeeded ? 0 : 1)
+
+            case "fetch-payloads":
+                let payloadRepo = PayloadRepository(
+                    localBuildDirectory: runtimeDir,
+                    cacheDirectory: cacheDir
+                )
+                let positional = args.dropFirst().filter { !$0.hasPrefix("--") }
+                let targetGameId = positional.first
+                var names: [String] = [AthenaHookManager.dylibName]
+                let manifests = targetGameId.map { id in catalog.manifests.filter { $0.id == id } } ?? catalog.manifests
+                if let targetGameId, manifests.isEmpty {
+                    fputs("error: unknown game id '\(targetGameId)'\n", stderr)
+                    exit(1)
+                }
+                for m in manifests {
+                    names.append(contentsOf: m.payloads.map(\.source))
+                }
+                let synced = try await payloadRepo.syncPayloads(names: names)
+                if wantsJSON {
+                    try printJSON(synced)
+                } else {
+                    for item in synced {
+                        let hash = item.sha256Prefix.map { " (\($0))" } ?? ""
+                        print("[\(item.action.rawValue)] \(item.fileName)\(hash)")
+                    }
+                }
+
+            case "check-updates":
+                let entries = try await engine.loadLibrary(includeUnowned: false)
+                let hookMgr = AthenaHookManager(
+                    runtimeBuildDirectory: runtimeDir,
+                    fallbackCacheDirectory: cacheDir
+                )
+                let payloadRepo = PayloadRepository(
+                    localBuildDirectory: runtimeDir,
+                    cacheDirectory: cacheDir
+                )
+                let report = try await payloadRepo.checkUpdates(entries: entries, hookManager: hookMgr)
+                if wantsJSON {
+                    try printJSON(report)
+                } else if report.updates.isEmpty {
+                    print("All installed Athena Patch payloads are up to date (release \(report.releaseTag)).")
+                } else {
+                    print("Updates available in \(report.releaseTag):")
+                    for u in report.updates {
+                        let cur = u.installedSha256Prefix ?? "none"
+                        print("  - \(u.targetTitle) (\(u.fileName)): \(cur) -> \(u.latestSha256Prefix)")
+                    }
+                }
+
+            case "update-agent":
+                let action = args.dropFirst().first ?? "status"
+                let agent = UpdateAgentManager()
+                switch action {
+                case "status":
+                    let st = agent.status()
+                    if wantsJSON {
+                        try printJSON(st)
+                    } else {
+                        print("Background update checker: \(st.isEnabled ? "ENABLED" : "DISABLED") (interval: \(st.intervalSeconds)s, plist: \(st.plistPath))")
+                    }
+                case "enable":
+                    let exePath = CommandLine.arguments.first ?? "/opt/homebrew/bin/\(AthenaIdentity.cliName)"
+                    let res = try await agent.enable(cliExecutablePath: exePath, repoRootPath: repoRoot.path)
+                    print(res.message)
+                    exit(res.succeeded ? 0 : 1)
+                case "disable":
+                    let res = try await agent.disable()
+                    print(res.message)
+                    exit(res.succeeded ? 0 : 1)
+                default:
+                    fputs("usage: \(AthenaIdentity.cliName) update-agent <status|enable|disable> [--json]\n", stderr)
+                    exit(2)
+                }
 
             case "set-compat":
                 let positional = args.dropFirst().filter { !$0.hasPrefix("--") }
@@ -262,7 +343,20 @@ struct AthenaPatchCLI {
         if let override = ProcessInfo.processInfo.environment["ATHENA_PATCH_ROOT"], !override.isEmpty {
             return URL(fileURLWithPath: override, isDirectory: true)
         }
-        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        if FileManager.default.fileExists(atPath: cwd.appendingPathComponent("games").path) {
+            return cwd
+        }
+        for candidate in [
+            "/opt/homebrew/share/\(AthenaIdentity.cliName)",
+            "/usr/local/share/\(AthenaIdentity.cliName)",
+        ] {
+            let url = URL(fileURLWithPath: candidate, isDirectory: true)
+            if FileManager.default.fileExists(atPath: url.appendingPathComponent("games").path) {
+                return url
+            }
+        }
+        return cwd
     }
 
     private static func printHeader(engine: AthenaEngine) {
@@ -271,7 +365,10 @@ struct AthenaPatchCLI {
     }
 
     private static func runDoctor(engine: AthenaEngine, runtimeDir: URL, asJSON: Bool) {
-        let checker = SystemReadinessChecker(runtimeBuildDirectory: runtimeDir)
+        let checker = SystemReadinessChecker(
+            runtimeBuildDirectory: runtimeDir,
+            fallbackCacheDirectory: AthenaIdentity.payloadsDirectory()
+        )
         let checks = checker.runChecks()
 
         if asJSON {
@@ -324,6 +421,9 @@ struct AthenaPatchCLI {
           \(AthenaIdentity.cliName) set <steamAppId> <KEY> <VALUE>
           \(AthenaIdentity.cliName) unset <steamAppId> <KEY>
           \(AthenaIdentity.cliName) install-hook
+          \(AthenaIdentity.cliName) fetch-payloads [<game-id>] [--json]
+          \(AthenaIdentity.cliName) check-updates [--json]
+          \(AthenaIdentity.cliName) update-agent <status|enable|disable> [--json]
           \(AthenaIdentity.cliName) set-compat <game-id>
           \(AthenaIdentity.cliName) migrate-launch <game-id>
           \(AthenaIdentity.cliName) --version
