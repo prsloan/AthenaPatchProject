@@ -14,7 +14,8 @@ ID_RE = re.compile(r"^[a-z0-9-]+$")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 TIERS = {"verified", "playable", "testing", "experimental"}
-STRATEGIES = {"declarative", "legacyScript", "notProtonPlugin"}
+STRATEGIES = {"declarative", "runnerStack", "legacyScript", "notProtonPlugin"}
+TARGET_SCOPES = {"gameDirectory", "notProtonRunner", "winePrefix"}
 CHIPS = {"m1", "m2", "m3", "m4", "m5", "unknown"}
 
 
@@ -73,8 +74,10 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
     if not isinstance(payloads, list):
         errors.append(f"{path.name}: payloads must be a list")
     else:
-        if strategy == "declarative" and len(payloads) == 0:
-            errors.append(f"{path.name}: declarative strategy must declare at least one payload")
+        if strategy in ("declarative", "runnerStack") and len(payloads) == 0:
+            errors.append(f"{path.name}: {strategy} strategy must declare at least one payload")
+        if strategy == "runnerStack" and app_id is None:
+            errors.append(f"{path.name}: runnerStack strategy requires a steamAppId")
         for idx, item in enumerate(payloads):
             if not isinstance(item, dict):
                 errors.append(f"{path.name}: payloads[{idx}] must be an object")
@@ -82,6 +85,9 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
             for req in ("source", "destination"):
                 if not isinstance(item.get(req), str) or not item[req].strip():
                     errors.append(f"{path.name}: payloads[{idx}].{req} must be non-empty string")
+            scope = item.get("targetScope")
+            if scope is not None and scope not in TARGET_SCOPES:
+                errors.append(f"{path.name}: payloads[{idx}].targetScope invalid ({scope!r})")
             fwd = item.get("forwardOriginalTo")
             if fwd is not None and (not isinstance(fwd, str) or not fwd.strip()):
                 errors.append(f"{path.name}: payloads[{idx}].forwardOriginalTo must be non-empty string or null")

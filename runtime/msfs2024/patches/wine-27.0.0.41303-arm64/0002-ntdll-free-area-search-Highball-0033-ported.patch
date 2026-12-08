@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:18:05 -0800
+Subject: [PATCH 02/11] ntdll: free-area search (Highball 0033, ported)
+
+---
+ dlls/ntdll/unix/virtual.c | 41 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 41 insertions(+)
+
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 7c8e45d..9707a92 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -1274,6 +1274,36 @@ static struct wine_rb_entry *find_view_inside_range( void **base_ptr, void **end
+ }
+ 
+ 
++#ifdef __APPLE__
++/***********************************************************************
++ *           skip_host_mapping
++ *
++ * After a failed fixed mapping at start, the next start worth trying: past the host mapping in the
++ * way rather than one step further. The host holds gigabytes Wine has no view for (the shared system
++ * libraries, the range reserved for the GPU, an emulator's code cache), and stepping through them one
++ * allocation granularity at a time costs a system call per step. NULL when the host reports nothing
++ * in the way.
++ */
++static void *skip_host_mapping( void *start, size_t size, ptrdiff_t step )
++{
++    mach_vm_address_t addr = (mach_vm_address_t)start;
++    mach_vm_size_t region_size = 0;
++    vm_region_basic_info_data_64_t info;
++    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
++    mach_port_t object = MACH_PORT_NULL;
++    size_t mask = (step > 0 ? step : -step) - 1;
++
++    if (mach_vm_region( mach_task_self(), &addr, &region_size, VM_REGION_BASIC_INFO_64,
++                        (vm_region_info_t)&info, &count, &object )) return NULL;
++    if (object != MACH_PORT_NULL) mach_port_deallocate( mach_task_self(), object );
++    if (addr >= (mach_vm_address_t)start + size) return NULL;
++    if (step > 0) return ROUND_ADDR( addr + region_size + mask, mask );
++    if (addr < size) return NULL;
++    return ROUND_ADDR( addr - size, mask );
++}
++#endif
++
++
+ /***********************************************************************
+  *           try_map_free_area
+  *
+@@ -1285,6 +1315,10 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
+ {
+     while (start && base <= start && (char*)start + size <= (char*)end)
+     {
++#ifdef __APPLE__
++        void *next;
++#endif
++
+         if (anon_mmap_tryfixed( start, size, unix_prot, 0 ) != MAP_FAILED) return start;
+         TRACE( "Found free area is already mapped, start %p.\n", start );
+         if (errno != EEXIST)
+@@ -1297,6 +1331,13 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
+             (step < 0 && (char *)start - (char *)base < -step) ||
+             step == 0)
+             break;
++#ifdef __APPLE__
++        if ((next = skip_host_mapping( start, size, step )) && (step > 0 ? next > start : next < start))
++        {
++            start = next;
++            continue;
++        }
++#endif
+         start = (char *)start + step;
+     }
+ 

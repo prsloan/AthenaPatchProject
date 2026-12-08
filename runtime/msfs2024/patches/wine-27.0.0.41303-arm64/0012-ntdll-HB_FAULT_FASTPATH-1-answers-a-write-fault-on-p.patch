@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 12:54:29 -0800
+Subject: [PATCH] ntdll: HB_FAULT_FASTPATH=1 answers a write fault on plainly
+ read-only pages without virtual_mutex
+
+A write fault on committed pages that are not writable, copy-on-write, guard or write-watched is an access violation in every branch of virtual_handle_fault, so it is answered from the page protection bytes alone. MSFS 2024 writes into its own read-only code 15,000-45,000 times a second on several threads while loading, and those threads queued on virtual_mutex inside the signal handler (run 51 sample). Run 71: 97% of 5.3 M faults took the fast path; the heaviest flight-load burst did 1 M faults in 21 s at 42 fps, against 35 s at 6 fps without. No change to the start-up phase (same fault rate). Off unless set. With HB_FAULTSTAT=1, faultstat-fast: lines count them. Built into ntdll.so cd7ae8c8.
+---
+ dlls/ntdll/unix/virtual.c | 59 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 59 insertions(+)
+
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 400bb2e..59c4d81 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -4456,6 +4456,52 @@ static void faultstat_note( void *addr, void *pc, ULONG_PTR err, BYTE vprot, NTS
+     }
+ }
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++/* HB_FAULT_FASTPATH=1: a write fault on committed pages that are not writable, not copy-on-write, not guard pages
++ * and not write-watched is an access violation, whatever else the handler below would look at: none of its cases
++ * applies (each needs one of those bits, or an execute fault). It is answered here from the page protection bytes
++ * alone, without virtual_mutex. A program that writes into its own read-only code and handles the exception
++ * (a copy protection does, thousands of times a second on several threads) otherwise queues on that mutex inside
++ * the signal handler. The bytes are read without the lock: each is a single byte that only changes under the lock,
++ * their second-level tables are never freed, and a change that lands after this read is a change that happened
++ * after the write was refused. Any other fault takes the locked path below, unchanged. Off unless set. */
++static unsigned int hb_fault_fast_count;
++
++static BOOL hb_fault_fastpath_enabled(void)
++{
++    static int enabled = -1;
++    if (enabled < 0)
++    {
++        const char *env = getenv( "HB_FAULT_FASTPATH" );
++        enabled = env && env[0] == '1';
++    }
++    return enabled;
++}
++
++/* with HB_FAULTSTAT=1: one line a second with the faults answered on the fast path */
++static void hb_fault_fast_note(void)
++{
++    static LONG last_sec;
++    struct timespec now;
++    LONG last;
++    unsigned int n;
++
++    __atomic_add_fetch( &hb_fault_fast_count, 1, __ATOMIC_RELAXED );
++    clock_gettime( CLOCK_MONOTONIC, &now );
++    last = __atomic_load_n( &last_sec, __ATOMIC_RELAXED );
++    if ((LONG)now.tv_sec == last) return;
++    if (!__atomic_compare_exchange_n( &last_sec, &last, (LONG)now.tv_sec, FALSE, __ATOMIC_RELAXED, __ATOMIC_RELAXED )) return;
++    n = __atomic_exchange_n( &hb_fault_fast_count, 0, __ATOMIC_RELAXED );
++    if (last)
++    {
++        char buf[96];
++        int len = snprintf( buf, sizeof(buf), "faultstat-fast: %u write faults answered without the lock in %lds\n",
++                            n, (long)(now.tv_sec - last) );
++        write( 2, buf, len );
++    }
++}
++#endif
++
+ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, void *stack )
+ {
+     NTSTATUS ret = STATUS_ACCESS_VIOLATION;
+@@ -4464,6 +4510,19 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+     char *page = ROUND_ADDR( addr, host_page_mask );
+     BYTE vprot;
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (err == EXCEPTION_WRITE_FAULT && hb_fault_fastpath_enabled())
++    {
++        vprot = get_host_page_vprot( page );
++        if ((vprot & VPROT_COMMITTED) && !(vprot & (VPROT_WRITE | VPROT_WRITECOPY | VPROT_GUARD | VPROT_WRITEWATCH)))
++        {
++            if (faultstat_enabled()) hb_fault_fast_note();
++            rec->ExceptionCode = STATUS_ACCESS_VIOLATION;
++            return STATUS_ACCESS_VIOLATION;
++        }
++    }
++#endif
++
+     mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
+     vprot = get_host_page_vprot( page );
+ 
+-- 
+2.56.0
+

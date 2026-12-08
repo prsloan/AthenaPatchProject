@@ -17,6 +17,39 @@ public struct AthenaHookManager: Sendable {
     public static let confName = "athena.conf"
     public static let envToken = "NOTPROTON_ATHENA_ENGINE"
 
+    /// Early FEX / Wine / Windows PE DLL (DXVK, vkd3d-proton) variables read before `npload.so`
+    /// loads `athena-engine.dylib` on FEX runners (Windows PE DLLs read Wine's PEB snapshot of
+    /// `environ`, which is created before `npload.so` runs; Mach-O `libMoltenVK.dylib` reads POSIX
+    /// `getenv()` after `athena-engine.dylib` applies `2537590.env`).
+    /// Exported directly via NotProton's per-game `plugins/athena-<appId>.conf` (`env =` lines, max 16)
+    /// while `WINEDLLOVERRIDES` goes into `overrides =`.
+    public static let earlyFEXEnvKeys: [String] = [
+        "DXVK_RELAX_FEATURES",
+        "VKD3D_CONFIG",
+        "VKD3D_DISABLE_EXTENSIONS",
+        "VKD3D_FEATURE_LEVEL",
+        "VKD3D_SHADER_MODEL",
+        "HB_VKD3D_GS_FASTFAIL",
+        "FEX_DYNAMICL1CACHE",
+        "HB_FEX_MAPJIT",
+        "HB_FEX_SMC_DEFER_CALLRET",
+        "HB_FEX_SMC_HOT_MAXINST",
+        "HB_FEX_SMC_RETIRE",
+        "HB_FEX_SMC_SKIP_SAME",
+        "HB_FEX_VM_FASTPATH",
+        "HB_FAULT_FASTPATH",
+        "HB_LOCAL_TIMER",
+        "HB_FAULTSTAT",
+    ]
+
+    public static func profileConfToken(for appId: UInt32) -> String {
+        "NOTPROTON_ATHENA_\(appId)"
+    }
+
+    public static func profileConfFileName(for appId: UInt32) -> String {
+        "athena-\(appId).conf"
+    }
+
     private let fs: FileSystemProtocol
     private let home: URL
     private let runtimeBuildDirectory: URL
@@ -153,6 +186,64 @@ public struct AthenaHookManager: Sendable {
             succeeded: true,
             message: "Installed \(Self.dylibName) (\(hashPrefix)) and registered \(Self.confName) in NotProton."
         )
+    }
+
+    public func installedProfileConfURL(for appId: UInt32) -> URL {
+        pluginsDirectory.appendingPathComponent(Self.profileConfFileName(for: appId))
+    }
+
+    /// Renders a NotProton-schema-valid per-game plugin descriptor for `.runnerStack` (FEX) titles.
+    /// Because FEX's Wine drops `DYLD_INSERT_LIBRARIES` and loads plugin dylibs later via `npload.so`,
+    /// this descriptor passes `WINEDLLOVERRIDES` via `overrides =` and early FEX/Wine loader vars via
+    /// `env =` BEFORE Wine starts, while `inject = 1` loads `athena-engine.dylib` for the rest of `.env`.
+    public static func renderGameProfileConf(for manifest: GameManifest, profile: GameProfile) -> String {
+        let appId = manifest.steamAppId ?? profile.appId
+        let token = profileConfToken(for: appId)
+        var lines: [String] = [
+            "# Managed by Athena Patch Interface from profiles/\(appId).env. Do not edit manually.",
+            "[\(token)]",
+            "label = Athena Patch Profile (\(manifest.title))",
+            "group = Athena Patch / Game Profiles",
+            "description = Exports early FEX/Wine settings and DLL overrides before Wine starts, and injects athena-engine.dylib for live .env toggles.",
+            "apps = \(appId)",
+            "tools = notproton-fex-*",
+            "on = 1",
+            "inject = 1",
+            "requires = Library/Application Support/notproton/plugins/\(dylibName)",
+        ]
+
+        if let overrides = profile.values["WINEDLLOVERRIDES"], !overrides.isEmpty {
+            lines.append("overrides = \(overrides)")
+        }
+
+        // NotProton allows up to 16 `env =` lines per plugin section.
+        var emitted = 0
+        for key in earlyFEXEnvKeys where emitted < 16 {
+            if let value = profile.values[key], !value.isEmpty {
+                lines.append("env = \(key)=\(value)")
+                emitted += 1
+            }
+        }
+
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Writes or updates `plugins/athena-<appId>.conf` if NotProton is installed on this Mac.
+    /// No-op when NotProton is not installed so headless/test setups remain clean.
+    public func syncGameProfilePluginConf(for manifest: GameManifest, profile: GameProfile) throws {
+        guard let appId = manifest.steamAppId, manifest.strategy == .runnerStack else { return }
+        guard fs.directoryExists(at: notProtonDirectory) else { return }
+        try fs.createDirectory(at: pluginsDirectory)
+        let content = Self.renderGameProfileConf(for: manifest, profile: profile)
+        try fs.writeDataAtomically(Data(content.utf8), to: installedProfileConfURL(for: appId))
+    }
+
+    /// Removes `plugins/athena-<appId>.conf` when restoring a `.runnerStack` title to stock.
+    public func removeGameProfilePluginConf(for appId: UInt32) throws {
+        let url = installedProfileConfURL(for: appId)
+        if fs.fileExists(at: url) {
+            try fs.removeItem(at: url)
+        }
     }
 
     /// Removes only Athena Patch's own NotProton plugin files (`athena-engine.dylib` and `athena.conf`).

@@ -1,0 +1,348 @@
+From 98f7d8fe15f5c1d29e456ff54f3a5a76a24c8d58 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 17:33:23 -0800
+Subject: [PATCH 35/36] HB_MVK_BARRIERSTAT=1: track non-VkDeviceMemory Metal
+ allocations and log >=256 MB jumps
+
+Extends hb-memstat (0031) with live counts and sizes of Metal allocations
+outside VkDeviceMemory: standalone MTLTextures (including depth/stencil
+heap fallbacks), MVKDescriptorPool argument buffers, MVKMTLBufferAllocationPool
+temporary buffers, and unshared objects waiting in _deferredReleases. Also logs
+hb-bigalloc (>=32 MB) and hb-memjump (>=256 MB currentAllocatedSize jumps,
+including render-pass descriptor details when inside beginMetalRenderPass).
+Gated on HB_MVK_BARRIERSTAT=1 so release runs pay zero overhead.
+---
+ .../MoltenVK/Commands/MVKCommandBuffer.mm     | 28 ++++++++++
+ .../Commands/MVKMTLBufferAllocation.mm        | 19 +++++--
+ .../MoltenVK/GPUObjects/MVKDescriptorSet.mm   | 12 +++++
+ MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm     | 25 ++++++++-
+ .../MoltenVK/GPUObjects/MVKDeviceMemory.mm    | 51 ++++++++++++++++++-
+ MoltenVK/MoltenVK/GPUObjects/MVKImage.h       |  2 +
+ MoltenVK/MoltenVK/GPUObjects/MVKImage.mm      | 25 +++++++++
+ MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm      |  2 +
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp    |  7 +++
+ 9 files changed, 165 insertions(+), 6 deletions(-)
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index 31da276e..130ce794 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -855,7 +855,35 @@ void MVKCommandEncoder::beginMetalRenderPass(MVKCommandUse cmdUse) {
+ 		[mtlRPDesc setSamplePositions: sampPosns.data() count: sampPosns.size()];
+ 	}
+ 
++	bool hbStat = mvkHighballBarrierStat();
++	id<MTLDevice> hbDev = hbStat ? getMTLDevice() : nil;
++	uint64_t hbPreRP = 0;
++	if (hbStat) {
++		mvkHighballCheckMemJump(hbDev, "pre-RP", "");
++		hbPreRP = hbDev.currentAllocatedSize;
++	}
+     _mtlRenderEncoder = [_mtlCmdBuffer renderCommandEncoderWithDescriptor: mtlRPDesc];
++	if (hbStat && hbDev.currentAllocatedSize >= hbPreRP + (128ull << 20)) {
++		char rpDetail[192];
++		uint32_t colorMask = 0;
++		NSUInteger attW = mtlRPDesc.renderTargetWidth, attH = mtlRPDesc.renderTargetHeight;
++		for (uint32_t caIdx = 0; caIdx < kMVKMaxColorAttachmentCount; caIdx++) {
++			if (id<MTLTexture> t = mtlRPDesc.colorAttachments[caIdx].texture) {
++				colorMask |= (1u << caIdx);
++				if (!attW) { attW = t.width; attH = t.height; }
++			}
++		}
++		if (!attW && mtlRPDesc.depthAttachment.texture) {
++			attW = mtlRPDesc.depthAttachment.texture.width;
++			attH = mtlRPDesc.depthAttachment.texture.height;
++		}
++		snprintf(rpDetail, sizeof(rpDetail), "RP %lux%lu L=%lu S=%lu colorMask=0x%x hasD=%d hasS=%d",
++				 (unsigned long)attW, (unsigned long)attH,
++				 (unsigned long)mtlRPDesc.renderTargetArrayLength,
++				 (unsigned long)mtlRPDesc.defaultRasterSampleCount,
++				 colorMask, mtlRPDesc.depthAttachment.texture != nil, mtlRPDesc.stencilAttachment.texture != nil);
++		mvkHighballCheckMemJump(hbDev, "renderPass", rpDetail);
++	}
+ 	retainIfImmediatelyEncoding(_mtlRenderEncoder);
+ 	_cmdBuffer->setMetalObjectLabel(_mtlRenderEncoder, getMTLRenderCommandEncoderName(cmdUse));
+ 	getState().beginGraphicsEncoding(getSampleCount());
+diff --git a/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm b/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm
+index 3787d6bf..494d6514 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm
+@@ -45,7 +45,16 @@ MVKMTLBufferAllocation* MVKMTLBufferAllocationPool::newObject() {
+ // Adds a new MTLBuffer to the buffer pool and resets the next offset to the start of it
+ void MVKMTLBufferAllocationPool::addMTLBuffer() {
+     MTLResourceOptions mbOpts = (_mtlStorageMode << MTLResourceStorageModeShift) | MTLResourceCPUCacheModeDefaultCache;
+-    _mtlBuffers.push_back({ [getMTLDevice() newBufferWithLength: _mtlBufferLength options: mbOpts], 0 });
++    id<MTLBuffer> newBuf = [getMTLDevice() newBufferWithLength: _mtlBufferLength options: mbOpts];
++    _mtlBuffers.push_back({ newBuf, 0 });
++    if (newBuf && mvkHighballBarrierStat()) {
++        uint64_t allocSz = newBuf.allocatedSize;
++        mvkHighballTrackBufPool(1, (int64_t)allocSz);
++        if (allocSz >= (32ull << 20)) {
++            fprintf(stderr, "hb-bigalloc: bufPool %.1f MB (len=%zu)\n", allocSz / (1024.0 * 1024.0), _mtlBufferLength);
++        }
++        mvkHighballCheckMemJump(getMTLDevice(), "bufPool", "newBuffer");
++    }
+ 	getDevice()->makeResident(_mtlBuffers.back().mtlBuffer);
+     _nextOffset = 0;
+ }
+@@ -106,9 +115,13 @@ uint32_t MVKMTLBufferAllocationPool::calcMTLBufferAllocationCount() {
+ }
+ 
+ MVKMTLBufferAllocationPool::~MVKMTLBufferAllocationPool() {
++    bool stat = mvkHighballBarrierStat();
+     for (uint32_t bufferIndex = 0; bufferIndex < _mtlBuffers.size(); ++bufferIndex) {
+-		getDevice()->removeResidency(_mtlBuffers[bufferIndex].mtlBuffer);
+-        [_mtlBuffers[bufferIndex].mtlBuffer release];
++		if (id<MTLBuffer> buf = _mtlBuffers[bufferIndex].mtlBuffer) {
++			if (stat) { mvkHighballTrackBufPool(-1, -(int64_t)buf.allocatedSize); }
++			getDevice()->removeResidency(buf);
++			[buf release];
++		}
+     }
+     _mtlBuffers.clear();
+ }
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
+index 3288e7ae..e735d42e 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDescriptorSet.mm
+@@ -2014,6 +2014,15 @@ MVKDescriptorPool* MVKDescriptorPool::Create(MVKDevice* device, const VkDescript
+ 			ret->_gpuBuffer = { static_cast<char*>(hostOnlyGPUBuffer), gpuSize };
+ 		} else @autoreleasepool {
+ 			ret->_gpuBufferObject = [device->getPhysicalDevice()->getMTLDevice() newBufferWithLength:gpuSize options:MTLResourceStorageModeShared];
++			if (ret->_gpuBufferObject && mvkHighballBarrierStat()) {
++				uint64_t allocSz = ret->_gpuBufferObject.allocatedSize;
++				mvkHighballTrackDescPool(1, (int64_t)allocSz);
++				if (allocSz >= (32ull << 20)) {
++					fprintf(stderr, "hb-bigalloc: descPool %.1f MB (gpuSize=%u maxSets=%u)\n",
++							allocSz / (1024.0 * 1024.0), gpuSize, pCreateInfo->maxSets);
++				}
++				mvkHighballCheckMemJump(device->getPhysicalDevice()->getMTLDevice(), "descPool", "newBuffer");
++			}
+ 			ret->_gpuBuffer = { static_cast<char*>([ret->_gpuBufferObject contents]), gpuSize };
+ 			if (argBufMode == MVKArgumentBufferMode::Metal3)
+ 				ret->_gpuBufferGPUAddress = ret->_gpuBufferObject.gpuAddress;
+@@ -2025,6 +2034,9 @@ MVKDescriptorPool* MVKDescriptorPool::Create(MVKDevice* device, const VkDescript
+ }
+ 
+ MVKDescriptorPool::~MVKDescriptorPool() {
++	if (_gpuBufferObject && mvkHighballBarrierStat()) {
++		mvkHighballTrackDescPool(-1, -(int64_t)_gpuBufferObject.allocatedSize);
++	}
+ 	[_gpuBufferObject release];
+ }
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index e69102cf..cc4d6475 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -5473,9 +5473,23 @@ void MVKDevice::enableExtensions(const VkDeviceCreateInfo* pCreateInfo) {
+ // Highball deferred-release (gin-19 experiment): see MVKDevice::deferRelease() in MVKDevice.h.
+ __attribute__((used)) static const char* const kHighballDeferredRelease = "HIGHBALL deferred-release";
+ 
++static uint64_t mvkDeferredAllocSize(id obj) {
++	if (!obj || ![obj respondsToSelector: @selector(allocatedSize)]) { return 0; }
++	// Skip aliased texture views and heap-placed sub-allocations so deferQ reports real unshared bytes.
++	if ([obj respondsToSelector: @selector(parentTexture)] && [(id<MTLTexture>)obj parentTexture] != nil) { return 0; }
++	if ([obj respondsToSelector: @selector(heap)] && [(id<MTLResource>)obj heap] != nil) { return 0; }
++	return [(id<MTLAllocation>)obj allocatedSize];
++}
++
+ static void mvkReleaseDeferredBatch(void* ctx) {
+ 	auto* batch = static_cast<std::vector<id>*>(ctx);
+-	for (id obj : *batch) { [obj release]; }
++	bool stat = mvkHighballBarrierStat();
++	int64_t bytes = 0;
++	for (id obj : *batch) {
++		if (stat) { bytes += (int64_t)mvkDeferredAllocSize(obj); }
++		[obj release];
++	}
++	if (stat) { mvkHighballTrackDeferRelease(-(int64_t)batch->size(), -bytes); }
+ 	delete batch;
+ }
+ 
+@@ -5485,13 +5499,20 @@ void MVKDevice::releaseDeferredObjects(std::vector<id>&& toRelease, bool sync) {
+ 		auto* batch = new std::vector<id>(std::move(toRelease));
+ 		dispatch_async_f(_deferredReleaseQueue, batch, mvkReleaseDeferredBatch);
+ 	} else {
+-		for (id obj : toRelease) { [obj release]; }
++		bool stat = mvkHighballBarrierStat();
++		int64_t bytes = 0;
++		for (id obj : toRelease) {
++			if (stat) { bytes += (int64_t)mvkDeferredAllocSize(obj); }
++			[obj release];
++		}
++		if (stat) { mvkHighballTrackDeferRelease(-(int64_t)toRelease.size(), -bytes); }
+ 	}
+ }
+ 
+ void MVKDevice::deferRelease(id obj, bool resident) {
+ 	if (!obj) { return; }
+ 	uint64_t now = mvkGetTimestamp();
++	if (mvkHighballBarrierStat()) { mvkHighballTrackDeferRelease(1, (int64_t)mvkDeferredAllocSize(obj)); }
+ 	std::vector<id> toRelease;
+ 	{
+ 		lock_guard<mutex> lock(_deferredReleaseLock);
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
+index 8e85a96d..8b2538bc 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
+@@ -36,6 +36,50 @@
+ static std::mutex hbMemStatLock;
+ static std::unordered_set<MVKDeviceMemory*>& hbMemStatSet() { static auto* s = new std::unordered_set<MVKDeviceMemory*>(); return *s; }
+ 
++static std::atomic<int64_t> hbStandTexN{0}, hbStandTexBytes{0}, hbDepthFallN{0}, hbDepthFallBytes{0};
++static std::atomic<int64_t> hbDescPoolN{0}, hbDescPoolBytes{0}, hbBufPoolN{0}, hbBufPoolBytes{0};
++static std::atomic<int64_t> hbDeferQCount{0}, hbDeferQBytes{0};
++static std::atomic<uint64_t> hbMemJumpLast{0};
++
++void mvkHighballTrackStandaloneTex(int64_t deltaCount, int64_t deltaBytes, bool isDepthFallback) {
++	hbStandTexN.fetch_add(deltaCount, std::memory_order_relaxed);
++	hbStandTexBytes.fetch_add(deltaBytes, std::memory_order_relaxed);
++	if (isDepthFallback) {
++		hbDepthFallN.fetch_add(deltaCount, std::memory_order_relaxed);
++		hbDepthFallBytes.fetch_add(deltaBytes, std::memory_order_relaxed);
++	}
++}
++void mvkHighballTrackDescPool(int64_t deltaCount, int64_t deltaBytes) {
++	hbDescPoolN.fetch_add(deltaCount, std::memory_order_relaxed);
++	hbDescPoolBytes.fetch_add(deltaBytes, std::memory_order_relaxed);
++}
++void mvkHighballTrackBufPool(int64_t deltaCount, int64_t deltaBytes) {
++	hbBufPoolN.fetch_add(deltaCount, std::memory_order_relaxed);
++	hbBufPoolBytes.fetch_add(deltaBytes, std::memory_order_relaxed);
++}
++void mvkHighballTrackDeferRelease(int64_t deltaCount, int64_t deltaBytes) {
++	hbDeferQCount.fetch_add(deltaCount, std::memory_order_relaxed);
++	hbDeferQBytes.fetch_add(deltaBytes, std::memory_order_relaxed);
++}
++void mvkHighballCheckMemJump(id<MTLDevice> dev, const char* tag, const char* detail) {
++	if (!dev) { return; }
++	uint64_t cur = dev.currentAllocatedSize;
++	uint64_t prev = hbMemJumpLast.load(std::memory_order_relaxed);
++	if (prev == 0) {
++		hbMemJumpLast.compare_exchange_strong(prev, cur, std::memory_order_relaxed);
++		return;
++	}
++	if (cur >= prev + (256ull << 20)) {
++		if (hbMemJumpLast.compare_exchange_strong(prev, cur, std::memory_order_relaxed)) {
++			const double MB = 1024.0 * 1024.0;
++			fprintf(stderr, "hb-memjump: +%.0f MB (%.0f -> %.0f MB) at %s: %s\n",
++					(cur - prev) / MB, prev / MB, cur / MB, tag ? tag : "", detail ? detail : "");
++		}
++	} else if (cur + (512ull << 20) < prev) {
++		hbMemJumpLast.compare_exchange_strong(prev, cur, std::memory_order_relaxed);
++	}
++}
++
+ // One line: how much device memory the app holds, how much of it is an MTLHeap (its size, what the resources placed
+ // in it use, and what Metal says it has allocated for it), how much is a whole MTLBuffer, and the device's own
+ // figures (currentAllocatedSize is what VK_EXT_memory_budget reports as heapUsage[0]). Then the most common heap sizes.
+@@ -78,11 +122,16 @@ void MVKDeviceMemory::hbMemStatPrint() {
+ 		sizes += b;
+ 		bySize.erase(best);
+ 	}
+-	fprintf(stderr, "hb-memstat: VkDeviceMemory %llu, %.0f MB (dedicated %llu, %.0f MB) | MTLHeap %llu, size %.0f MB, used %.0f MB, allocated %.0f MB, empty %llu (%.0f MB) | whole MTLBuffer %llu, %.0f MB (in a heap %llu, %.0f MB) | no Metal object %llu, %.0f MB | device currentAllocatedSize %.0f MB, recommendedMaxWorkingSetSize %.0f MB | heap sizes:%s\n",
++	fprintf(stderr, "hb-memstat: VkDeviceMemory %llu, %.0f MB (dedicated %llu, %.0f MB) | MTLHeap %llu, size %.0f MB, used %.0f MB, allocated %.0f MB, empty %llu (%.0f MB) | whole MTLBuffer %llu, %.0f MB (in a heap %llu, %.0f MB) | no Metal object %llu, %.0f MB | nonVk: standTex %lld (%.0f MB, depthFB %lld/%.0f MB) descPool %lld (%.0f MB) bufPool %lld (%.0f MB) deferQ %lld (%.0f MB) | device currentAllocatedSize %.0f MB, recommendedMaxWorkingSetSize %.0f MB | heap sizes:%s\n",
+ 			(unsigned long long)n, total / MB, (unsigned long long)dedN, dedSz / MB,
+ 			(unsigned long long)heapN, heapSz / MB, heapUsed / MB, heapAlloc / MB, (unsigned long long)heapEmptyN, heapEmptySz / MB,
+ 			(unsigned long long)bufN, bufSz / MB, (unsigned long long)bufInHeapN, bufInHeapSz / MB,
+ 			(unsigned long long)noneN, noneSz / MB,
++			(long long)hbStandTexN.load(std::memory_order_relaxed), hbStandTexBytes.load(std::memory_order_relaxed) / MB,
++			(long long)hbDepthFallN.load(std::memory_order_relaxed), hbDepthFallBytes.load(std::memory_order_relaxed) / MB,
++			(long long)hbDescPoolN.load(std::memory_order_relaxed), hbDescPoolBytes.load(std::memory_order_relaxed) / MB,
++			(long long)hbBufPoolN.load(std::memory_order_relaxed), hbBufPoolBytes.load(std::memory_order_relaxed) / MB,
++			(long long)hbDeferQCount.load(std::memory_order_relaxed), hbDeferQBytes.load(std::memory_order_relaxed) / MB,
+ 			mtlDev ? mtlDev.currentAllocatedSize / MB : 0.0, mtlDev ? mtlDev.recommendedMaxWorkingSetSize / MB : 0.0,
+ 			sizes.c_str());
+ }
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
+index 7ba0c1d4..e15a55c8 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.h
+@@ -93,6 +93,8 @@ protected:
+     std::unordered_map<NSUInteger, id<MTLTexture>> _mtlTextureViews;
+     MVKSmallVector<MVKImageSubresource, 1> _subresources;
+     HeapAllocation _heapAllocation;
++    uint64_t _hbStandTexBytes = 0;
++    bool _hbStandTexDepthFallback = false;
+ };
+ 
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+index f58d2bde..7cdcacd3 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -122,6 +122,26 @@ id<MTLTexture> MVKImagePlane::getMTLTexture() {
+             tex = [dvcMem->_imageMemoryBindings[0]->_image->getMTLTexture(_planeIndex, mtlTexDesc.pixelFormat) retain];
+         } else {
+             tex = [_image->getMTLDevice() newTextureWithDescriptor: mtlTexDesc];
++            if (tex && mvkHighballBarrierStat()) {
++                _hbStandTexBytes = tex.allocatedSize;
++                _hbStandTexDepthFallback = (dvcMem && dvcMem->getMTLHeap() && _image->getIsDepthStencil());
++                mvkHighballTrackStandaloneTex(1, (int64_t)_hbStandTexBytes, _hbStandTexDepthFallback);
++                if (_hbStandTexBytes >= (32ull << 20)) {
++                    fprintf(stderr, "hb-bigalloc: standaloneTex %.1f MB (%lux%lux%lu layers=%lu mips=%lu samples=%lu fmt=%lu depthFB=%d hasHeap=%d)\n",
++                            _hbStandTexBytes / (1024.0 * 1024.0),
++                            (unsigned long)mtlTexDesc.width, (unsigned long)mtlTexDesc.height, (unsigned long)mtlTexDesc.depth,
++                            (unsigned long)mtlTexDesc.arrayLength, (unsigned long)mtlTexDesc.mipmapLevelCount,
++                            (unsigned long)mtlTexDesc.sampleCount, (unsigned long)mtlTexDesc.pixelFormat,
++                            (int)_hbStandTexDepthFallback, (int)(dvcMem && dvcMem->getMTLHeap()));
++                }
++                char detail[160];
++                snprintf(detail, sizeof(detail), "standaloneTex %.1fMB %lux%lux%lu L=%lu S=%lu fmt=%lu depthFB=%d",
++                         _hbStandTexBytes / (1024.0 * 1024.0),
++                         (unsigned long)mtlTexDesc.width, (unsigned long)mtlTexDesc.height, (unsigned long)mtlTexDesc.depth,
++                         (unsigned long)mtlTexDesc.arrayLength, (unsigned long)mtlTexDesc.sampleCount,
++                         (unsigned long)mtlTexDesc.pixelFormat, (int)_hbStandTexDepthFallback);
++                mvkHighballCheckMemJump(_image->getMTLDevice(), "newTexture", detail);
++            }
+         }
+         if (tex.storageMode != MTLStorageModeMemoryless) {
+             _image->_device->makeResident(tex);
+@@ -158,6 +178,11 @@ void MVKImagePlane::releaseMTLTexture() {
+     MVKDevice* dev = _image->_device;
+     MVKLiveResourceSet& live = dev->getLiveResources();
+     if (id<MTLTexture> tex = _mtlTexture) {
++        if (_hbStandTexBytes) {
++            mvkHighballTrackStandaloneTex(-1, -(int64_t)_hbStandTexBytes, _hbStandTexDepthFallback);
++            _hbStandTexBytes = 0;
++            _hbStandTexDepthFallback = false;
++        }
+         dev->removeResidency(tex);
+         live.remove(tex);
+         [tex release];
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+index 35ed2c41..f4ed4fd2 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+@@ -554,7 +554,9 @@ VkResult MVKQueueCommandBufferSubmission::commitActiveMTLCommandBuffer(bool sign
+ 
+ 	// Retrieve the result before committing MTLCommandBuffer, because finish() will destroy this instance.
+ 	VkResult rslt = mtlCmdBuff ? getConfigurationResult() : VK_ERROR_OUT_OF_POOL_MEMORY;
++	id<MTLDevice> hbDev = mvkHighballBarrierStat() ? getMTLDevice() : nil;
+ 	[mtlCmdBuff commit];
++	if (hbDev) { mvkHighballCheckMemJump(hbDev, "commit", ""); }
+ 	[mtlCmdBuff release];		// retained
+ 
+ 	// If we need to signal completion, but an error occurred and the MTLCommandBuffer
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+index 7e049076..4bd013ba 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+@@ -96,6 +96,13 @@ bool mvkHighballSkipBdaUseResource();
+  * GCD queue instead of synchronously inside vkQueuePresentKHR / deferRelease, keeping AGX/IOGPU dealloc off vkd3d_queue. Off unless set. */
+ bool mvkHighballAsyncDeferRelease();
+ 
++/** Highball memstat/memjump (HB_MVK_BARRIERSTAT=1): track non-VkDeviceMemory Metal allocations and log >=256 MB jumps. */
++void mvkHighballTrackStandaloneTex(int64_t deltaCount, int64_t deltaBytes, bool isDepthFallback);
++void mvkHighballTrackDescPool(int64_t deltaCount, int64_t deltaBytes);
++void mvkHighballTrackBufPool(int64_t deltaCount, int64_t deltaBytes);
++void mvkHighballTrackDeferRelease(int64_t deltaCount, int64_t deltaBytes);
++void mvkHighballCheckMemJump(id<MTLDevice> dev, const char* tag, const char* detail);
++
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType, bool isMultisample, MVKBaseObject* mvkObj);
+ #define mvkMTLTextureTypeFromVkImageViewType(vkImageViewType, isMultisample) mvkMTLTextureTypeFromVkImageViewTypeObj(vkImageViewType, isMultisample, this)
+ 
+-- 
+2.56.0
+

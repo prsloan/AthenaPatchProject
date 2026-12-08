@@ -15,18 +15,57 @@ public enum SupportTier: String, Codable, Equatable, Sendable, CaseIterable {
 public enum FixStrategyKind: String, Codable, Equatable, Sendable {
     /// Declarative manifest handled directly by Athena Patch Interface's native Swift InstallEngine.
     case declarative
+    /// Per-game NotProton runner clone + Wine prefix binary stack (e.g., MSFS 2024 FEX ARM64EC stack).
+    case runnerStack
     /// Adapter delegating to a legacy shell installer in `fixes/install-*.sh` until migrated.
     case legacyScript
     /// Managed exclusively via NotProton's plugin directory (no game-folder changes).
     case notProtonPlugin
 }
 
-/// A single file payload deployed by a declarative fix (e.g., a D3D12 or Steamworks proxy DLL).
+/// Destination root for a deployed `FilePayload`.
+public enum PayloadTargetScope: String, Codable, Equatable, Sendable {
+    /// Relative to the Steam game's installation folder (default).
+    case gameDirectory
+    /// Relative to NotProton's per-game runner clone (`notproton/launchers/<appId>/runner/`).
+    case notProtonRunner
+    /// Relative to the game's Wine prefix `drive_c/` directory (`compatdata/<appId>/pfx/drive_c/`).
+    case winePrefix
+}
+
+/// Optional configuration for `.runnerStack` titles (APFS materialization, MoltenVK cache preservation, process guard).
+public struct RunnerStackConfig: Codable, Equatable, Sendable {
+    /// Runner subdirectories that NotProton symlinks to the shared runner and must be materialized
+    /// via APFS clone before deploying payloads into them (e.g., `["lib/aarch64"]`).
+    public let materializePaths: [String]
+    /// MoltenVK pipeline cache format tag (e.g., `"hb5"`) preserved across stack switches.
+    public let moltenVKCacheFormat: String?
+    /// Subpath under `DARWIN_USER_CACHE_DIR` holding MoltenVK pipeline caches (e.g., `"highball/FlightSimulator2024.exe"`).
+    public let moltenVKCacheSubpath: String?
+    /// Optional regex/substring matched via `pgrep -f` to refuse modifying files while the game runs.
+    public let runningProcessPattern: String?
+
+    public init(
+        materializePaths: [String] = [],
+        moltenVKCacheFormat: String? = nil,
+        moltenVKCacheSubpath: String? = nil,
+        runningProcessPattern: String? = nil
+    ) {
+        self.materializePaths = materializePaths
+        self.moltenVKCacheFormat = moltenVKCacheFormat
+        self.moltenVKCacheSubpath = moltenVKCacheSubpath
+        self.runningProcessPattern = runningProcessPattern
+    }
+}
+
+/// A single file payload deployed by a declarative or runner-stack fix.
 public struct FilePayload: Codable, Equatable, Sendable {
-    /// Source file path relative to the runtime build directory (e.g., `d3d12-fh6.dll`).
+    /// Source file path relative to the runtime build directory (e.g., `d3d12-fh6.dll` or `msfs2024/ntdll.so`).
     public let source: String
-    /// Destination path relative to the game's install folder (e.g., `d3d12.dll`).
+    /// Destination path relative to `resolvedTargetScope` (e.g., `d3d12.dll` or `lib/aarch64/libMoltenVK.dylib`).
     public let destination: String
+    /// Where `destination` is rooted (`nil` defaults to `.gameDirectory` for backwards compatibility).
+    public let targetScope: PayloadTargetScope?
     /// Optional relative path where the game's original DLL must be preserved so a PE export-forwarder
     /// proxy can chain calls to it (e.g., `Buckshot Roulette_windows/steam_api64_real.dll`).
     public let forwardOriginalTo: String?
@@ -37,20 +76,27 @@ public struct FilePayload: Codable, Equatable, Sendable {
     /// Optional expected SHA-256 hex digest for integrity verification.
     public let sha256: String?
 
+    /// Resolved target root (defaults to `.gameDirectory` when omitted in JSON).
+    public var resolvedTargetScope: PayloadTargetScope {
+        targetScope ?? .gameDirectory
+    }
+
     /// Whether the stock game ships an original file at `destination` that must be preserved on install.
     public var replacesStockFile: Bool {
-        forwardOriginalTo != nil || (backupOriginal ?? false)
+        forwardOriginalTo != nil || (backupOriginal ?? false) || resolvedTargetScope != .gameDirectory
     }
 
     public init(
         source: String,
         destination: String,
+        targetScope: PayloadTargetScope? = nil,
         forwardOriginalTo: String? = nil,
         backupOriginal: Bool? = nil,
         sha256: String? = nil
     ) {
         self.source = source
         self.destination = destination
+        self.targetScope = targetScope
         self.forwardOriginalTo = forwardOriginalTo
         self.backupOriginal = backupOriginal
         self.sha256 = sha256
@@ -159,6 +205,12 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
     public let crashReportSubpath: String?
     /// Optional recommended Steam/NotProton Compatibility Tool for automatic configuration.
     public let recommendedCompatTool: CompatToolRecommendation?
+    /// Optional release archive filename (e.g., `"msfs2024-fex-stack.tar.gz"`) bundling all payloads atomically.
+    public let payloadArchive: String?
+    /// Optional configuration when `strategy == .runnerStack`.
+    public let runnerStack: RunnerStackConfig?
+    /// Optional modular UI extension identifier (e.g., `"msfs-2024"`, `"forzatech"`) resolved via `GameDetailExtensionRegistry`.
+    public let uiExtensionId: String?
 
     public init(
         id: String,
@@ -179,7 +231,10 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         credits: [CreditEntry] = [],
         crashEngine: String? = nil,
         crashReportSubpath: String? = nil,
-        recommendedCompatTool: CompatToolRecommendation? = nil
+        recommendedCompatTool: CompatToolRecommendation? = nil,
+        payloadArchive: String? = nil,
+        runnerStack: RunnerStackConfig? = nil,
+        uiExtensionId: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -200,6 +255,9 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         self.crashEngine = crashEngine
         self.crashReportSubpath = crashReportSubpath
         self.recommendedCompatTool = recommendedCompatTool
+        self.payloadArchive = payloadArchive
+        self.runnerStack = runnerStack
+        self.uiExtensionId = uiExtensionId
     }
 
     /// Native Steam client deep-link for opening the game's store page directly.
@@ -228,6 +286,9 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         switch strategy {
         case .declarative:
             if payloads.isEmpty { issues.append("declarative strategy requires at least one payload") }
+        case .runnerStack:
+            if payloads.isEmpty { issues.append("runnerStack strategy requires at least one payload") }
+            if steamAppId == nil { issues.append("runnerStack strategy requires a steamAppId") }
         case .legacyScript:
             if (legacyInstaller ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 issues.append("legacyScript strategy requires legacyInstaller")

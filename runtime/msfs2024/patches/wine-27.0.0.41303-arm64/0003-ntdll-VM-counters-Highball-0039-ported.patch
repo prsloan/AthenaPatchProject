@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:18:05 -0800
+Subject: [PATCH 03/11] ntdll: VM counters (Highball 0039, ported)
+
+---
+ dlls/ntdll/unix/process.c | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
+index bcc646a..9d5ae66 100644
+--- a/dlls/ntdll/unix/process.c
++++ b/dlls/ntdll/unix/process.c
+@@ -1493,8 +1493,18 @@ void fill_vm_counters( VM_COUNTERS_EX *pvmi, int unix_pid )
+     infoCount = MACH_TASK_BASIC_INFO_COUNT;
+     if(task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &infoCount) == KERN_SUCCESS)
+     {
+-        pvmi->VirtualSize = info.resident_size + info.virtual_size;
+-        pvmi->PagefileUsage = info.virtual_size;
++        /* The Mach virtual size counts every reservation of the host process, which an emulator of another
++         * architecture makes in the hundreds of GB; a program that budgets on PagefileUsage then starves itself.
++         * Windows reports the private commit, which the task's physical footprint approximates best. */
++        task_vm_info_data_t vm_info;
++        mach_msg_type_number_t vmCount = TASK_VM_INFO_COUNT;
++        ULONG64 footprint = info.resident_size;
++        if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm_info, &vmCount) == KERN_SUCCESS && vm_info.phys_footprint)
++            footprint = vm_info.phys_footprint;
++        pvmi->VirtualSize = footprint + info.resident_size;
++        pvmi->PeakVirtualSize = pvmi->VirtualSize;
++        pvmi->PagefileUsage = footprint;
++        pvmi->PeakPagefileUsage = footprint;
+         pvmi->WorkingSetSize = info.resident_size;
+         pvmi->PeakWorkingSetSize = info.resident_size_max;
+     }

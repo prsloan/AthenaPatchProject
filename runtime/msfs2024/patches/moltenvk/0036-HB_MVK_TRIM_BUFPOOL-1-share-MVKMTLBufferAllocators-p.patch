@@ -1,0 +1,282 @@
+From cd14483385002459836767e99a52c9cb1809b758 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 17:33:23 -0800
+Subject: [PATCH 36/36] HB_MVK_TRIM_BUFPOOL=1: share MVKMTLBufferAllocators per
+ VkDevice and evict excess idle >=512 KiB buffers
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Each VkCommandPool previously owned three private MVKMTLBufferAllocators whose
+temporary MTLBuffers (up to 32 MB each for tessellation/staging draws) were
+added to the queue-wide MTLResidencySet and never removed until
+vkDestroyCommandPool. Across vkd3d-proton's worker command pools, MSFS 2024
+hoarded 3,055 temporary buffers (3.59 GB steady-state in Run 85, and up to
+~11 GB on takeoff bursts in Runs 82 & 84), defeating MTLPurgeableStateVolatile.
+
+When HB_MVK_TRIM_BUFPOOL=1:
+1. Share the three thread-safe MVKMTLBufferAllocators on MVKDevice instead of
+   duplicating them per VkCommandPool (deleted in ~MVKDevice after queues drain
+   and before final deferred-release flush).
+2. In MVKMTLBufferAllocationPool::returnAllocation(), evict excess idle 1-to-1
+   buffers (>=512 KiB) outside the pool lock via removeResidency + release,
+   reusing empty tracker slots (keeping up to 16 idle <=2 MB, 8 idle 4-8 MB,
+   and 2 idle >=16 MB — <=248 MB worst-case cap with zero steady-state churn).
+Off by default; enable with HB_MVK_TRIM_BUFPOOL=1.
+---
+ .../Commands/MVKCommandEncodingPool.mm        |  3 ++
+ .../Commands/MVKMTLBufferAllocation.h         |  4 +-
+ .../Commands/MVKMTLBufferAllocation.mm        | 53 ++++++++++++++++---
+ MoltenVK/MoltenVK/GPUObjects/MVKDevice.h      |  8 +++
+ MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm     | 16 ++++++
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp    |  4 ++
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm     |  9 ++++
+ 7 files changed, 88 insertions(+), 9 deletions(-)
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
+index 5711340b..a2cc94a2 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncodingPool.mm
+@@ -79,6 +79,9 @@ id<MTLDepthStencilState> MVKCommandEncodingPool::getMTLDepthStencilState(bool us
+ 
+ MVKMTLBufferAllocation* MVKCommandEncodingPool::acquireMTLBufferAllocation(NSUInteger length, bool isPrivate, bool isDedicated) {
+     MVKAssert(isPrivate || !isDedicated, "Dedicated, host-shared temporary buffers are not supported."); 
++    if (mvkHighballTrimBufPool()) {
++        return _commandPool->getDevice()->acquireSharedTempMTLBuffer(length, isPrivate, isDedicated);
++    }
+     if (isDedicated) {
+         return _dedicatedMtlBufferAllocator.acquireMTLBufferRegion(length);
+     }
+diff --git a/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.h b/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.h
+index 731645c1..880e9a85 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.h
++++ b/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.h
+@@ -100,10 +100,10 @@ protected:
+ 	friend class MVKMTLBufferAllocation;
+ 	
+ 	MVKMTLBufferAllocation* newObject() override;
+-    void returnAllocationUnlocked(MVKMTLBufferAllocation* ba);
++    id<MTLBuffer> returnAllocationUnlocked(MVKMTLBufferAllocation* ba);
+     void returnAllocation(MVKMTLBufferAllocation* ba);
+ 	uint32_t calcMTLBufferAllocationCount();
+-    void addMTLBuffer();
++    size_t addMTLBuffer();
+ 
+     NSUInteger _nextOffset;
+     NSUInteger _allocationLength;
+diff --git a/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm b/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm
+index 494d6514..4af03159 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm
+@@ -31,6 +31,12 @@ void MVKMTLBufferAllocation::returnToPool() { _pool->returnAllocation(this); }
+ #pragma mark MVKMTLBufferAllocationPool
+ 
+ MVKMTLBufferAllocation* MVKMTLBufferAllocationPool::newObject() {
++    if (_mtlBufferLength == _allocationLength) {
++        size_t slotIdx = addMTLBuffer();
++        _nextOffset = _mtlBufferLength;
++        return new MVKMTLBufferAllocation(this, _mtlBuffers[slotIdx].mtlBuffer, 0, _allocationLength, slotIdx);
++    }
++
+     // If we're at the end of the current MTLBuffer, add a new one.
+     if (_nextOffset >= _mtlBufferLength) { addMTLBuffer(); }
+ 
+@@ -43,10 +49,22 @@ MVKMTLBufferAllocation* MVKMTLBufferAllocationPool::newObject() {
+ }
+ 
+ // Adds a new MTLBuffer to the buffer pool and resets the next offset to the start of it
+-void MVKMTLBufferAllocationPool::addMTLBuffer() {
++size_t MVKMTLBufferAllocationPool::addMTLBuffer() {
+     MTLResourceOptions mbOpts = (_mtlStorageMode << MTLResourceStorageModeShift) | MTLResourceCPUCacheModeDefaultCache;
+     id<MTLBuffer> newBuf = [getMTLDevice() newBufferWithLength: _mtlBufferLength options: mbOpts];
+-    _mtlBuffers.push_back({ newBuf, 0 });
++    size_t slotIdx = _mtlBuffers.size();
++    if (_mtlBufferLength == _allocationLength) {
++        for (size_t i = 0; i < _mtlBuffers.size(); i++) {
++            if (_mtlBuffers[i].mtlBuffer == nil) {
++                slotIdx = i;
++                _mtlBuffers[i] = { newBuf, 0 };
++                break;
++            }
++        }
++    }
++    if (slotIdx == _mtlBuffers.size()) {
++        _mtlBuffers.push_back({ newBuf, 0 });
++    }
+     if (newBuf && mvkHighballBarrierStat()) {
+         uint64_t allocSz = newBuf.allocatedSize;
+         mvkHighballTrackBufPool(1, (int64_t)allocSz);
+@@ -55,8 +73,9 @@ void MVKMTLBufferAllocationPool::addMTLBuffer() {
+         }
+         mvkHighballCheckMemJump(getMTLDevice(), "bufPool", "newBuffer");
+     }
+-	getDevice()->makeResident(_mtlBuffers.back().mtlBuffer);
++	if (newBuf) { getDevice()->makeResident(newBuf); }
+     _nextOffset = 0;
++    return slotIdx;
+ }
+ 
+ MVKMTLBufferAllocation* MVKMTLBufferAllocationPool::acquireAllocationUnlocked() {
+@@ -76,19 +95,39 @@ MVKMTLBufferAllocation* MVKMTLBufferAllocationPool::acquireAllocation() {
+     }
+ }
+ 
+-void MVKMTLBufferAllocationPool::returnAllocationUnlocked(MVKMTLBufferAllocation* ba) {
+-    if (!--_mtlBuffers[ba->_poolIndex].allocationCount) {
++id<MTLBuffer> MVKMTLBufferAllocationPool::returnAllocationUnlocked(MVKMTLBufferAllocation* ba) {
++    auto& tracker = _mtlBuffers[ba->_poolIndex];
++    if (!--tracker.allocationCount) {
++        if (mvkHighballTrimBufPool() && _mtlBufferLength == _allocationLength) {
++            uint64_t maxIdle = (_allocationLength >= (16u << 20)) ? 2 :
++                               (_allocationLength >= (4u << 20))  ? 8 : 16;
++            if (_counts.resident >= maxIdle) {
++                id<MTLBuffer> evictBuf = tracker.mtlBuffer;
++                tracker.mtlBuffer = nil;
++                if (evictBuf && mvkHighballBarrierStat()) {
++                    mvkHighballTrackBufPool(-1, -(int64_t)evictBuf.allocatedSize);
++                }
++                destroyObject(ba);
++                return evictBuf;
++            }
++        }
+         [ba->_mtlBuffer setPurgeableState: MTLPurgeableStateVolatile];
+     }
+     returnObject(ba);
++    return nil;
+ }
+ 
+ void MVKMTLBufferAllocationPool::returnAllocation(MVKMTLBufferAllocation* ba) {
++    id<MTLBuffer> evictBuf = nil;
+     if (_isThreadSafe) {
+         std::lock_guard<std::mutex> lock(_lock);
+-        returnAllocationUnlocked(ba);
++        evictBuf = returnAllocationUnlocked(ba);
+     } else {
+-        returnAllocationUnlocked(ba);
++        evictBuf = returnAllocationUnlocked(ba);
++    }
++    if (evictBuf) {
++        getDevice()->removeResidency(evictBuf);
++        [evictBuf release];
+     }
+ }
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+index f010a64f..1194d409 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+@@ -44,6 +44,8 @@ class MVKQueue;
+ class MVKQueueFamily;
+ class MVKSurface;
+ class MVKSemaphoreImpl;
++class MVKMTLBufferAllocation;
++class MVKMTLBufferAllocator;
+ class MVKResource;
+ class MVKBuffer;
+ class MVKBufferView;
+@@ -1016,6 +1018,9 @@ public:
+ 	/** Highball deferred-release: releases what has waited long enough. Called at each present. */
+ 	void flushDeferredReleases();
+ 
++	/** Highball trim-bufpool: device-shared temporary MTLBuffer allocation (avoids per-VkCommandPool hoarding). */
++	MVKMTLBufferAllocation* acquireSharedTempMTLBuffer(NSUInteger length, bool isPrivate, bool isDedicated);
++
+ 	void addResidencySet(id<MTLCommandQueue> queue) {
+ #if MVK_XCODE_16
+ 		if (_residencySet) [queue addResidencySet:_residencySet];
+@@ -1126,6 +1131,9 @@ protected:
+ 	std::deque<MVKDeferredRelease> _deferredReleases;
+ 	std::mutex _deferredReleaseLock;
+ 	dispatch_queue_t _deferredReleaseQueue = nullptr;
++	MVKMTLBufferAllocator* _sharedTempBufferAllocator = nullptr;
++	MVKMTLBufferAllocator* _privateTempBufferAllocator = nullptr;
++	MVKMTLBufferAllocator* _dedicatedTempBufferAllocator = nullptr;
+ 	void flushDeferredReleasesLocked(uint64_t now, bool all, std::vector<id>& toRelease);
+ 	void releaseDeferredObjects(std::vector<id>&& toRelease, bool sync);
+ 	std::mutex _sem4Lock;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index cc4d6475..8552bc43 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -30,6 +30,7 @@
+ #include "MVKRenderPass.h"
+ #include "MVKSync.h"
+ #include "MVKCommandPool.h"
++#include "MVKMTLBufferAllocation.h"
+ #include "MVKFoundation.h"
+ #include "MVKStrings.h"
+ #include <MoltenVKShaderConverter/SPIRVToMSLConverter.h>
+@@ -5228,6 +5229,11 @@ MVKDevice::MVKDevice(MVKPhysicalDevice* physicalDevice, const VkDeviceCreateInfo
+ 		dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+ 		_deferredReleaseQueue = dispatch_queue_create("com.moltenvk.deferred-release", attr);
+ 	}
++	if (mvkHighballTrimBufPool()) {
++		_sharedTempBufferAllocator = new MVKMTLBufferAllocator(this, _physicalDevice->_metalFeatures.maxMTLBufferSize, true);
++		_privateTempBufferAllocator = new MVKMTLBufferAllocator(this, _physicalDevice->_metalFeatures.maxMTLBufferSize, true, false, MTLStorageModePrivate);
++		_dedicatedTempBufferAllocator = new MVKMTLBufferAllocator(this, _physicalDevice->_metalFeatures.maxQueryBufferSize, true, true, MTLStorageModePrivate);
++	}
+ 
+ 	hbInitImplicitPipelineCache();
+ 
+@@ -5557,6 +5563,12 @@ void MVKDevice::flushDeferredReleasesLocked(uint64_t now, bool all, std::vector<
+ 	_deferredReleases.erase(_deferredReleases.begin(), _deferredReleases.begin() + n);
+ }
+ 
++MVKMTLBufferAllocation* MVKDevice::acquireSharedTempMTLBuffer(NSUInteger length, bool isPrivate, bool isDedicated) {
++	if (isDedicated) { return _dedicatedTempBufferAllocator->acquireMTLBufferRegion(length); }
++	if (isPrivate) { return _privateTempBufferAllocator->acquireMTLBufferRegion(length); }
++	return _sharedTempBufferAllocator->acquireMTLBufferRegion(length);
++}
++
+ void MVKDevice::initQueues(const VkDeviceCreateInfo* pCreateInfo) {
+ #if MVK_XCODE_16
+ 	if (_physicalDevice->_isUsingMetalArgumentBuffers && _physicalDevice->_metalFeatures.residencySets) {
+@@ -5659,6 +5671,10 @@ MVKDevice::~MVKDevice() {
+ 		mvkDestroyContainerContents(queues);
+ 	}
+ 
++	delete _sharedTempBufferAllocator; _sharedTempBufferAllocator = nullptr;
++	delete _privateTempBufferAllocator; _privateTempBufferAllocator = nullptr;
++	delete _dedicatedTempBufferAllocator; _dedicatedTempBufferAllocator = nullptr;
++
+ 	if (_commandResourceFactory) { _commandResourceFactory->destroy(); }
+ 
+ 	for (auto &fences: _barrierFences) for (auto fence: fences) [fence release];
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+index 4bd013ba..75ce2378 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+@@ -96,6 +96,10 @@ bool mvkHighballSkipBdaUseResource();
+  * GCD queue instead of synchronously inside vkQueuePresentKHR / deferRelease, keeping AGX/IOGPU dealloc off vkd3d_queue. Off unless set. */
+ bool mvkHighballAsyncDeferRelease();
+ 
++/** Highball: HB_MVK_TRIM_BUFPOOL=1 shares MVKMTLBufferAllocators across the VkDevice instead of duplicating per VkCommandPool,
++ * and evicts excess idle >=512 KiB temporary MTLBuffers (removing them from MTLResidencySet) instead of pinning them forever. Off unless set. */
++bool mvkHighballTrimBufPool();
++
+ /** Highball memstat/memjump (HB_MVK_BARRIERSTAT=1): track non-VkDeviceMemory Metal allocations and log >=256 MB jumps. */
+ void mvkHighballTrackStandaloneTex(int64_t deltaCount, int64_t deltaBytes, bool isDepthFallback);
+ void mvkHighballTrackDescPool(int64_t deltaCount, int64_t deltaBytes);
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+index e9574dc0..1e0e3d49 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+@@ -281,6 +281,15 @@ bool mvkHighballAsyncDeferRelease() {
+ 	return enabled == 1;
+ }
+ 
++bool mvkHighballTrimBufPool() {
++	static int enabled = -1;
++	if (enabled < 0) {
++		const char* env = getenv("HB_MVK_TRIM_BUFPOOL");
++		enabled = (env && env[0] == '1') ? 1 : 0;
++	}
++	return enabled == 1;
++}
++
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType,
+ 													   bool isMultisample,
+ 													   MVKBaseObject* mvkObj) {
+-- 
+2.56.0
+

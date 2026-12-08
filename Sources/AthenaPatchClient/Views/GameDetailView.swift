@@ -16,6 +16,12 @@ struct GameDetailView: View {
     @State private var editingEnvKey: String?
     @State private var editingEnvValue: String = ""
     @State private var showingCrashImporter = false
+    @State private var showAllPayloads = false
+    @State private var showEnvVariables = false
+
+    private var activeExtension: (any GameDetailExtension)? {
+        viewModel.detailExtensions.extensionFor(manifest: entry.manifest)
+    }
 
     var body: some View {
         ScrollView {
@@ -31,6 +37,9 @@ struct GameDetailView: View {
                     }
                     if !entry.manifest.payloads.isEmpty {
                         payloadReadinessCard
+                    }
+                    if let ext = activeExtension, let sections = ext.detailSections(for: entry) {
+                        sections
                     }
                     profileEditorCard
                     if AthenaClientViewModel.minimalSteamLaunchOptions(for: entry.manifest, useAthenaHook: isAthenaHookActive) != "%command%" {
@@ -345,11 +354,22 @@ struct GameDetailView: View {
     private var payloadReadinessCard: some View {
         let items = viewModel.payloadReadiness(for: entry)
         let hasMissingSource = items.contains { $0.deploymentState == .sourceMissing }
+        let deployedCount = items.filter {
+            if case .deployed = $0.deploymentState { return true }
+            return false
+        }.count
+        let uniqueSources = Set(items.map(\.payload.source)).count
+
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("Game Patch Payloads", systemImage: "shippingbox.fill")
                     .font(.headline)
                     .foregroundStyle(.white)
+                if items.count > 4 {
+                    Text("\(deployedCount)/\(items.count) deployed (\(uniqueSources) unique binaries)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(deployedCount == items.count ? AthenaTheme.emerald : AthenaTheme.muted)
+                }
                 Spacer()
                 if hasMissingSource {
                     Button {
@@ -364,24 +384,46 @@ struct GameDetailView: View {
                     .disabled(viewModel.isBusy)
                 }
             }
-            ForEach(items) { item in
-                HStack(spacing: 8) {
-                    payloadStatusIcon(for: item.deploymentState)
-                    Text("\(item.payload.source) → \(item.payload.destination)")
-                        .font(.caption.monospaced().weight(.semibold))
-                        .foregroundStyle(.white)
-                    Spacer()
-                    payloadStatusBadge(for: item)
+            if items.count > 4 {
+                DisclosureGroup(
+                    showAllPayloads ? "Hide \(items.count) payload targets" : "Inspect all \(items.count) payload targets",
+                    isExpanded: $showAllPayloads
+                ) {
+                    VStack(spacing: 6) {
+                        ForEach(items) { item in
+                            payloadRow(for: item)
+                        }
+                    }
+                    .padding(.top, 6)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(AthenaTheme.canvas.opacity(0.65))
-                )
+                .font(.caption.weight(.medium))
+                .foregroundStyle(AthenaTheme.muted)
+            } else {
+                ForEach(items) { item in
+                    payloadRow(for: item)
+                }
             }
         }
         .athenaCard()
+    }
+
+    private func payloadRow(for item: PayloadAvailability) -> some View {
+        HStack(spacing: 8) {
+            payloadStatusIcon(for: item.deploymentState)
+            Text("\(item.payload.source) → \(item.payload.destination)")
+                .font(.caption.monospaced().weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer()
+            payloadStatusBadge(for: item)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(AthenaTheme.canvas.opacity(0.65))
+        )
     }
 
     @ViewBuilder
@@ -450,10 +492,9 @@ struct GameDetailView: View {
 
     private func contextualCrashWidget(engineName: String) -> some View {
         let currentResult = viewModel.crashResultsByGame[entry.id]
-        let currentStall = viewModel.stallResultsByGame[entry.id]
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("\(engineName) Crash & Stall Diagnostics", systemImage: "waveform.path.ecg")
+                Label("\(engineName) Crash & Telemetry Diagnostics", systemImage: "waveform.path.ecg")
                     .font(.headline)
                     .foregroundStyle(AthenaTheme.violet)
                 Spacer()
@@ -464,11 +505,8 @@ struct GameDetailView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(AthenaTheme.violet)
                 }
-                if engineName == "ForzaTech" {
-                    Button("Read Latest Stall Log") {
-                        viewModel.scanLatestStallLog(for: entry)
-                    }
-                    .buttonStyle(.bordered)
+                if let ext = activeExtension, let actions = ext.diagnosticActions(for: entry) {
+                    actions
                 }
                 Button("Inspect Log…") {
                     showingCrashImporter = true
@@ -476,7 +514,7 @@ struct GameDetailView: View {
                 .buttonStyle(.bordered)
             }
 
-            Text("Contextual crash and frame-pacing analyzer loaded for \(entry.manifest.title) (\(engineName) engine).")
+            Text("Contextual crash and telemetry analyzer loaded for \(entry.manifest.title) (\(engineName) engine).")
                 .font(.caption)
                 .foregroundStyle(AthenaTheme.muted)
 
@@ -517,70 +555,11 @@ struct GameDetailView: View {
                 )
             }
 
-            if let stall = currentStall {
-                stallSummaryCard(stall)
+            if let ext = activeExtension, let diagView = ext.diagnosticResultView(for: entry) {
+                diagView
             }
         }
         .athenaCard()
-    }
-
-    private func stallSummaryCard(_ stall: GameStallResult) -> some View {
-        let s = stall.summary
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Stall Correlation Summary", systemImage: "gauge.with.dots.needle.67percent")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AthenaTheme.gold)
-                Spacer()
-                Text(URL(fileURLWithPath: stall.sourcePath).lastPathComponent)
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(AthenaTheme.muted)
-            }
-
-            Text(s.headline)
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.white)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 14) {
-                stallMetric(label: "Uptime", value: "\(Int(s.uptimeSeconds))s")
-                stallMetric(label: "D3D Calls", value: "\(s.totalD3DCalls)")
-                stallMetric(label: "Worst D3D Gap", value: String(format: "%.1f ms", s.worstD3DGapMs))
-                stallMetric(label: "Worst Rosetta", value: String(format: "%.1f ms", s.worstRosettaStopMs))
-                stallMetric(label: "Worst Sched", value: String(format: "%.1f ms", s.worstSchedStallMs))
-                stallMetric(label: "Gaps ≥200ms", value: "\(s.totalGapsAbove200ms)")
-            }
-
-            if !s.countsByHint.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(s.countsByHint.keys.sorted(), id: \.self) { hint in
-                        Text("\(hint): \(s.countsByHint[hint] ?? 0)")
-                            .font(.caption2.monospaced())
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .foregroundStyle(AthenaTheme.amber)
-                            .background(Capsule().fill(AthenaTheme.amber.opacity(0.15)))
-                    }
-                }
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(AthenaTheme.surfaceElevated)
-        )
-    }
-
-    private func stallMetric(label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(AthenaTheme.muted)
-            Text(value)
-                .font(.caption.monospaced().weight(.semibold))
-                .foregroundStyle(.white)
-        }
     }
 
     // MARK: - Unowned Discovery Card
@@ -656,6 +635,19 @@ struct GameDetailView: View {
                 if appId > 0 {
                     let url = viewModel.engine.profileStore.profileURL(for: appId)
                     Button {
+                        let hw = viewModel.engine.hardware
+                        let header = "Athena Patch .env for \(entry.manifest.title) (AppID \(appId)) on \(hw.chipBrand) (macOS \(hw.macOSMajor).\(hw.macOSMinor), \(hw.memoryGB) GB)"
+                        let envText = entry.activeProfile?.serializeEnv(headerComment: header) ?? ""
+                        viewModel.copyToClipboard(envText, label: ".env profile")
+                    } label: {
+                        Label("Copy .env", systemImage: "doc.on.doc")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(entry.activeProfile == nil)
+                    .help("Copy active .env settings to paste into a GitHub issue or troubleshooting report")
+
+                    Button {
                         NSWorkspace.shared.activateFileViewerSelecting([url])
                     } label: {
                         Label("Reveal .env", systemImage: "doc.text")
@@ -674,7 +666,7 @@ struct GameDetailView: View {
                         appId: appId,
                         isOn: activeValues["MTL_HUD_ENABLED"] == "1"
                     )
-                    if entry.manifest.graphicsBackend.localizedCaseInsensitiveContains("D3D") {
+                    if entry.manifest.graphicsBackend.localizedCaseInsensitiveContains("D3DMetal") {
                         quickBoolToggle(
                             title: "Disable Ray Tracing (DXR Off)",
                             key: "D3DM_SUPPORT_DXR",
@@ -684,13 +676,8 @@ struct GameDetailView: View {
                             offValue: nil
                         )
                     }
-                    if entry.manifest.crashEngine == "ForzaTech" {
-                        quickBoolToggle(
-                            title: "Stall Correlation Probe",
-                            key: "MGF_FH6_STALL_LOG",
-                            appId: appId,
-                            isOn: activeValues["MGF_FH6_STALL_LOG"] == "1"
-                        )
+                    if let ext = activeExtension, let extraToggles = ext.quickToggles(for: entry) {
+                        extraToggles
                     }
                 }
                 .padding(.vertical, 4)
@@ -698,109 +685,121 @@ struct GameDetailView: View {
 
             Divider().overlay(AthenaTheme.border)
 
-            if sortedKeys.isEmpty {
-                Text(emptyProfileMessage)
-                    .font(.callout)
-                    .foregroundStyle(AthenaTheme.muted)
-            } else {
-                VStack(spacing: 6) {
-                    ForEach(sortedKeys, id: \.self) { key in
-                        HStack(spacing: 8) {
-                            Text(key)
-                                .font(.caption.monospaced().weight(.semibold))
-                                .foregroundStyle(AthenaTheme.gold)
-                                .frame(minWidth: 230, alignment: .leading)
+            DisclosureGroup(
+                showEnvVariables
+                    ? "Hide Environment Variables (\(sortedKeys.count))"
+                    : "Edit Environment Variables (\(sortedKeys.count))",
+                isExpanded: $showEnvVariables
+            ) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if sortedKeys.isEmpty {
+                        Text(emptyProfileMessage)
+                            .font(.callout)
+                            .foregroundStyle(AthenaTheme.muted)
+                    } else {
+                        VStack(spacing: 6) {
+                            ForEach(sortedKeys, id: \.self) { key in
+                                HStack(spacing: 8) {
+                                    Text(key)
+                                        .font(.caption.monospaced().weight(.semibold))
+                                        .foregroundStyle(AthenaTheme.gold)
+                                        .frame(minWidth: 230, alignment: .leading)
 
-                            if editingEnvKey == key {
-                                TextField("value", text: $editingEnvValue)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.caption.monospaced())
-                                    .onSubmit {
-                                        let val = editingEnvValue
-                                        editingEnvKey = nil
-                                        Task { await viewModel.setProfileValue(val, forKey: key, appId: appId) }
+                                    if editingEnvKey == key {
+                                        TextField("value", text: $editingEnvValue)
+                                            .textFieldStyle(.roundedBorder)
+                                            .font(.caption.monospaced())
+                                            .onSubmit {
+                                                let val = editingEnvValue
+                                                editingEnvKey = nil
+                                                Task { await viewModel.setProfileValue(val, forKey: key, appId: appId) }
+                                            }
+                                        Button {
+                                            let val = editingEnvValue
+                                            editingEnvKey = nil
+                                            Task { await viewModel.setProfileValue(val, forKey: key, appId: appId) }
+                                        } label: {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(AthenaTheme.emerald)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Save \(key)")
+
+                                        Button {
+                                            editingEnvKey = nil
+                                        } label: {
+                                            Image(systemName: "xmark.circle")
+                                                .foregroundStyle(AthenaTheme.muted)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Cancel editing \(key)")
+                                    } else {
+                                        Text(activeValues[key].map { $0.isEmpty ? "\"\"" : $0 } ?? "")
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.white.opacity(0.9))
+                                            .textSelection(.enabled)
+                                        Spacer()
+                                        Button {
+                                            editingEnvKey = key
+                                            editingEnvValue = activeValues[key] ?? ""
+                                        } label: {
+                                            Image(systemName: "pencil")
+                                                .font(.caption)
+                                                .foregroundStyle(AthenaTheme.muted)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Edit \(key)")
+
+                                        Button {
+                                            Task { await viewModel.setProfileValue(nil, forKey: key, appId: appId) }
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .foregroundStyle(AthenaTheme.muted)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Remove \(key)")
                                     }
-                                Button {
-                                    let val = editingEnvValue
-                                    editingEnvKey = nil
-                                    Task { await viewModel.setProfileValue(val, forKey: key, appId: appId) }
-                                } label: {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(AthenaTheme.emerald)
                                 }
-                                .buttonStyle(.plain)
-                                .help("Save \(key)")
-
-                                Button {
-                                    editingEnvKey = nil
-                                } label: {
-                                    Image(systemName: "xmark.circle")
-                                        .foregroundStyle(AthenaTheme.muted)
-                                }
-                                .buttonStyle(.plain)
-                                .help("Cancel editing \(key)")
-                            } else {
-                                Text(activeValues[key].map { $0.isEmpty ? "\"\"" : $0 } ?? "")
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.white.opacity(0.9))
-                                    .textSelection(.enabled)
-                                Spacer()
-                                Button {
-                                    editingEnvKey = key
-                                    editingEnvValue = activeValues[key] ?? ""
-                                } label: {
-                                    Image(systemName: "pencil")
-                                        .font(.caption)
-                                        .foregroundStyle(AthenaTheme.muted)
-                                }
-                                .buttonStyle(.plain)
-                                .help("Edit \(key)")
-
-                                Button {
-                                    Task { await viewModel.setProfileValue(nil, forKey: key, appId: appId) }
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(AthenaTheme.muted)
-                                }
-                                .buttonStyle(.plain)
-                                .help("Remove \(key)")
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(AthenaTheme.canvas.opacity(0.65))
+                                )
                             }
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(AthenaTheme.canvas.opacity(0.65))
-                        )
                     }
-                }
-            }
 
-            if appId > 0 {
-                HStack(spacing: 8) {
-                    TextField("ENV_KEY", text: $newEnvKey)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.caption.monospaced())
-                        .frame(maxWidth: 220)
-                    TextField("value", text: $newEnvValue)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.caption.monospaced())
-                    Button("Set") {
-                        let k = newEnvKey.trimmingCharacters(in: .whitespaces)
-                        let v = newEnvValue
-                        guard GameProfile.isValidEnvKey(k) else {
-                            viewModel.lastError = "Invalid environment variable key '\(k)'."
-                            return
+                    if appId > 0 {
+                        HStack(spacing: 8) {
+                            TextField("ENV_KEY", text: $newEnvKey)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.caption.monospaced())
+                                .frame(maxWidth: 220)
+                            TextField("value", text: $newEnvValue)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.caption.monospaced())
+                            Button("Set") {
+                                let k = newEnvKey.trimmingCharacters(in: .whitespaces)
+                                let v = newEnvValue
+                                guard GameProfile.isValidEnvKey(k) else {
+                                    viewModel.lastError = "Invalid environment variable key '\(k)'."
+                                    return
+                                }
+                                newEnvKey = ""
+                                newEnvValue = ""
+                                Task { await viewModel.setProfileValue(v, forKey: k, appId: appId) }
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(newEnvKey.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
-                        newEnvKey = ""
-                        newEnvValue = ""
-                        Task { await viewModel.setProfileValue(v, forKey: k, appId: appId) }
+                        .padding(.top, 4)
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(newEnvKey.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-                .padding(.top, 4)
+                .padding(.top, 8)
             }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(AthenaTheme.muted)
         }
         .athenaCard()
     }

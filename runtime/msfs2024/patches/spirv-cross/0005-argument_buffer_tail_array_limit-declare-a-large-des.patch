@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:15:54 -0800
+Subject: [PATCH 5/6] argument_buffer_tail_array_limit: declare a large
+ descriptor array at the tail of an argument buffer with one element (v1:
+ highest binding of the set)
+
+---
+ spirv_msl.cpp | 23 ++++++++++++++++++++++-
+ spirv_msl.hpp |  6 ++++++
+ 2 files changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/spirv_msl.cpp b/spirv_msl.cpp
+index ee2e8247..962e5ce9 100644
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -214,7 +214,28 @@ uint32_t CompilerMSL::get_resource_array_size(const SPIRType &type, uint32_t id)
+ 	StageSetBinding tuple = { get_entry_point().model, desc_set,
+ 		                      get_decoration(id, DecorationBinding) };
+ 	auto itr = resource_bindings.find(tuple);
+-	return itr != end(resource_bindings) ? itr->second.first.count : array_size;
++	if (itr == end(resource_bindings))
++		return array_size;
++
++	uint32_t count = itr->second.first.count;
++	// Highball: see Options::argument_buffer_tail_array_limit.
++	if (msl_options.argument_buffer_tail_array_limit && count > msl_options.argument_buffer_tail_array_limit &&
++	    descriptor_set_is_argument_buffer(desc_set) && itr->second.first.basetype != SPIRType::SampledImage &&
++	    type.basetype != SPIRType::SampledImage)
++	{
++		bool last = true;
++		for (auto &rb : resource_bindings)
++		{
++			if (rb.first.model == tuple.model && rb.first.desc_set == tuple.desc_set && rb.first.binding > tuple.binding)
++			{
++				last = false;
++				break;
++			}
++		}
++		if (last)
++			return 1;
++	}
++	return count;
+ }
+ 
+ uint32_t CompilerMSL::get_automatic_msl_resource_binding(uint32_t id) const
+diff --git a/spirv_msl.hpp b/spirv_msl.hpp
+index 2bb70001..90363fe4 100644
+--- a/spirv_msl.hpp
++++ b/spirv_msl.hpp
+@@ -344,6 +344,12 @@ public:
+ 		// HIGHBALL: declare non-multisampled 2D textures as 2D arrays and read layer 0, so a descriptor can hold
+ 		// either a 2D or a 2D array texture (D3D12 bindless heaps).
+ 		bool texture_2D_as_2D_array = false;
++
++		// Highball: when non-zero, a descriptor array that is the last binding of its argument buffer and holds more
++		// than this many descriptors is declared with one element. Its memory layout is unchanged (nothing follows
++		// it, and indexing past a declared array size reads the same slots), while Metal's pipeline reflection walks
++		// every declared element: a 1,000,000-entry bindless array costs ~90 ms per pipeline on an M5 Pro.
++		uint32_t argument_buffer_tail_array_limit = 0;
+ 		bool emulate_reversed_depth_viewport = false;
+ 
+ 		// Enable use of Metal argument buffers.

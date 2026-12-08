@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:15:55 -0800
+Subject: [PATCH 18/24] HB_MVK_AB_TAIL_ARRAY_LIMIT=N: pass SPIRV-Cross
+ argument_buffer_tail_array_limit, serialize it with the shader options, cache
+ tag hb4 (v1)
+
+---
+ MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm   | 2 +-
+ MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm | 3 +++
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp  | 4 ++++
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm   | 9 +++++++++
+ 4 files changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 222b740..84cf6db 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -5734,7 +5734,7 @@ void MVKDevice::hbInitImplicitPipelineCache() {
+ 	for (size_t i = 0; i < VK_UUID_SIZE; i++) { snprintf(uuid + i * 2, 3, "%02x", dvcProps.pipelineCacheUUID[i]); }
+ 	// The file name carries this patch's own format tag: the pipelineCacheUUID does not change when the serialized
+ 	// layout does. Files of other tags in the folder are stale and removed.
+-	static const char* hbCacheFormat = "hb3";
++	static const char* hbCacheFormat = "hb4";	// hb4: SPIRV-Cross argument_buffer_tail_array_limit serialized
+ 	std::string tag = std::string("moltenvk-") + uuid + "-" + hbCacheFormat + "-";
+ 	std::string path = dir + "/" + tag + std::to_string(++deviceIndex) + ".bin";
+ 	for (NSString* name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: [NSString stringWithUTF8String: dir.c_str()] error: nil]) {
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+index 83de6db..3e02e35 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+@@ -2203,6 +2203,7 @@ void MVKGraphicsPipeline::initShaderConversionConfig(SPIRVToMSLConversionConfigu
+ 	shaderConfig.options.mslOptions.ios_support_base_vertex_instance = mtlFeats.baseVertexInstanceDrawing;
+ 	shaderConfig.options.mslOptions.texture_1D_as_2D = mvkCfg.texture1DAs2D;
+ 	shaderConfig.options.mslOptions.texture_2D_as_2D_array = mvkHighballTexture2DAsArray();	// Highball
++	shaderConfig.options.mslOptions.argument_buffer_tail_array_limit = mvkHighballTailArrayLimit();	// Highball
+ 	shaderConfig.options.mslOptions.enable_point_size_builtin = isRenderingPoints() || reflectData.pointMode;
+ 	shaderConfig.options.mslOptions.enable_point_size_default = shaderConfig.options.mslOptions.enable_point_size_builtin;
+ 	shaderConfig.options.mslOptions.default_point_size = 1.0f; // See VK_KHR_maintenance5
+@@ -2586,6 +2587,7 @@ MVKMTLFunction MVKComputePipeline::getMTLFunction(const VkComputePipelineCreateI
+ 	shaderConfig.options.mslOptions.dispatch_base = _allowsDispatchBase;
+ 	shaderConfig.options.mslOptions.texture_1D_as_2D = mvkCfg.texture1DAs2D;
+ 	shaderConfig.options.mslOptions.texture_2D_as_2D_array = mvkHighballTexture2DAsArray();	// Highball
++	shaderConfig.options.mslOptions.argument_buffer_tail_array_limit = mvkHighballTailArrayLimit();	// Highball
+     shaderConfig.options.mslOptions.fixed_subgroup_size = mvkIsAnyFlagEnabled(pSS->flags, VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT) ? 0 : mtlFeats.maxSubgroupSize;
+ 
+ 	bool useMetalArgBuff = isUsingMetalArgumentBuffers();
+@@ -2960,6 +2962,7 @@ namespace SPIRV_CROSS_NAMESPACE {
+ 				opt.dispatch_base,
+ 				opt.texture_1D_as_2D,
+ 				opt.texture_2D_as_2D_array,	// Highball: SPIRV-Cross patch 0004's option, compared by matches()
++				opt.argument_buffer_tail_array_limit,	// Highball: SPIRV-Cross patch 0005's option
+ 				opt.emulate_reversed_depth_viewport,
+ 				opt.argument_buffers,
+ 				opt.argument_buffers_tier,
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+index bf5d738..912607f 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+@@ -53,6 +53,10 @@ MTLTextureType mvkMTLTextureTypeFromVkImageTypeObj(VkImageType vkImageType, uint
+ /** Highball texture-2d-as-array: true when HB_MVK_TEXTURE_2D_AS_ARRAY=1 (2D views as one-layer 2D arrays). */
+ bool mvkHighballTexture2DAsArray();
+ 
++/** Highball: HB_MVK_AB_TAIL_ARRAY_LIMIT=N (0 or unset: off) declares the last argument-buffer descriptor array of
++ * more than N entries with one element (SPIRV-Cross argument_buffer_tail_array_limit). */
++uint32_t mvkHighballTailArrayLimit();
++
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType, bool isMultisample, MVKBaseObject* mvkObj);
+ #define mvkMTLTextureTypeFromVkImageViewType(vkImageViewType, isMultisample) mvkMTLTextureTypeFromVkImageViewTypeObj(vkImageViewType, isMultisample, this)
+ 
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+index de234ea..b0c7031 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+@@ -200,6 +200,15 @@ bool mvkHighballTexture2DAsArray() {
+ 	return enabled == 1;
+ }
+ 
++uint32_t mvkHighballTailArrayLimit() {
++	static int64_t limit = -1;
++	if (limit < 0) {
++		const char* env = getenv("HB_MVK_AB_TAIL_ARRAY_LIMIT");
++		limit = env ? strtoul(env, nullptr, 10) : 0;
++	}
++	return (uint32_t)limit;
++}
++
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType,
+ 													   bool isMultisample,
+ 													   MVKBaseObject* mvkObj) {

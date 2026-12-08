@@ -1,0 +1,72 @@
+From 8fe4ccfc9bb2fbc9944abf2898847f4c8b6fb470 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 17:32:54 -0800
+Subject: [PATCH 33/36] HB_MVK_SKIP_BDA_USE_RES=1: skip
+ encodeGPUAddressableBuffers when MTLResidencySet is active
+
+On macOS 15+ with MTLResidencySet enabled, every BDA-backed MTLBuffer and
+placement MTLHeap is already added to the queue-wide residency set via
+makeResident(), and all Vulkan pipeline barriers emit explicit MTLFences.
+MVKCommandEncoderState::bindMetalResources() was still calling
+MVKDevice::encodeGPUAddressableBuffers() once per render/compute pass, locking
+_rezLock, iterating all ~450 BDA buffers, inserting each into an unordered_map,
+and issuing useResources:ReadWrite (~31-36% of MVKCommandEncoder::encode CPU
+time on MSFS 2024 vkd3d_queue, plus 11.7 ms/fr of same-CB AGX serialization).
+Off by default; enable with HB_MVK_SKIP_BDA_USE_RES=1.
+---
+ MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm  | 1 +
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp | 5 +++++
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm  | 9 +++++++++
+ 3 files changed, 15 insertions(+)
+
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index d8f509d2..940a6b95 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -4613,6 +4613,7 @@ MVKBuffer* MVKDevice::removeBuffer(MVKBuffer* mvkBuff) {
+ }
+ 
+ void MVKDevice::encodeGPUAddressableBuffers(MVKUseResourceHelper& resources, MVKResourceUsageStages stage) {
++	if (hasResidencySet() && mvkHighballSkipBdaUseResource()) { return; }
+ 	lock_guard<mutex> lock(_rezLock);
+ 	for (auto& buff : _gpuAddressableBuffers) {
+ 		resources.add(buff->getMTLBuffer(), stage, true);
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+index 36cbf20f..81e2ef04 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+@@ -87,6 +87,11 @@ void mvkHighballBarrierStatHostLoop(size_t resourceCount);
+ void mvkHighballPresentStat();
+ void mvkHighballTimestampStat();
+ 
++/** Highball: HB_MVK_SKIP_BDA_USE_RES=1 skips MVKDevice::encodeGPUAddressableBuffers() when MTLResidencySet is active.
++ * Every BDA MTLBuffer/MTLHeap is already added to the queue-wide residency set and Vulkan barriers use explicit MTLFences,
++ * so re-calling useResources:ReadWrite for all ~450 BDA buffers on every render/compute encoder is redundant. Off unless set. */
++bool mvkHighballSkipBdaUseResource();
++
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType, bool isMultisample, MVKBaseObject* mvkObj);
+ #define mvkMTLTextureTypeFromVkImageViewType(vkImageViewType, isMultisample) mvkMTLTextureTypeFromVkImageViewTypeObj(vkImageViewType, isMultisample, this)
+ 
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+index 5c5a8238..2b470f42 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+@@ -263,6 +263,15 @@ bool mvkHighballNoGPUTimestamps() {
+ 	return enabled == 1;
+ }
+ 
++bool mvkHighballSkipBdaUseResource() {
++	static int enabled = -1;
++	if (enabled < 0) {
++		const char* env = getenv("HB_MVK_SKIP_BDA_USE_RES");
++		enabled = (env && env[0] == '1') ? 1 : 0;
++	}
++	return enabled == 1;
++}
++
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType,
+ 													   bool isMultisample,
+ 													   MVKBaseObject* mvkObj) {
+-- 
+2.56.0
+

@@ -75,9 +75,14 @@ public struct SteamConfigManager: Sendable {
         "NOTPROTON_MGF_SHADERS",
         "NOTPROTON_GAME_MODE",
         "NOTPROTON_RAW_CONTROLLERS",
+        "NOTPROTON_ENV_WINEDEBUG",
         "CX_GRAPHICS_BACKEND",
         "MGF_FANS",
     ]
+
+    public static func isPreWineKey(_ key: String) -> Bool {
+        preWineKeys.contains(key) || key.hasPrefix("NOTPROTON_ATHENA_")
+    }
 
     public init(
         steamRoot: URL = AthenaIdentity.homeDirectory()
@@ -240,7 +245,8 @@ public struct SteamConfigManager: Sendable {
     /// trimming Steam's `LaunchOptions` down to pre-Wine tokens + `%command%`.
     public func migrateLaunchOptions(
         for appId: UInt32,
-        into profileStore: ProfileStoring
+        into profileStore: ProfileStoring,
+        requiredTokens: [String] = []
     ) throws -> LaunchOptionsMigrationResult {
         if steamRunningCheck() {
             throw SteamConfigError.steamIsRunning
@@ -261,12 +267,27 @@ public struct SteamConfigManager: Sendable {
             headerComment: "Migrated from Steam Launch Options by \(AthenaIdentity.clientName)"
         )
 
+        // Ensure any required activation token (e.g. NOTPROTON_ATHENA_2537590=1) is present before %command%.
+        var finalLaunchOptions = inspection.keptLaunchOptions
+        for reqToken in requiredTokens where !reqToken.isEmpty {
+            let existingTokens = Self.tokenizeShellLine(finalLaunchOptions)
+            if !existingTokens.contains(reqToken) {
+                if let range = finalLaunchOptions.range(of: "%command%") {
+                    finalLaunchOptions.insert(contentsOf: "\(reqToken) ", at: range.lowerBound)
+                } else if finalLaunchOptions.isEmpty {
+                    finalLaunchOptions = "\(reqToken) %command%"
+                } else {
+                    finalLaunchOptions = "\(reqToken) \(finalLaunchOptions)"
+                }
+            }
+        }
+
         // 2. Surgically update `"LaunchOptions"` inside `localconfig.vdf`.
         guard let text = readText(at: inspection.localConfigURL),
               let appRange = Self.findAppBlockBodyRange(appId: appId, in: text),
               let updated = Self.replaceKeyValue(
                 key: "LaunchOptions",
-                newValue: inspection.keptLaunchOptions,
+                newValue: finalLaunchOptions,
                 within: appRange,
                 of: text
               ) else {
@@ -284,7 +305,7 @@ public struct SteamConfigManager: Sendable {
 
         return LaunchOptionsMigrationResult(
             importedKeys: inspection.migratableEnv.keys.sorted(),
-            trimmedLaunchOptions: inspection.keptLaunchOptions,
+            trimmedLaunchOptions: finalLaunchOptions,
             localConfigPath: inspection.localConfigURL.path
         )
     }
@@ -339,11 +360,11 @@ public struct SteamConfigManager: Sendable {
                 let rawKey = String(token[..<eqIdx])
                 let rawVal = unquoteTokenValue(String(token[token.index(after: eqIdx)...]))
                 if GameProfile.isValidEnvKey(rawKey) {
-                    if preWineKeys.contains(rawKey) {
+                    if isPreWineKey(rawKey) {
                         keptTokens.append(token)
                     } else if rawKey.hasPrefix("NOTPROTON_ENV_") {
                         let innerKey = String(rawKey.dropFirst("NOTPROTON_ENV_".count))
-                        if preWineKeys.contains(innerKey) {
+                        if isPreWineKey(innerKey) {
                             keptTokens.append(token)
                         } else if GameProfile.isValidEnvKey(innerKey) {
                             migratable[innerKey] = rawVal
