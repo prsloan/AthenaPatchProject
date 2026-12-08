@@ -1115,16 +1115,7 @@ static void patch_queue_vtbl(void *iface)
 #include "faillog.h"
 #include "pacer.h"
 #include "stall_probe.h"
-#if MGF_FH6_PROFILE
-/* FH5 alone needs its 24-to-32-byte descriptor-handle translation.  FH6 uses
- * the increment D3DMetal reports, so its build keeps the diagnostic layer but
- * leaves descriptor handles untouched. */
-static void stride_dump_locked(void) {}
-static void stride_init(void) {}
-static void stride_patch_device(ID3D12Device *dev) { (void)dev; }
-#else
 #include "stride.h"
-#endif
 
 // Every interface generation may carry its own vtable copy, so patch each one the object answers to.
 static void patch_all(IUnknown *obj, const IID *const *ids, int n, void (*patch)(void *))
