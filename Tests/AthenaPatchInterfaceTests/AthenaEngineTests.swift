@@ -150,35 +150,40 @@ final class AthenaEngineTests: XCTestCase {
             ])
         )
 
-        // Pre-existing stock file at destination before patching -> .outdated(..., hasBackup: false)
+        // Pre-existing older drop-in proxy at destination before patching -> .outdated(..., hasBackup: false)
         let dstURL = fh6Dir.appendingPathComponent("d3d12.dll")
-        try Data("STOCK-GAME-DLL".utf8).write(to: dstURL)
+        try Data("OLD-FH6-PROXY-V1".utf8).write(to: dstURL)
         let beforePatch = engine.payloadReadiness(for: fh6Manifest, installation: installation, runtimeDirectory: runtimeDir)
         if case .outdated(_, _, let hasBackup) = beforePatch[0].deploymentState {
             XCTAssertFalse(hasBackup)
         } else {
-            XCTFail("Expected .outdated(hasBackup: false) for stock file, got \(beforePatch[0].deploymentState)")
+            XCTFail("Expected .outdated(hasBackup: false) for older drop-in proxy, got \(beforePatch[0].deploymentState)")
         }
 
-        // Apply patch -> backs up stock file and deploys payload -> .deployed(..., hasBackup: true)
+        // Apply patch -> updates drop-in cleanly WITHOUT creating a bogus .athena-original of the old proxy
         let entries = try await engine.loadLibrary(includeUnowned: false)
+        if case .updateAvailable = entries[0].patchState {
+            // Expected: rebuilding a drop-in proxy triggers Update Available!
+        } else {
+            XCTFail("Expected .updateAvailable for older drop-in proxy, got \(entries[0].patchState)")
+        }
         let applyRes = try await engine.applyRecommended(for: entries[0])
         XCTAssertTrue(applyRes.succeeded, applyRes.message)
         let afterPatch = engine.payloadReadiness(for: fh6Manifest, installation: installation, runtimeDirectory: runtimeDir)
         if case .deployed(_, let hasBackup) = afterPatch[0].deploymentState {
-            XCTAssertTrue(hasBackup)
+            XCTAssertFalse(hasBackup)
         } else {
-            XCTFail("Expected .deployed(hasBackup: true), got \(afterPatch[0].deploymentState)")
+            XCTFail("Expected .deployed(hasBackup: false) for drop-in proxy, got \(afterPatch[0].deploymentState)")
         }
 
-        // Rebuild payload source with new bytes -> .outdated(..., hasBackup: true)
+        // Rebuild payload source with new bytes -> .outdated(..., hasBackup: false) and .updateAvailable
         try Data("NEW-FH6-PROXY-V2".utf8).write(to: runtimeDir.appendingPathComponent("d3d12-fh6.dll"))
         let afterRebuild = engine.payloadReadiness(for: fh6Manifest, installation: installation, runtimeDirectory: runtimeDir)
         if case .outdated(let installed, let available, let hasBackup) = afterRebuild[0].deploymentState {
             XCTAssertNotEqual(installed, available)
-            XCTAssertTrue(hasBackup)
+            XCTAssertFalse(hasBackup)
         } else {
-            XCTFail("Expected .outdated(hasBackup: true) after source rebuild, got \(afterRebuild[0].deploymentState)")
+            XCTFail("Expected .outdated after source rebuild, got \(afterRebuild[0].deploymentState)")
         }
 
         // Missing source binary -> .sourceMissing
