@@ -1094,6 +1094,7 @@ static void patch_list_vtbl(void *iface)
     inspect_patch_list(iface);
 }
 #include "queue_timing.h"
+static void stall_probe_patch_queue(void *iface);
 
 static void patch_queue_vtbl(void *iface)
 {
@@ -1107,11 +1108,13 @@ static void patch_queue_vtbl(void *iface)
     }
     inspect_patch_queue(iface);
     qt_patch_queue(iface);
+    stall_probe_patch_queue(iface);
 }
 
 #include <stdarg.h>
 #include "faillog.h"
 #include "pacer.h"
+#include "stall_probe.h"
 #if MGF_FH6_PROFILE
 /* FH5 alone needs its 24-to-32-byte descriptor-handle translation.  FH6 uses
  * the increment D3DMetal reports, so its build keeps the diagnostic layer but
@@ -1278,6 +1281,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         fl_init();
         stride_init();
         pacer_init();   // MGF_FH6_ROSETTA_PACER=<duty> only
+        stall_probe_init();   // MGF_FH6_STALL_LOG=1 only (zero overhead when off)
         QueryPerformanceFrequency(&f); qpc_freq = (UINT64)f.QuadPart;
         // HB_TSSHIM_DEBUG=1: pipelines and feature queries; 2: also every resource and view (hundreds of MB, slow)
         { char v[8]; DWORD n = GetEnvironmentVariableA("HB_TSSHIM_DEBUG", v, sizeof v); dbg = (hb_debug && n) ? (n < sizeof v && v[0] == '2' ? 2 : 1) : 0; }
