@@ -153,16 +153,18 @@ public final class AthenaEngine: Sendable {
         }
         let installResult = await coordinator.install(manifest: entry.manifest, installation: installation)
         guard installResult.succeeded else { return installResult }
-        if entry.manifest.steamAppId != nil {
+        let hasRecommendedEnv = !entry.recommendedProfile.profile.values.isEmpty
+        if entry.manifest.steamAppId != nil && hasRecommendedEnv {
             try profileStore.saveProfile(
                 entry.recommendedProfile.profile,
                 headerComment: "Recommended \(AthenaIdentity.clientName) profile for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
             )
+            return FixOperationResult(
+                succeeded: true,
+                message: "\(installResult.message) Applied profile (\(entry.recommendedProfile.profile.values.count) settings)."
+            )
         }
-        return FixOperationResult(
-            succeeded: true,
-            message: "\(installResult.message) Applied recommended profile (\(entry.recommendedProfile.profile.values.count) settings)."
-        )
+        return installResult
     }
 
     /// Updates a single setting in a game's `.env` profile without requiring Steam to be closed.
@@ -244,7 +246,7 @@ public final class AthenaEngine: Sendable {
                 )
             }
 
-            guard let dstURL, fs.fileExists(at: dstURL) else {
+            guard let installation, let dstURL, fs.fileExists(at: dstURL) else {
                 return PayloadAvailability(
                     payload: payload,
                     isAvailable: true,
@@ -254,7 +256,7 @@ public final class AthenaEngine: Sendable {
                 )
             }
 
-            let backupURL = URL(fileURLWithPath: dstURL.path + DeclarativeManifestStrategy.backupSuffix)
+            let backupURL = DeclarativeManifestStrategy.backupURL(for: payload, in: installation.installDirectory)
             let hasBackup = fs.fileExists(at: backupURL)
 
             let expectedHash = (payload.sha256 ?? (try? fs.sha256Hex(at: srcURL)))?.lowercased()

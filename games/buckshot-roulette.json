@@ -1,0 +1,36 @@
+{
+  "id": "buckshot-roulette",
+  "title": "Buckshot Roulette",
+  "steamAppId": 2835570,
+  "executable": "Buckshot Roulette.exe",
+  "carrierDirectory": "Buckshot Roulette_windows",
+  "supportTier": "verified",
+  "graphicsBackend": "Vulkan (Godot 4.1.1 Forward+ via MoltenVK)",
+  "summary": "Fixes random 32x32 black flickering tiles in the 3D view (hides Vulkan fragment-stage subgroups on Apple GPUs, matching Godot's native macOS build) and eliminates constant audio crackling (refuses IAudioClient3 so Godot keeps its full WASAPI buffer queued under CoreAudio).",
+  "testedHardware": [
+    "MacBook Pro M5 Pro (macOS 27, CrossOver 26.3.0.39832 via NotProton, Steam build 16736575)"
+  ],
+  "strategy": "declarative",
+  "legacyInstaller": "install-buckshot-fix.sh",
+  "payloads": [
+    {
+      "source": "steam_api64-buckshot.dll",
+      "destination": "Buckshot Roulette_windows/steam_api64.dll",
+      "forwardOriginalTo": "Buckshot Roulette_windows/steam_api64_real.dll"
+    }
+  ],
+  "defaultEnv": {},
+  "hardwareRules": [],
+  "tips": [
+    "Works on any graphics backend (the game renders through winevulkan/MoltenVK regardless of D3D setting).",
+    "Optional sharper pixels: set NOTPROTON_RETINA=1 in Steam Launch Options (or Enable High Resolution in CrossOver) so the 960x540 internal view scales more evenly on Retina displays.",
+    "Because the proxy forwards all Steamworks exports to steam_api64_real.dll, Restore Stock cleanly moves the untouched original back without needing a Steam file verification."
+  ],
+  "credits": [
+    {
+      "name": "MacGameFix (MathiasKowoll)",
+      "url": "https://github.com/MathiasKowoll/MacGameFix",
+      "note": "Original godot-crossover-fix.c diagnosis and Steamworks export-forwarder patch (GPL-3.0)."
+    }
+  ]
+}

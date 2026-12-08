@@ -21,18 +21,28 @@ public enum FixStrategyKind: String, Codable, Equatable, Sendable {
     case notProtonPlugin
 }
 
-/// A single file payload deployed by a declarative fix (e.g., a D3D12 proxy DLL).
+/// A single file payload deployed by a declarative fix (e.g., a D3D12 or Steamworks proxy DLL).
 public struct FilePayload: Codable, Equatable, Sendable {
     /// Source file path relative to the runtime build directory (e.g., `d3d12-fh6.dll`).
     public let source: String
     /// Destination path relative to the game's install folder (e.g., `d3d12.dll`).
     public let destination: String
+    /// Optional relative path where the game's original DLL must be preserved so a PE export-forwarder
+    /// proxy can chain calls to it (e.g., `Buckshot Roulette_windows/steam_api64_real.dll`).
+    /// When `nil`, existing files are backed up with `.athena-original` and drop-in files are removed on restore.
+    public let forwardOriginalTo: String?
     /// Optional expected SHA-256 hex digest for integrity verification.
     public let sha256: String?
 
-    public init(source: String, destination: String, sha256: String? = nil) {
+    public init(
+        source: String,
+        destination: String,
+        forwardOriginalTo: String? = nil,
+        sha256: String? = nil
+    ) {
         self.source = source
         self.destination = destination
+        self.forwardOriginalTo = forwardOriginalTo
         self.sha256 = sha256
     }
 }
