@@ -29,9 +29,12 @@ final class AthenaClientViewModel: ObservableObject {
     @Published var statusBanner: String?
     @Published var lastError: String?
     @Published var readinessChecks: [ReadinessCheck] = []
+    @Published var hookStatus: AthenaHookStatus = .notProtonMissing
     @Published var crashResultsByGame: [String: GameCrashResult] = [:]
 
     let engine: AthenaEngine
+    let steamConfig: SteamConfigManager
+    let hookManager: AthenaHookManager
     let repoRoot: URL
     private let runtimeDir: URL
 
@@ -53,6 +56,8 @@ final class AthenaClientViewModel: ObservableObject {
             profileStore: ProfileStore(),
             coordinator: coordinator
         )
+        self.steamConfig = SteamConfigManager()
+        self.hookManager = AthenaHookManager(runtimeBuildDirectory: runtimeDir)
     }
 
     var filteredEntries: [LibraryEntry] {
@@ -196,6 +201,64 @@ final class AthenaClientViewModel: ObservableObject {
     func refreshReadiness() {
         let checker = SystemReadinessChecker(runtimeBuildDirectory: runtimeDir)
         readinessChecks = checker.runChecks()
+        hookStatus = hookManager.status()
+    }
+
+    func installOrUpdateAthenaHook() async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let res = try hookManager.installOrUpdate()
+            if res.succeeded {
+                statusBanner = res.message
+                lastError = nil
+            } else {
+                lastError = res.message
+            }
+            refreshReadiness()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func compatToolStatus(for entry: LibraryEntry) -> CompatToolStatus {
+        steamConfig.compatToolStatus(for: entry.manifest)
+    }
+
+    func applyRecommendedCompatTool(for entry: LibraryEntry) async {
+        guard let appId = entry.manifest.steamAppId else { return }
+        guard case .mismatch(_, _, let targetTool, _, _) = steamConfig.compatToolStatus(for: entry.manifest) else {
+            return
+        }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            try steamConfig.setCompatTool(targetTool, for: appId)
+            statusBanner = "Configured Steam Compatibility Tool for \(entry.manifest.title) → \(targetTool)."
+            lastError = nil
+            await refreshLibrary()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func launchOptionsInspection(for entry: LibraryEntry) -> LaunchOptionsInspection? {
+        guard let appId = entry.manifest.steamAppId else { return nil }
+        return steamConfig.inspectLaunchOptions(for: appId)
+    }
+
+    func migrateLegacyLaunchOptions(for entry: LibraryEntry) async {
+        guard let appId = entry.manifest.steamAppId else { return }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let res = try steamConfig.migrateLaunchOptions(for: appId, into: engine.profileStore)
+            statusBanner = "Migrated \(res.importedKeys.count) setting(s) (\(res.importedKeys.joined(separator: ", "))) from Steam Launch Options into Athena .env."
+            lastError = nil
+            await refreshLibrary()
+        } catch {
+            lastError = error.localizedDescription
+        }
     }
 
     func inspectCrashFile(at url: URL, for entry: LibraryEntry) {
@@ -230,7 +293,7 @@ final class AthenaClientViewModel: ObservableObject {
         inspectCrashFile(at: latest, for: entry)
     }
 
-    static func minimalSteamLaunchOptions(for manifest: GameManifest) -> String {
+    static func minimalSteamLaunchOptions(for manifest: GameManifest, useAthenaHook: Bool = false) -> String {
         var tokens: [String] = []
         if manifest.defaultEnv["STEAM_DYLD_INSERT_LIBRARIES"] == "" {
             tokens.append("STEAM_DYLD_INSERT_LIBRARIES=\"\"")
@@ -238,8 +301,8 @@ final class AthenaClientViewModel: ObservableObject {
         if manifest.defaultEnv["WINEMSYNC"] == "1" {
             tokens.append("WINEMSYNC=1")
         }
-        if manifest.defaultEnv["NOTPROTON_MGF_ENGINE"] == "1" {
-            tokens.append("NOTPROTON_MGF_ENGINE=1")
+        if manifest.defaultEnv["NOTPROTON_MGF_ENGINE"] == "1" || manifest.defaultEnv["NOTPROTON_ATHENA_ENGINE"] == "1" {
+            tokens.append(useAthenaHook ? "\(AthenaHookManager.envToken)=1" : "NOTPROTON_MGF_ENGINE=1")
         }
         if manifest.defaultEnv["NOTPROTON_ROSETTA_TRAP_BOOST"] == "1" {
             tokens.append("NOTPROTON_ROSETTA_TRAP_BOOST=1")

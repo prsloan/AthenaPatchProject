@@ -6,6 +6,11 @@
   "carrierDirectory": null,
   "supportTier": "playable",
   "graphicsBackend": "D3DMetal 4 (D3D12)",
+  "recommendedCompatTool": {
+    "pattern": "notproton-fex-rosetta-*",
+    "label": "NotProton CrossOver Preview (Rosetta)",
+    "reason": "Recommended for D3DMetal 4 and Rosetta stability."
+  },
   "crashEngine": "ForzaTech",
   "crashReportSubpath": "drive_c/users/steamuser/AppData/Local/ForzaHorizon5",
   "summary": "Translates D3DMetal's 24-byte CBV/SRV/UAV descriptor stride to 32 bytes for ForzaTech's dynamic descriptor pool, fixes dual-source PSOs, and keeps Xbox online UDP sockets open.",
