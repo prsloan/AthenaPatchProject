@@ -220,7 +220,7 @@ public enum CrashReportParser {
             return "ForzaTech internal resource-pool exhaustion (0x800705AA / ERROR_NO_SYSTEM_RESOURCES, D3D_HR=\(d3dHr ?? "unknown")). Typically occurs after long high-density sessions."
         }
         if exception == "ACCESS_VIOLATION_READ" && exceptionInfo == "0x0000000000000010" && !gpuLower.contains("nvidia") {
-            return "Known Apple M5 startup crash (FHE21 at 0x10) without NVIDIA GPU identity spoofing. Enable the RTX 4070 identity preset in the game's Athena Patch profile."
+            return "Known Apple Silicon startup crash (FHE21 at 0x10, observed on M4/M5) without NVIDIA GPU identity spoofing. Enable the RTX 4070 identity preset in the game's Athena Patch profile."
         }
         if let hr = d3dHr, hr != "0x00000000", !hr.isEmpty {
             return "D3D12 API failure (\(hr)). Check notproton-wine.log for D3DMetal/Metal errors."
