@@ -66,7 +66,7 @@ final class GameProfileTests: XCTestCase {
             memoryGB: 48
         )
         let res = HardwarePresetResolver().resolve(for: manifest, hardware: m5Pro)
-        XCTAssertEqual(res.appliedRuleIds, ["m5-nvidia-identity", "macos27-narrow-sparse-bc"])
+        XCTAssertEqual(res.appliedRuleIds, ["macos27-narrow-sparse-bc"])
         XCTAssertEqual(res.profile.appId, 2483190)
         XCTAssertEqual(res.profile.values["D3DM_VENDOR_ID"], "4318")
         XCTAssertEqual(res.profile.values["D3DM_DEVICE_ID"], "10118")
@@ -88,7 +88,9 @@ final class GameProfileTests: XCTestCase {
         )
         let res = HardwarePresetResolver().resolve(for: manifest, hardware: m4Mac)
         XCTAssertEqual(res.appliedRuleIds, ["low-core-thermal-cap"])
-        XCTAssertNil(res.profile.values["D3DM_VENDOR_ID"], "M4 should not force M5 NVIDIA spoof")
+        XCTAssertEqual(res.profile.values["D3DM_VENDOR_ID"], "4318", "All Apple Silicon Macs receive NVIDIA RTX 4070 identity (PR #306)")
+        XCTAssertEqual(res.profile.values["D3DM_DEVICE_ID"], "10118")
+        XCTAssertEqual(res.profile.values["D3DM_DEVICE_DESCRIPTION"], "NVIDIA GeForce RTX 4070")
         XCTAssertNil(res.profile.values["HB_TSSHIM_NARROW_SPARSE"], "macOS 26 should not trigger macOS 27 sparse rule")
         XCTAssertEqual(res.profile.values["WINENCPU"], "8")
     }

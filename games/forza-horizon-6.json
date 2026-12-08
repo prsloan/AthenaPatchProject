@@ -23,6 +23,9 @@
   ],
   "defaultEnv": {
     "WINEMSYNC": "1",
+    "D3DM_VENDOR_ID": "4318",
+    "D3DM_DEVICE_ID": "10118",
+    "D3DM_DEVICE_DESCRIPTION": "NVIDIA GeForce RTX 4070",
     "MGF_FH6_GUARDED_INTERP": "1",
     "MTL_HUD_ENABLED": "1",
     "NOTPROTON_MGF_ENGINE": "1",
@@ -30,16 +33,6 @@
     "STEAM_DYLD_INSERT_LIBRARIES": ""
   },
   "hardwareRules": [
-    {
-      "id": "m5-nvidia-identity",
-      "reason": "Prevents FHE21 startup crash (0x10 read AV) on Apple M5 Macs by reporting an NVIDIA RTX 4070 identity.",
-      "chipFamilies": ["m5"],
-      "env": {
-        "D3DM_VENDOR_ID": "4318",
-        "D3DM_DEVICE_ID": "10118",
-        "D3DM_DEVICE_DESCRIPTION": "NVIDIA GeForce RTX 4070"
-      }
-    },
     {
       "id": "macos27-narrow-sparse-bc",
       "reason": "Promotes 1-block-wide (<= 4 px) sparse BC1-BC7 textures to committed storage so near-LOD Tokyo building walls do not turn glossy pitch-black on macOS 27.",

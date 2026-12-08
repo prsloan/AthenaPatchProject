@@ -42,17 +42,17 @@ final class CrashReportParserTests: XCTestCase {
         XCTAssertTrue(summary.diagnosis.contains("D3DM_SUPPORT_DXR=0"))
     }
 
-    func testDiagnosesM5Startup0x10AccessViolationWithoutNvidiaSpoof() {
+    func testDiagnosesAppleSiliconStartup0x10AccessViolationWithoutNvidiaSpoof() {
         let xml = """
         <CrashReport>
             <EXCEPTION Value="ACCESS_VIOLATION_READ"/>
             <EXCEPTION_INFO Value="0x0000000000000010"/>
             <UserConfig_RTReflectionQuality Value="0"/>
-            <THP_GPU0Description Value="Apple M5 Pro"/>
+            <THP_GPU0Description Value="Apple M4 Pro"/>
         </CrashReport>
         """
         let summary = CrashReportParser.parseForzaXML(xml)
-        XCTAssertTrue(summary.diagnosis.contains("M5"))
+        XCTAssertTrue(summary.diagnosis.contains("Apple Silicon"))
         XCTAssertTrue(summary.diagnosis.contains("RTX 4070"))
     }
 
