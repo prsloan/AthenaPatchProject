@@ -48,10 +48,18 @@ static CRITICAL_SECTION st_cs;
 // heap table: append-only (entries are killed by zeroing their fake bases), count published after the entry is complete
 #define ST_MAXHEAP 256
 static sm_heap st_heaps[ST_MAXHEAP]; static void *volatile st_hptr[ST_MAXHEAP]; static volatile LONG st_nheap;
+#if MGF_FH6_PROFILE
+// Under FH6, opt-in via HB_DESC_STRIDE=1 (default off until dense-Tokyo 0x800705AA A/B is verified).
+static int st_enabled = 0, st_active, st_inited; static volatile LONG st_real_inc;
+static volatile LONG st_anom, st_misaligned_logged, st_heap_overflow;
+static ULONGLONG st_next_cpu, st_cpu_end, st_next_gpu; static ULONGLONG st_start_tick;
+static int st_umd_enabled = 0; static ULONGLONG st_umd_ver; static volatile LONG st_umd_calls, st_umd_never_logged, st_umd_patched;
+#else
 static int st_enabled = 1, st_active, st_inited; static volatile LONG st_real_inc;
 static volatile LONG st_anom, st_misaligned_logged, st_heap_overflow;
 static ULONGLONG st_next_cpu, st_cpu_end, st_next_gpu; static ULONGLONG st_start_tick;
 static int st_umd_enabled = 1; static ULONGLONG st_umd_ver; static volatile LONG st_umd_calls, st_umd_never_logged, st_umd_patched;
+#endif
 
 static void st_log(const char *fmt, ...)
 {
@@ -486,14 +494,20 @@ static void stride_init(void)   // DllMain
     st_start_tick = GetTickCount64();
     st_umd_ver = ((ULONGLONG)32 << 48) | ((ULONGLONG)0 << 32) | ((ULONGLONG)15 << 16) | 9700;
     n = GetEnvironmentVariableA("HB_DESC_STRIDE", v, sizeof v);
-    if (n && n < sizeof v && v[0] == '0') st_enabled = 0;
+    if (n && n < sizeof v) {
+        if (v[0] == '0') st_enabled = 0;
+        else if (v[0] == '1') st_enabled = 1;
+    }
     n = GetEnvironmentVariableA("HB_UMD_VERSION", v, sizeof v);
     if (n && n < sizeof v) {
         unsigned a, b, c, d;
         if (v[0] == '0' && !v[1]) st_umd_enabled = 0;
-        else if (sscanf(v, "%u.%u.%u.%u", &a, &b, &c, &d) == 4)
+        else if (sscanf(v, "%u.%u.%u.%u", &a, &b, &c, &d) == 4) {
+            st_umd_enabled = 1;
             st_umd_ver = ((ULONGLONG)(a & 0xFFFF) << 48) | ((ULONGLONG)(b & 0xFFFF) << 32) | ((ULONGLONG)(c & 0xFFFF) << 16) | (d & 0xFFFF);
+        }
     }
+    if (!st_enabled) return;
     st_next_gpu = 0x7f0000000000ull;
     for (i = 0; i < 3; i++) {   // private window for fake CPU handles; falls back to a fixed high range if the reserve fails
         void *w = VirtualAlloc(NULL, sizes[i], MEM_RESERVE, PAGE_NOACCESS);
