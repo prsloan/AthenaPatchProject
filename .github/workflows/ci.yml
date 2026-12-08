@@ -2,8 +2,9 @@ name: Athena Patch CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
+    branches: [main, dev]
 
 concurrency:
   group: athena-patch-ci-${{ github.ref }}
