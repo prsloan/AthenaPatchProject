@@ -51,6 +51,15 @@
     "tips": { "type": "array", "items": { "type": "string" } },
     "crashEngine": { "type": ["string", "null"] },
     "crashReportSubpath": { "type": ["string", "null"] },
+    "recommendedCompatTool": {
+      "type": ["object", "null"],
+      "required": ["pattern", "label", "reason"],
+      "properties": {
+        "pattern": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
     "credits": {
       "type": "array",
       "items": {

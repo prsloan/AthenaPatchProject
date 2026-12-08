@@ -198,6 +198,55 @@ struct AthenaPatchCLI {
                 let updated = try engine.setProfileValue(nil, forKey: key, appId: appId)
                 print("Removed \(key) from \(engine.profileStore.profileURL(for: appId).path) (\(updated.values.count) remaining vars)")
 
+            case "install-hook":
+                let hookMgr = AthenaHookManager(runtimeBuildDirectory: runtimeDir)
+                let res = try hookMgr.installOrUpdate()
+                print(res.message)
+                exit(res.succeeded ? 0 : 1)
+
+            case "set-compat":
+                let positional = args.dropFirst().filter { !$0.hasPrefix("--") }
+                guard let gameId = positional.first else {
+                    fputs("usage: \(AthenaIdentity.cliName) set-compat <game-id>\n", stderr)
+                    exit(2)
+                }
+                let entries = try await engine.loadLibrary(includeUnowned: true)
+                guard let entry = entries.first(where: { $0.id == gameId }),
+                      let appId = entry.manifest.steamAppId else {
+                    fputs("error: unknown game id '\(gameId)'\n", stderr)
+                    exit(1)
+                }
+                let steamCfg = SteamConfigManager()
+                switch steamCfg.compatToolStatus(for: entry.manifest) {
+                case .notApplicable:
+                    print("No compatibility tool recommendation declared for \(entry.manifest.title).")
+                case .configured(let activeTool, _, _):
+                    print("\(entry.manifest.title) is already configured to \(activeTool).")
+                case .mismatch(_, _, let targetTool, _, _):
+                    try steamCfg.setCompatTool(targetTool, for: appId)
+                    print("Configured Steam Compatibility Tool for \(entry.manifest.title) -> \(targetTool).")
+                case .toolMissing(let pattern, let label, _):
+                    fputs("error: no installed compatibility tool matches '\(pattern)' (\(label)).\n", stderr)
+                    exit(1)
+                }
+
+            case "migrate-launch":
+                let positional = args.dropFirst().filter { !$0.hasPrefix("--") }
+                guard let gameId = positional.first else {
+                    fputs("usage: \(AthenaIdentity.cliName) migrate-launch <game-id>\n", stderr)
+                    exit(2)
+                }
+                let entries = try await engine.loadLibrary(includeUnowned: true)
+                guard let entry = entries.first(where: { $0.id == gameId }),
+                      let appId = entry.manifest.steamAppId else {
+                    fputs("error: unknown game id '\(gameId)'\n", stderr)
+                    exit(1)
+                }
+                let steamCfg = SteamConfigManager()
+                let res = try steamCfg.migrateLaunchOptions(for: appId, into: engine.profileStore)
+                print("Migrated \(res.importedKeys.count) var(s) into Athena .env: \(res.importedKeys.joined(separator: ", "))")
+                print("Trimmed Steam LaunchOptions -> \(res.trimmedLaunchOptions)")
+
             default:
                 fputs("error: unknown command '\(command)'\n", stderr)
                 printUsage()
@@ -274,6 +323,9 @@ struct AthenaPatchCLI {
           \(AthenaIdentity.cliName) profile <steamAppId> [--json]
           \(AthenaIdentity.cliName) set <steamAppId> <KEY> <VALUE>
           \(AthenaIdentity.cliName) unset <steamAppId> <KEY>
+          \(AthenaIdentity.cliName) install-hook
+          \(AthenaIdentity.cliName) set-compat <game-id>
+          \(AthenaIdentity.cliName) migrate-launch <game-id>
           \(AthenaIdentity.cliName) --version
         """)
     }

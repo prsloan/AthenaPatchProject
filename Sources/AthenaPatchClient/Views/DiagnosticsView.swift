@@ -40,6 +40,18 @@ struct DiagnosticsView: View {
                         .foregroundStyle(AthenaTheme.muted)
                 }
                 Spacer()
+                if shouldShowInstallHookButton {
+                    Button {
+                        Task { await viewModel.installOrUpdateAthenaHook() }
+                    } label: {
+                        Label(installHookButtonTitle, systemImage: "arrow.down.circle.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AthenaTheme.gold)
+                    .foregroundStyle(.black)
+                    .disabled(viewModel.isBusy)
+                }
                 Button {
                     viewModel.refreshReadiness()
                 } label: {
@@ -75,6 +87,15 @@ struct DiagnosticsView: View {
                                 .truncationMode(.middle)
                         }
                         Spacer()
+                        if let urlStr = item.helpURL, let url = URL(string: urlStr) {
+                            Button {
+                                viewModel.openURL(url)
+                            } label: {
+                                Label("Download", systemImage: "arrow.up.right.square")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                        }
                     }
                     .padding(10)
                     .background(
@@ -85,6 +106,22 @@ struct DiagnosticsView: View {
             }
         }
         .athenaCard()
+    }
+
+    private var shouldShowInstallHookButton: Bool {
+        switch viewModel.hookStatus {
+        case .notInstalled, .updateAvailable:
+            return true
+        case .notProtonMissing, .sourceMissing, .upToDate:
+            return false
+        }
+    }
+
+    private var installHookButtonTitle: String {
+        switch viewModel.hookStatus {
+        case .updateAvailable: return "Update Athena Hook"
+        default: return "Install Athena Hook"
+        }
     }
 
     private var managedRollbackCard: some View {
