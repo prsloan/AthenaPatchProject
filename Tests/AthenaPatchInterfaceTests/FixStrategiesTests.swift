@@ -50,7 +50,7 @@ final class FixStrategiesTests: XCTestCase {
             graphicsBackend: "D3DMetal 4",
             summary: "Test",
             strategy: .declarative,
-            payloads: [FilePayload(source: "d3d12-fh6.dll", destination: "d3d12.dll", sha256: expectedHash)]
+            payloads: [FilePayload(source: "d3d12-fh6.dll", destination: "d3d12.dll", backupOriginal: true, sha256: expectedHash)]
         )
         let install = InstalledGame(steamAppId: 2483190, name: "Test Game", installDirectory: gameDir)
         let strategy = DeclarativeManifestStrategy(runtimeDirectory: runtimeDir, fs: fs)

@@ -30,7 +30,7 @@ public struct DeclarativeManifestStrategy: FixStrategy {
     public func status(for manifest: GameManifest, installation: InstalledGame) async -> FixStatus {
         guard !manifest.payloads.isEmpty else { return .notInstalled }
         var matched = 0
-        var hasExistingBackup = false
+        var hasOutdatedDeployedPayload = false
         var missingOrOutdated: [String] = []
 
         for payload in manifest.payloads {
@@ -38,7 +38,6 @@ public struct DeclarativeManifestStrategy: FixStrategy {
             let dst = installation.installDirectory.appendingPathComponent(payload.destination)
             let backup = Self.backupURL(for: payload, in: installation.installDirectory)
             let backupExists = fs.fileExists(at: backup)
-            if backupExists { hasExistingBackup = true }
 
             guard fs.fileExists(at: dst) else {
                 missingOrOutdated.append("\(payload.destination) missing")
@@ -57,6 +56,11 @@ public struct DeclarativeManifestStrategy: FixStrategy {
                         matched += 1
                     }
                 } else {
+                    // For drop-in payloads (stock ships no file at destination), an existing differing file
+                    // is an older deployed proxy. For stock-replacing payloads, a backup marks a prior patch.
+                    if !payload.replacesStockFile || backupExists {
+                        hasOutdatedDeployedPayload = true
+                    }
                     missingOrOutdated.append("\(payload.destination) differs")
                 }
             } catch {
@@ -65,7 +69,7 @@ public struct DeclarativeManifestStrategy: FixStrategy {
         }
 
         if matched == manifest.payloads.count { return .installed }
-        if matched == 0 && !hasExistingBackup { return .notInstalled }
+        if matched == 0 && !hasOutdatedDeployedPayload { return .notInstalled }
         return .partiallyInstalled(reason: missingOrOutdated.joined(separator: "; "))
     }
 
@@ -107,8 +111,8 @@ public struct DeclarativeManifestStrategy: FixStrategy {
                         )
                     }
                     try fs.copyItem(from: dst, to: backup)
-                } else if fs.fileExists(at: dst) && !fs.fileExists(at: backup) {
-                    // Standard drop-in / replacement payload: preserve any pre-existing non-matching file.
+                } else if payload.replacesStockFile && fs.fileExists(at: dst) && !fs.fileExists(at: backup) {
+                    // Explicit in-place stock replacement: preserve the original file once.
                     let existingHash = try fs.sha256Hex(at: dst)
                     if existingHash.lowercased() != srcHash.lowercased() {
                         try fs.copyItem(from: dst, to: backup)
@@ -138,9 +142,9 @@ public struct DeclarativeManifestStrategy: FixStrategy {
                 if fs.fileExists(at: backup) {
                     try fs.moveItem(from: backup, to: dst)
                     restored.append("\(payload.destination) (restored original)")
-                } else if payload.forwardOriginalTo == nil && fs.fileExists(at: dst) {
-                    // Only remove drop-in DLLs (where stock ships no file). Never delete a stock carrier DLL
-                    // when `forwardOriginalTo` is declared and no forwarded backup exists.
+                } else if !payload.replacesStockFile && fs.fileExists(at: dst) {
+                    // Drop-in proxy (stock ships no file): remove cleanly. Never delete a stock-replacing
+                    // file if no backup exists.
                     try fs.removeItem(at: dst)
                     restored.append("\(payload.destination) (removed)")
                 }

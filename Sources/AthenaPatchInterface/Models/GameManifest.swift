@@ -29,20 +29,30 @@ public struct FilePayload: Codable, Equatable, Sendable {
     public let destination: String
     /// Optional relative path where the game's original DLL must be preserved so a PE export-forwarder
     /// proxy can chain calls to it (e.g., `Buckshot Roulette_windows/steam_api64_real.dll`).
-    /// When `nil`, existing files are backed up with `.athena-original` and drop-in files are removed on restore.
     public let forwardOriginalTo: String?
+    /// Set `true` when replacing a game-shipped stock file in place without forwarding (backed up as
+    /// `<destination>.athena-original`). Leave `nil`/`false` for drop-in proxies (e.g., FH6 `d3d12.dll`)
+    /// where the stock game ships no file at `destination`.
+    public let backupOriginal: Bool?
     /// Optional expected SHA-256 hex digest for integrity verification.
     public let sha256: String?
+
+    /// Whether the stock game ships an original file at `destination` that must be preserved on install.
+    public var replacesStockFile: Bool {
+        forwardOriginalTo != nil || (backupOriginal ?? false)
+    }
 
     public init(
         source: String,
         destination: String,
         forwardOriginalTo: String? = nil,
+        backupOriginal: Bool? = nil,
         sha256: String? = nil
     ) {
         self.source = source
         self.destination = destination
         self.forwardOriginalTo = forwardOriginalTo
+        self.backupOriginal = backupOriginal
         self.sha256 = sha256
     }
 }

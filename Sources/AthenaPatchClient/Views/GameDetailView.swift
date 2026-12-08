@@ -293,7 +293,7 @@ struct GameDetailView: View {
             }
         case .outdated(let installedPrefix, let availablePrefix, let hasBackup):
             HStack(spacing: 6) {
-                if hasBackup {
+                if hasBackup || !item.payload.replacesStockFile {
                     Text("Update available (\(installedPrefix) → \(availablePrefix))")
                         .font(.caption2.monospaced().weight(.semibold))
                         .foregroundStyle(AthenaTheme.amber)
