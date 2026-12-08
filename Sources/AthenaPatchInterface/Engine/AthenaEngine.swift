@@ -290,10 +290,20 @@ public final class AthenaEngine: Sendable {
         for manifest: GameManifest,
         installation: InstalledGame? = nil,
         runtimeDirectory: URL,
+        fallbackRuntimeDirectory: URL? = nil,
         fs: FileSystemReading = LocalFileSystem()
     ) -> [PayloadAvailability] {
         manifest.payloads.map { payload in
-            let srcURL = runtimeDirectory.appendingPathComponent(payload.source)
+            let primarySrc = runtimeDirectory.appendingPathComponent(payload.source)
+            let srcURL: URL
+            if fs.fileExists(at: primarySrc) {
+                srcURL = primarySrc
+            } else if let fallback = fallbackRuntimeDirectory,
+                      fs.fileExists(at: fallback.appendingPathComponent(payload.source)) {
+                srcURL = fallback.appendingPathComponent(payload.source)
+            } else {
+                srcURL = primarySrc
+            }
             let srcExists = fs.fileExists(at: srcURL)
             let dstURL = installation?.installDirectory.appendingPathComponent(payload.destination)
 

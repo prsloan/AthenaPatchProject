@@ -30,24 +30,39 @@ final class AthenaClientViewModel: ObservableObject {
     @Published var lastError: String?
     @Published var readinessChecks: [ReadinessCheck] = []
     @Published var hookStatus: AthenaHookStatus = .notProtonMissing
+    @Published var updateAgentStatus: UpdateAgentStatus = UpdateAgentStatus(
+        isEnabled: false,
+        plistPath: "",
+        intervalSeconds: UpdateAgentManager.defaultIntervalSeconds,
+        lastReportPath: "",
+        hasLastReport: false
+    )
+    @Published var lastUpdateReport: UpdateCheckReport?
     @Published var crashResultsByGame: [String: GameCrashResult] = [:]
 
     let engine: AthenaEngine
     let steamConfig: SteamConfigManager
     let hookManager: AthenaHookManager
+    let payloadRepository: PayloadRepository
+    let updateAgentManager: UpdateAgentManager
     let repoRoot: URL
     private let runtimeDir: URL
+    private let payloadCacheDir: URL
 
     init(repoRoot: URL? = nil) {
         let resolvedRoot = repoRoot ?? Self.detectRepoRoot()
         self.repoRoot = resolvedRoot
         self.runtimeDir = resolvedRoot.appendingPathComponent("runtime/build", isDirectory: true)
+        self.payloadCacheDir = AthenaIdentity.payloadsDirectory()
         let gamesDir = resolvedRoot.appendingPathComponent("games", isDirectory: true)
         let legacyDir = resolvedRoot.appendingPathComponent("legacy/fixes", isDirectory: true)
 
         let catalog = (try? GameCatalog.load(from: gamesDir)) ?? GameCatalog(manifests: [])
         let coordinator = InstallCoordinator(strategies: [
-            .declarative: DeclarativeManifestStrategy(runtimeDirectory: runtimeDir),
+            .declarative: DeclarativeManifestStrategy(
+                runtimeDirectory: runtimeDir,
+                fallbackRuntimeDirectory: payloadCacheDir
+            ),
             .legacyScript: LegacyScriptStrategy(scriptsDirectory: legacyDir),
         ])
         self.engine = AthenaEngine(
@@ -57,7 +72,15 @@ final class AthenaClientViewModel: ObservableObject {
             coordinator: coordinator
         )
         self.steamConfig = SteamConfigManager()
-        self.hookManager = AthenaHookManager(runtimeBuildDirectory: runtimeDir)
+        self.hookManager = AthenaHookManager(
+            runtimeBuildDirectory: runtimeDir,
+            fallbackCacheDirectory: payloadCacheDir
+        )
+        self.payloadRepository = PayloadRepository(
+            localBuildDirectory: runtimeDir,
+            cacheDirectory: payloadCacheDir
+        )
+        self.updateAgentManager = UpdateAgentManager()
     }
 
     var filteredEntries: [LibraryEntry] {
@@ -102,7 +125,8 @@ final class AthenaClientViewModel: ObservableObject {
         engine.payloadReadiness(
             for: entry.manifest,
             installation: entry.installation,
-            runtimeDirectory: runtimeDir
+            runtimeDirectory: runtimeDir,
+            fallbackRuntimeDirectory: payloadCacheDir
         )
     }
 
@@ -199,9 +223,93 @@ final class AthenaClientViewModel: ObservableObject {
     }
 
     func refreshReadiness() {
-        let checker = SystemReadinessChecker(runtimeBuildDirectory: runtimeDir)
+        let checker = SystemReadinessChecker(
+            runtimeBuildDirectory: runtimeDir,
+            fallbackCacheDirectory: payloadCacheDir
+        )
         readinessChecks = checker.runChecks()
         hookStatus = hookManager.status()
+        updateAgentStatus = updateAgentManager.status()
+    }
+
+    func fetchPayloads(for entry: LibraryEntry? = nil) async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let names: [String]
+            if let entry {
+                names = entry.manifest.payloads.map(\.source)
+            } else {
+                var all = [AthenaHookManager.dylibName]
+                for manifest in engine.catalog.manifests {
+                    all.append(contentsOf: manifest.payloads.map(\.source))
+                }
+                names = all
+            }
+            let results = try await payloadRepository.syncPayloads(names: names)
+            let downloaded = results.filter { $0.action == .downloaded }.count
+            let upToDate = results.filter { $0.action == .alreadyUpToDate }.count
+            let missing = results.filter { $0.action == .missingFromIndex }.count
+            statusBanner = "Payload sync complete: \(downloaded) downloaded, \(upToDate) already cached\(missing > 0 ? ", \(missing) not in release index" : "")."
+            lastError = nil
+            await refreshLibrary()
+            refreshReadiness()
+        } catch {
+            lastError = "Payload download failed: \(error.localizedDescription)"
+        }
+    }
+
+    func checkForRemoteUpdates() async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let report = try await payloadRepository.checkUpdates(entries: entries, hookManager: hookManager)
+            lastUpdateReport = report
+            if report.hasUpdates {
+                statusBanner = "\(report.updates.count) update(s) available in release \(report.releaseTag)."
+            } else {
+                statusBanner = "All installed payloads are up to date with release \(report.releaseTag)."
+            }
+            lastError = nil
+        } catch {
+            lastError = "Update check failed: \(error.localizedDescription)"
+        }
+    }
+
+    func setBackgroundUpdateChecker(enabled: Bool) async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let res: FixOperationResult
+            if enabled {
+                let cliPath = Self.detectCLIExecutablePath(repoRoot: repoRoot)
+                res = try await updateAgentManager.enable(cliExecutablePath: cliPath, repoRootPath: repoRoot.path)
+            } else {
+                res = try await updateAgentManager.disable()
+            }
+            if res.succeeded {
+                statusBanner = res.message
+                lastError = nil
+            } else {
+                lastError = res.message
+            }
+            refreshReadiness()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    private static func detectCLIExecutablePath(repoRoot: URL) -> String {
+        let candidates = [
+            "/opt/homebrew/bin/\(AthenaIdentity.cliName)",
+            "/usr/local/bin/\(AthenaIdentity.cliName)",
+            repoRoot.appendingPathComponent(".build/release/\(AthenaIdentity.cliName)").path,
+            repoRoot.appendingPathComponent(".build/debug/\(AthenaIdentity.cliName)").path,
+        ]
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            return path
+        }
+        return candidates[0]
     }
 
     func installOrUpdateAthenaHook() async {
@@ -314,6 +422,10 @@ final class AthenaClientViewModel: ObservableObject {
     private static func detectRepoRoot() -> URL {
         if let override = ProcessInfo.processInfo.environment["ATHENA_PATCH_ROOT"], !override.isEmpty {
             return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        if let bundleRes = Bundle.main.resourceURL,
+           FileManager.default.fileExists(atPath: bundleRes.appendingPathComponent("games").path) {
+            return bundleRes
         }
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
         if FileManager.default.fileExists(atPath: cwd.appendingPathComponent("games").path) {
