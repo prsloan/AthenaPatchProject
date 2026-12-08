@@ -16,6 +16,8 @@ public struct ReadinessCheck: Identifiable, Equatable, Sendable, Codable {
     public let severity: Severity
     public let versionSummary: String?
     public let detail: String
+    /// Optional external download/documentation URL surfaced as a guided onboarding button when missing.
+    public let helpURL: String?
 
     public var isHealthy: Bool { severity == .ok }
 
@@ -24,13 +26,15 @@ public struct ReadinessCheck: Identifiable, Equatable, Sendable, Codable {
         title: String,
         severity: Severity,
         versionSummary: String? = nil,
-        detail: String
+        detail: String,
+        helpURL: String? = nil
     ) {
         self.id = id
         self.title = title
         self.severity = severity
         self.versionSummary = versionSummary
         self.detail = detail
+        self.helpURL = helpURL
     }
 }
 
@@ -73,7 +77,8 @@ public struct SystemReadinessChecker: Sendable {
                 title: "CrossOver / Wine Runners",
                 severity: .missing,
                 versionSummary: "Not found",
-                detail: "Install CrossOver (or CrossOver Preview) and configure a NotProton runner."
+                detail: "Install CrossOver (or CrossOver Preview) and configure a NotProton runner.",
+                helpURL: "https://www.codeweavers.com/crossover"
             ))
         }
 
@@ -85,33 +90,33 @@ public struct SystemReadinessChecker: Sendable {
             id: "notproton",
             title: "NotProton Plugin Host",
             severity: npPresent ? .ok : .missing,
-            versionSummary: dylibVer.map { "v\($0)" },
-            detail: npPresent ? pluginHost.path : "Missing \(pluginHost.path)"
+            versionSummary: dylibVer.map { "v\($0)" } ?? (npPresent ? "Installed" : "Not found"),
+            detail: npPresent ? pluginHost.path : "Install NotProton so Athena Patch can load per-game .env profiles automatically.",
+            helpURL: npPresent ? nil : "https://github.com/NotProtonNot/NotProton/releases"
         ))
 
-        // 3. Athena Runtime Engine Hook (mgf-engine.dylib) + up-to-date hash check vs local build
-        let installedHook = notProtonDir.appendingPathComponent("plugins/mgf-engine.dylib")
-        let hookInstalled = fs.fileExists(at: installedHook)
-        if !hookInstalled {
-            checks.append(ReadinessCheck(
-                id: "engine-hook",
-                title: "Athena Runtime Profile Hook",
-                severity: .missing,
-                versionSummary: "Not installed",
-                detail: "Expected at \(installedHook.path)"
-            ))
-        } else if let buildDir = runtimeBuildDirectory {
-            let builtHook = buildDir.appendingPathComponent("mgf-engine.dylib")
-            if fs.fileExists(at: builtHook),
+        // 3. Athena Runtime Engine Hook (`athena-engine.dylib`, with graceful detection of legacy `mgf-engine.dylib`)
+        let athenaHook = notProtonDir.appendingPathComponent("plugins/\(AthenaHookManager.dylibName)")
+        let legacyHook = notProtonDir.appendingPathComponent("plugins/mgf-engine.dylib")
+        let builtAthena = runtimeBuildDirectory?.appendingPathComponent(AthenaHookManager.dylibName)
+        let builtLegacy = runtimeBuildDirectory?.appendingPathComponent("mgf-engine.dylib")
+        let builtHook: URL? = {
+            if let a = builtAthena, fs.fileExists(at: a) { return a }
+            if let l = builtLegacy, fs.fileExists(at: l) { return l }
+            return nil
+        }()
+
+        if fs.fileExists(at: athenaHook) {
+            if let builtHook,
                let builtHash = try? fs.sha256Hex(at: builtHook),
-               let installedHash = try? fs.sha256Hex(at: installedHook) {
+               let installedHash = try? fs.sha256Hex(at: athenaHook) {
                 if builtHash == installedHash {
                     checks.append(ReadinessCheck(
                         id: "engine-hook",
                         title: "Athena Runtime Profile Hook",
                         severity: .ok,
                         versionSummary: "Up to date",
-                        detail: "Installed hook matches local build (\(installedHash.prefix(8)))"
+                        detail: "\(AthenaHookManager.dylibName) matches local build (\(installedHash.prefix(8)))"
                     ))
                 } else {
                     checks.append(ReadinessCheck(
@@ -128,28 +133,71 @@ public struct SystemReadinessChecker: Sendable {
                     title: "Athena Runtime Profile Hook",
                     severity: .ok,
                     versionSummary: "Installed",
-                    detail: installedHook.path
+                    detail: athenaHook.path
+                ))
+            }
+        } else if fs.fileExists(at: legacyHook) {
+            if let builtHook,
+               let builtHash = try? fs.sha256Hex(at: builtHook),
+               let installedHash = try? fs.sha256Hex(at: legacyHook),
+               builtHash != installedHash {
+                checks.append(ReadinessCheck(
+                    id: "engine-hook",
+                    title: "Athena Runtime Profile Hook",
+                    severity: .warning,
+                    versionSummary: "Update available",
+                    detail: "Legacy mgf-engine.dylib (\(installedHash.prefix(8))) differs from built \(builtHash.prefix(8)) — install \(AthenaHookManager.dylibName) to upgrade."
+                ))
+            } else {
+                checks.append(ReadinessCheck(
+                    id: "engine-hook",
+                    title: "Athena Runtime Profile Hook",
+                    severity: .warning,
+                    versionSummary: "Legacy hook active",
+                    detail: "Using mgf-engine.dylib. Click Install Athena Hook to register dedicated \(AthenaHookManager.dylibName)."
                 ))
             }
         } else {
             checks.append(ReadinessCheck(
                 id: "engine-hook",
                 title: "Athena Runtime Profile Hook",
-                severity: .ok,
-                versionSummary: "Installed",
-                detail: installedHook.path
+                severity: .missing,
+                versionSummary: "Not installed",
+                detail: "Install \(AthenaHookManager.dylibName) into NotProton plugins to enable live .env profiles."
             ))
         }
 
-        // 4. NotProton plugin registration config
-        let sharedConf = notProtonDir.appendingPathComponent("plugins/mgf-shared.conf")
-        checks.append(ReadinessCheck(
-            id: "plugin-conf",
-            title: "NotProton Plugin Registration",
-            severity: fs.fileExists(at: sharedConf) ? .ok : .missing,
-            versionSummary: fs.fileExists(at: sharedConf) ? "Registered" : "Missing",
-            detail: sharedConf.path
-        ))
+        // 4. NotProton plugin registration config (`athena.conf` or legacy `mgf-shared.conf`)
+        let athenaConf = notProtonDir.appendingPathComponent("plugins/\(AthenaHookManager.confName)")
+        let legacyConf = notProtonDir.appendingPathComponent("plugins/mgf-shared.conf")
+        if fs.fileExists(at: athenaConf) {
+            let confText = readTrimmedText(at: athenaConf)
+            let expectedText = AthenaHookManager.renderPluginConf().trimmingCharacters(in: .whitespacesAndNewlines)
+            let matches = confText == expectedText
+            checks.append(ReadinessCheck(
+                id: "plugin-conf",
+                title: "NotProton Plugin Registration",
+                severity: matches ? .ok : .warning,
+                versionSummary: matches ? "Athena registered" : "Update available",
+                detail: athenaConf.path
+            ))
+        } else if fs.fileExists(at: legacyConf) {
+            checks.append(ReadinessCheck(
+                id: "plugin-conf",
+                title: "NotProton Plugin Registration",
+                severity: .warning,
+                versionSummary: "Legacy mgf-shared.conf",
+                detail: "Click Install Athena Hook to register dedicated \(AthenaHookManager.confName) across all NotProton runners."
+            ))
+        } else {
+            checks.append(ReadinessCheck(
+                id: "plugin-conf",
+                title: "NotProton Plugin Registration",
+                severity: .missing,
+                versionSummary: "Missing",
+                detail: athenaConf.path
+            ))
+        }
 
         // 5. AthenaPatch profiles directory
         let profilesDir = AthenaIdentity.profilesDirectory(home: home)

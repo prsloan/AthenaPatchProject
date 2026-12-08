@@ -8,6 +8,11 @@
   "graphicsBackend": "D3DMetal 4 (D3D12)",
   "crashEngine": "ForzaTech",
   "crashReportSubpath": "drive_c/users/steamuser/AppData/Local/ForzaHorizon6",
+  "recommendedCompatTool": {
+    "pattern": "notproton-fex-rosetta-*",
+    "label": "NotProton CrossOver Preview (Rosetta)",
+    "reason": "Required for D3DMetal 4.0b3, Rosetta exception handling, and Athena Patch engine hooks."
+  },
   "summary": "Runs smoothly in Tokyo on Ultra (52–65 fps on M5 Pro) with fixes for SV_ShadingRate, dual-source PSOs, macOS 27 narrow sparse BC black building walls, 24-to-32 CBV/SRV/UAV descriptor stride translation (preventing dense-Tokyo 0x800705AA crashes), fast guarded car-sound loading, and Rosetta exception handling.",
   "testedHardware": [
     "MacBook Pro M5 Pro (48 GB, macOS 27.3, CrossOver Preview 41303 Rosetta, D3DMetal 4.0b3)",

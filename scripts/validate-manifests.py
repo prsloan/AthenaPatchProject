@@ -115,6 +115,15 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
                     errors.append(f"{path.name}: hardwareRules[{idx}].chipFamilies has invalid entry")
             validate_env_map(path, f"hardwareRules[{idx}].env", rule.get("env"), errors)
 
+    compat = data.get("recommendedCompatTool")
+    if compat is not None:
+        if not isinstance(compat, dict):
+            errors.append(f"{path.name}: recommendedCompatTool must be an object or null")
+        else:
+            for req in ("pattern", "label", "reason"):
+                if not isinstance(compat.get(req), str) or not compat[req].strip():
+                    errors.append(f"{path.name}: recommendedCompatTool.{req} must be non-empty string")
+
     return errors
 
 
