@@ -1,0 +1,30 @@
+{
+  "id": "cyberpunk-2077",
+  "title": "Cyberpunk 2077 (Mac Native)",
+  "steamAppId": 1091500,
+  "executable": "Cyberpunk2077",
+  "carrierDirectory": "Cyberpunk2077.app/Contents/MacOS",
+  "supportTier": "verified",
+  "graphicsBackend": "Metal (macOS Native)",
+  "summary": "Enables Apple's shipped MetalFX temporal denoiser (MTLFXTemporalDenoisedScaler) in the macOS native build of Cyberpunk 2077 via a verified 4-byte binary recipe and clean ad-hoc re-signing.",
+  "testedHardware": [
+    "Apple Silicon M3 / M4 / M5 Macs (macOS Native Metal)"
+  ],
+  "strategy": "legacyScript",
+  "legacyInstaller": "install-cp2077-denoiser.sh",
+  "payloads": [],
+  "defaultEnv": {},
+  "hardwareRules": [],
+  "tips": [
+    "This targets the macOS native Steam app bundle (no Wine or CrossOver needed).",
+    "Uses strict SHA-256 build recipes in cp2077-denoiser.recipes; unrecognised game updates are safely refused until a matching recipe is added.",
+    "Keep --restore available to restore CD PROJEKT's exact original signed executable and CodeResources seal."
+  ],
+  "credits": [
+    {
+      "name": "MacGameFix contributors",
+      "url": null,
+      "note": "MTLFXTemporalDenoisedScaler unlock recipe and safe bundle backup/re-signing."
+    }
+  ]
+}

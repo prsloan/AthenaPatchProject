@@ -15,6 +15,11 @@ struct GameCrashResult: Equatable {
     let diagnosis: CrashDiagnosis
 }
 
+struct GameStallResult: Equatable {
+    let sourcePath: String
+    let summary: StallLogSummary
+}
+
 @MainActor
 final class AthenaClientViewModel: ObservableObject {
     @Published var entries: [LibraryEntry] = []
@@ -39,6 +44,7 @@ final class AthenaClientViewModel: ObservableObject {
     )
     @Published var lastUpdateReport: UpdateCheckReport?
     @Published var crashResultsByGame: [String: GameCrashResult] = [:]
+    @Published var stallResultsByGame: [String: GameStallResult] = [:]
 
     let engine: AthenaEngine
     let steamConfig: SteamConfigManager
@@ -399,6 +405,22 @@ final class AthenaClientViewModel: ObservableObject {
             return
         }
         inspectCrashFile(at: latest, for: entry)
+    }
+
+    func scanLatestStallLog(for entry: LibraryEntry) {
+        guard let latest = StallLogParser.findLatestStallLog(for: entry) else {
+            statusBanner = "No stall probe logs found for \(entry.manifest.title). Enable Stall Correlation Probe (MGF_FH6_STALL_LOG=1) and run a session first."
+            return
+        }
+        do {
+            let content = try String(contentsOf: latest, encoding: .utf8)
+            let summary = StallLogParser.parse(content)
+            stallResultsByGame[entry.id] = GameStallResult(sourcePath: latest.path, summary: summary)
+            statusBanner = "Loaded stall correlation log \(latest.lastPathComponent)."
+            lastError = nil
+        } catch {
+            lastError = "Could not read \(latest.lastPathComponent): \(error.localizedDescription)"
+        }
     }
 
     static func minimalSteamLaunchOptions(for manifest: GameManifest, useAthenaHook: Bool = false) -> String {

@@ -32,6 +32,7 @@ mkdir -p "$OUT"
 echo "=== [1/5] Building native macOS & Windows runtime payloads ==="
 bash "$ROOT/scripts/build-engine.sh" "$OUT/athena-engine.dylib"
 bash "$ROOT/scripts/build-fh6-d3d12.sh" "$OUT/d3d12-fh6.dll"
+bash "$ROOT/scripts/build-fh5-d3d12.sh" "$OUT/d3d12-fh5.dll"
 bash "$ROOT/scripts/build-buckshot-proxy.sh" "$OUT/steam_api64-buckshot.dll"
 
 echo "=== [2/5] Building release Swift products (athena-patch + AthenaPatchClient) ==="
@@ -94,7 +95,7 @@ import datetime, hashlib, json, pathlib, sys
 
 out = pathlib.Path(sys.argv[1])
 version, tag, repo = sys.argv[2], sys.argv[3], sys.argv[4]
-payload_names = ["athena-engine.dylib", "d3d12-fh6.dll", "steam_api64-buckshot.dll"]
+payload_names = ["athena-engine.dylib", "d3d12-fh6.dll", "d3d12-fh5.dll", "steam_api64-buckshot.dll"]
 
 artifacts = {}
 for name in payload_names:

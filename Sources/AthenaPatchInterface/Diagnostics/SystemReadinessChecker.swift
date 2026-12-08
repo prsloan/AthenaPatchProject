@@ -43,17 +43,20 @@ public struct SystemReadinessChecker: Sendable {
     private let home: URL
     private let runtimeBuildDirectory: URL?
     private let fallbackCacheDirectory: URL?
+    private let thermalStateProvider: @Sendable () -> ProcessInfo.ThermalState
 
     public init(
         fs: FileSystemReading = LocalFileSystem(),
         home: URL = AthenaIdentity.homeDirectory(),
         runtimeBuildDirectory: URL? = nil,
-        fallbackCacheDirectory: URL? = nil
+        fallbackCacheDirectory: URL? = nil,
+        thermalStateProvider: @escaping @Sendable () -> ProcessInfo.ThermalState = { ProcessInfo.processInfo.thermalState }
     ) {
         self.fs = fs
         self.home = home
         self.runtimeBuildDirectory = runtimeBuildDirectory
         self.fallbackCacheDirectory = fallbackCacheDirectory
+        self.thermalStateProvider = thermalStateProvider
     }
 
     public func runChecks() -> [ReadinessCheck] {
@@ -215,7 +218,55 @@ public struct SystemReadinessChecker: Sendable {
             detail: profilesDir.path
         ))
 
+        // 6. macOS Thermal & Cooling State
+        checks.append(evaluateThermalState(thermalStateProvider()))
+
         return checks
+    }
+
+    private func evaluateThermalState(_ state: ProcessInfo.ThermalState) -> ReadinessCheck {
+        switch state {
+        case .nominal:
+            return ReadinessCheck(
+                id: "thermal",
+                title: "Thermal & Cooling State",
+                severity: .ok,
+                versionSummary: "Nominal",
+                detail: "System thermals are cool — sustained Apple Silicon GPU/CPU boost clocks are available."
+            )
+        case .fair:
+            return ReadinessCheck(
+                id: "thermal",
+                title: "Thermal & Cooling State",
+                severity: .ok,
+                versionSummary: "Warm (Fair)",
+                detail: "Mac is warm under load; performance is normal. Consider raising fan speeds during long Ultra sessions."
+            )
+        case .serious:
+            return ReadinessCheck(
+                id: "thermal",
+                title: "Thermal & Cooling State",
+                severity: .warning,
+                versionSummary: "Throttling (Serious)",
+                detail: "macOS is throttling clocks under thermal load, which can cause open-world frame pacing hitches. Increase fan speed or improve cooling."
+            )
+        case .critical:
+            return ReadinessCheck(
+                id: "thermal",
+                title: "Thermal & Cooling State",
+                severity: .missing,
+                versionSummary: "Critical Thermal",
+                detail: "Severe thermal throttling is active. Cool down the Mac or run maximum fans before launching heavy 3D titles."
+            )
+        @unknown default:
+            return ReadinessCheck(
+                id: "thermal",
+                title: "Thermal & Cooling State",
+                severity: .ok,
+                versionSummary: "Unknown",
+                detail: "macOS reported an unrecognised thermal state."
+            )
+        }
     }
 
     private func discoverCrossOverApps() -> [String] {
