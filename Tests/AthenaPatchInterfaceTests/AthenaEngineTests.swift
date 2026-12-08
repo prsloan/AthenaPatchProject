@@ -86,15 +86,35 @@ final class AthenaEngineTests: XCTestCase {
         XCTAssertEqual(savedProfile.values["D3DM_DEVICE_DESCRIPTION"], "NVIDIA GeForce RTX 4070")
         XCTAssertEqual(savedProfile.values["STEAM_DYLD_INSERT_LIBRARIES"], "")
 
-        // 4. Immediately after apply, PatchHealthState must be .upToDate
+        // 4. Immediately after apply, PatchHealthState must be .upToDate and hasCustomProfileOverrides must be false
         let afterApply = try await engine.loadLibrary(includeUnowned: false)
         XCTAssertEqual(afterApply[0].patchState, .upToDate)
+        XCTAssertFalse(afterApply[0].hasCustomProfileOverrides)
 
-        // 5. Modifying a recommended key causes .profileDrifted; adding an extra key stays .upToDate
+        // 5. Modifying a recommended key causes .profileDrifted + hasCustomProfileOverrides == true;
+        //    re-applying (e.g., payload update) preserves custom keys & merges missing defaults,
+        //    while resetProfileToDefaults restores exact standard defaults.
         _ = try engine.setProfileValue("0", forKey: "MTL_HUD_ENABLED", appId: 2483190)
+        _ = try engine.setProfileValue("1", forKey: "MGF_FH6_STALL_LOG", appId: 2483190)
         let drifted = try await engine.loadLibrary(includeUnowned: false)
         XCTAssertEqual(drifted[0].patchState, .profileDrifted(changedKeys: ["MTL_HUD_ENABLED"]))
+        XCTAssertTrue(drifted[0].hasCustomProfileOverrides)
         XCTAssertEqual(try profileStore.loadProfile(for: 2483190)?.values["MTL_HUD_ENABLED"], "0")
+
+        // Payload update preserves both modified standard key AND extra custom key
+        let updateRes = try await engine.applyRecommended(for: drifted[0])
+        XCTAssertTrue(updateRes.succeeded, updateRes.message)
+        let afterUpdateProfile = try XCTUnwrap(profileStore.loadProfile(for: 2483190))
+        XCTAssertEqual(afterUpdateProfile.values["MTL_HUD_ENABLED"], "0")
+        XCTAssertEqual(afterUpdateProfile.values["MGF_FH6_STALL_LOG"], "1")
+
+        // Explicit reset restores exact standard defaults and hides the reset button
+        _ = try engine.resetProfileToDefaults(for: drifted[0])
+        let afterReset = try await engine.loadLibrary(includeUnowned: false)
+        XCTAssertEqual(afterReset[0].patchState, .upToDate)
+        XCTAssertFalse(afterReset[0].hasCustomProfileOverrides)
+        XCTAssertNil(afterReset[0].activeProfile?.values["MGF_FH6_STALL_LOG"])
+        XCTAssertEqual(afterReset[0].activeProfile?.values["MTL_HUD_ENABLED"], "1")
 
         // 6. Contextual crash diagnoser resolves ForzaTech for FH6
         XCTAssertEqual(fh6Entry.manifest.crashEngine, "ForzaTech")

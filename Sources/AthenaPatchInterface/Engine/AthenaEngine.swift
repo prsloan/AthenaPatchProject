@@ -62,6 +62,13 @@ public struct LibraryEntry: Equatable, Sendable, Identifiable {
 
     public var isOwnedAndInstalled: Bool { installation != nil }
 
+    /// Returns `true` when an `.env` profile exists on disk and differs from the standard
+    /// manifest/hardware defaults (either modified standard keys or extra user-added variables).
+    public var hasCustomProfileOverrides: Bool {
+        guard let active = activeProfile else { return false }
+        return active.values != recommendedProfile.profile.values
+    }
+
     /// Computes whether the game is unpatched, fully up to date, has profile drift, or has an update available.
     public var patchState: PatchHealthState {
         switch fixStatus {
@@ -145,26 +152,80 @@ public final class AthenaEngine: Sendable {
         return entries
     }
 
-    /// One-click action: installs the game's fix AND writes its hardware-recommended `.env` profile
+    /// One-click action: installs/updates the game's fix AND writes/merges its `.env` profile
     /// so the user never has to paste Launch Options into Steam.
-    public func applyRecommended(for entry: LibraryEntry) async throws -> FixOperationResult {
+    ///
+    /// By default (`resetProfileToDefaults == false`), existing user `.env` overrides are preserved
+    /// and any newly introduced manifest defaults are merged in cleanly. Pass `resetProfileToDefaults: true`
+    /// to overwrite the `.env` profile with exact standard defaults.
+    public func applyRecommended(
+        for entry: LibraryEntry,
+        resetProfileToDefaults: Bool = false
+    ) async throws -> FixOperationResult {
         guard let installation = entry.installation else {
             return FixOperationResult(succeeded: false, message: "\(entry.manifest.title) is not installed.")
         }
         let installResult = await coordinator.install(manifest: entry.manifest, installation: installation)
         guard installResult.succeeded else { return installResult }
-        let hasRecommendedEnv = !entry.recommendedProfile.profile.values.isEmpty
-        if entry.manifest.steamAppId != nil && hasRecommendedEnv {
+
+        let standard = entry.recommendedProfile.profile
+        guard let appId = entry.manifest.steamAppId else {
+            return installResult
+        }
+
+        let existing = try profileStore.loadProfile(for: appId)
+        if !resetProfileToDefaults, let existing {
+            // Preserve all existing user keys/values while filling in any new manifest defaults.
+            var merged = existing.values
+            var addedDefaults = 0
+            for (k, v) in standard.values where merged[k] == nil {
+                merged[k] = v
+                addedDefaults += 1
+            }
+            if addedDefaults > 0 {
+                try profileStore.saveProfile(
+                    GameProfile(appId: appId, values: merged),
+                    headerComment: "Managed by \(AthenaIdentity.clientName) for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
+                )
+                return FixOperationResult(
+                    succeeded: true,
+                    message: "\(installResult.message) Preserved custom profile and added \(addedDefaults) new default setting(s)."
+                )
+            }
+            return FixOperationResult(
+                succeeded: true,
+                message: "\(installResult.message) Preserved existing .env profile."
+            )
+        }
+
+        if !standard.values.isEmpty {
             try profileStore.saveProfile(
-                entry.recommendedProfile.profile,
+                standard,
                 headerComment: "Recommended \(AthenaIdentity.clientName) profile for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
             )
             return FixOperationResult(
                 succeeded: true,
-                message: "\(installResult.message) Applied profile (\(entry.recommendedProfile.profile.values.count) settings)."
+                message: "\(installResult.message) Applied profile (\(standard.values.count) settings)."
             )
         }
         return installResult
+    }
+
+    /// Resets a game's `.env` profile back to the exact standard defaults for this Mac
+    /// (removing the `.env` file if the game requires no runtime variables).
+    @discardableResult
+    public func resetProfileToDefaults(for entry: LibraryEntry) throws -> GameProfile? {
+        guard let appId = entry.manifest.steamAppId else { return nil }
+        let standard = entry.recommendedProfile.profile
+        if standard.values.isEmpty {
+            try profileStore.deleteProfile(for: appId)
+            return nil
+        }
+        try profileStore.saveProfile(
+            standard,
+            headerComment: "Recommended \(AthenaIdentity.clientName) profile for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
+        )
+        return standard
     }
 
     /// Updates a single setting in a game's `.env` profile without requiring Steam to be closed.

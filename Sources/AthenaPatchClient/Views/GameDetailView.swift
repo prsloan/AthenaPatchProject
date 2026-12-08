@@ -13,6 +13,8 @@ struct GameDetailView: View {
 
     @State private var newEnvKey: String = ""
     @State private var newEnvValue: String = ""
+    @State private var editingEnvKey: String?
+    @State private var editingEnvValue: String = ""
     @State private var showingCrashImporter = false
 
     var body: some View {
@@ -155,16 +157,16 @@ struct GameDetailView: View {
 
             case .profileDrifted(let changedKeys):
                 Button {
-                    Task { await viewModel.applyRecommended(for: entry) }
+                    Task { await viewModel.applyRecommended(for: entry, resetProfileToDefaults: true) }
                 } label: {
-                    Label("Sync Recommended Profile (\(changedKeys.count))", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Sync Standard Profile (\(changedKeys.count))", systemImage: "arrow.triangle.2.circlepath")
                         .font(.callout.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(AthenaTheme.gold)
                 .foregroundStyle(.black)
                 .disabled(viewModel.isBusy)
-                .help("Differs from recommended defaults on: \(changedKeys.joined(separator: ", "))")
+                .help("Differs from standard defaults on: \(changedKeys.joined(separator: ", "))")
 
             case .updateAvailable(let reason):
                 Button {
@@ -434,6 +436,19 @@ struct GameDetailView: View {
                         .foregroundStyle(AthenaTheme.muted)
                 }
                 Spacer()
+                if entry.hasCustomProfileOverrides {
+                    Button {
+                        editingEnvKey = nil
+                        Task { await viewModel.resetProfileToDefaults(for: entry) }
+                    } label: {
+                        Label("Reset to Defaults", systemImage: "arrow.counterclockwise")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(AthenaTheme.gold)
+                    .disabled(viewModel.isBusy)
+                    .help("Restore this game's .env profile to the standard Athena Patch defaults")
+                }
                 if appId > 0 {
                     let url = viewModel.engine.profileStore.profileURL(for: appId)
                     Button {
@@ -483,19 +498,61 @@ struct GameDetailView: View {
                                 .font(.caption.monospaced().weight(.semibold))
                                 .foregroundStyle(AthenaTheme.gold)
                                 .frame(minWidth: 230, alignment: .leading)
-                            Text(activeValues[key].map { $0.isEmpty ? "\"\"" : $0 } ?? "")
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.white.opacity(0.9))
-                                .textSelection(.enabled)
-                            Spacer()
-                            Button {
-                                Task { await viewModel.setProfileValue(nil, forKey: key, appId: appId) }
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(AthenaTheme.muted)
+
+                            if editingEnvKey == key {
+                                TextField("value", text: $editingEnvValue)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.caption.monospaced())
+                                    .onSubmit {
+                                        let val = editingEnvValue
+                                        editingEnvKey = nil
+                                        Task { await viewModel.setProfileValue(val, forKey: key, appId: appId) }
+                                    }
+                                Button {
+                                    let val = editingEnvValue
+                                    editingEnvKey = nil
+                                    Task { await viewModel.setProfileValue(val, forKey: key, appId: appId) }
+                                } label: {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(AthenaTheme.emerald)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Save \(key)")
+
+                                Button {
+                                    editingEnvKey = nil
+                                } label: {
+                                    Image(systemName: "xmark.circle")
+                                        .foregroundStyle(AthenaTheme.muted)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Cancel editing \(key)")
+                            } else {
+                                Text(activeValues[key].map { $0.isEmpty ? "\"\"" : $0 } ?? "")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .textSelection(.enabled)
+                                Spacer()
+                                Button {
+                                    editingEnvKey = key
+                                    editingEnvValue = activeValues[key] ?? ""
+                                } label: {
+                                    Image(systemName: "pencil")
+                                        .font(.caption)
+                                        .foregroundStyle(AthenaTheme.muted)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Edit \(key)")
+
+                                Button {
+                                    Task { await viewModel.setProfileValue(nil, forKey: key, appId: appId) }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(AthenaTheme.muted)
+                                }
+                                .buttonStyle(.plain)
+                                .help("Remove \(key)")
                             }
-                            .buttonStyle(.plain)
-                            .help("Remove \(key)")
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
