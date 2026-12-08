@@ -1,0 +1,34 @@
+{
+  "id": "the-witcher-3",
+  "title": "The Witcher 3: Wild Hunt",
+  "steamAppId": 292030,
+  "executable": "witcher3.exe",
+  "carrierDirectory": "bin/x64_dx12",
+  "supportTier": "verified",
+  "graphicsBackend": "D3DMetal 4 (D3D12)",
+  "recommendedCompatTool": {
+    "pattern": "notproton-fex-rosetta-*",
+    "label": "NotProton CrossOver Preview (Rosetta)",
+    "reason": "Recommended for D3DMetal 4 DX12 and MetalFX DLSS/Frame Generation translation."
+  },
+  "summary": "Fixes the patch 5.00b black-screen startup hang by rejecting the unsupported stream-output PSO before D3DMetal shader conversion, unlocks in-game DLSS & Frame Generation (bridged to MetalFX), and symlinks bin/x64 to bin/x64_dx12.",
+  "testedHardware": [
+    "Apple Silicon Mac (CrossOver Preview, D3DMetal 4)"
+  ],
+  "strategy": "legacyScript",
+  "legacyInstaller": "install-w3-fix.sh",
+  "payloads": [],
+  "defaultEnv": {},
+  "hardwareRules": [],
+  "tips": [
+    "Uses the game's own amd_fidelityfx_loader_dx12.dll as a proxy carrier, requiring no Wine DLL overrides.",
+    "Enable DLSS and Frame Generation in the in-game display settings to leverage Apple MetalFX."
+  ],
+  "credits": [
+    {
+      "name": "tholtman1-del",
+      "url": "https://github.com/tholtman1-del/witcher3-crossover-fix",
+      "note": "Diagnosed the patch 5.00b stream-output pipeline crash in D3DMetal."
+    }
+  ]
+}

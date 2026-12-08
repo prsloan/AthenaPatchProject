@@ -54,6 +54,7 @@ jobs:
             dist/athena-patch-*-macos.tar.gz
             dist/athena-engine.dylib
             dist/d3d12-fh6.dll
+            dist/d3d12-fh5.dll
             dist/steam_api64-buckshot.dll
             dist/payloads-manifest.json
             dist/SHA256SUMS.txt
