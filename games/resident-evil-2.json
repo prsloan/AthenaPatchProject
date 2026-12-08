@@ -1,0 +1,33 @@
+{
+  "id": "resident-evil-2",
+  "title": "RESIDENT EVIL 2",
+  "steamAppId": 883710,
+  "executable": "re2.exe",
+  "carrierDirectory": null,
+  "supportTier": "verified",
+  "graphicsBackend": "D3DMetal (D3D11/D3D12)",
+  "recommendedCompatTool": {
+    "pattern": "notproton-fex-rosetta-*",
+    "label": "NotProton CrossOver Preview (Rosetta)",
+    "reason": "Recommended for D3DMetal rendering and NotProton plugin loading."
+  },
+  "summary": "Fixes crashes during VC-1 ASF cutscenes by routing unsupported Media Foundation streams to an embedded FFmpeg ASF reader via an amd_ags_x64.dll proxy.",
+  "testedHardware": [
+    "Apple Silicon Mac (CrossOver Preview 27 via NotProton, D3DMetal)"
+  ],
+  "strategy": "legacyScript",
+  "legacyInstaller": "install-re-vc1-fix.sh",
+  "payloads": [],
+  "defaultEnv": {},
+  "hardwareRules": [],
+  "tips": [
+    "Streams supported natively by Media Foundation still play normally; only refused VC-1 streams fall back to the FFmpeg ASF reader."
+  ],
+  "credits": [
+    {
+      "name": "MacGameFix contributors",
+      "url": null,
+      "note": "RE Engine Media Foundation VC-1 fallback and FFmpeg ASF reader."
+    }
+  ]
+}

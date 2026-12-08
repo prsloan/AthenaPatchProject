@@ -1,0 +1,33 @@
+{
+  "id": "devil-may-cry-5",
+  "title": "Devil May Cry 5",
+  "steamAppId": 601150,
+  "executable": "DevilMayCry5.exe",
+  "carrierDirectory": null,
+  "supportTier": "verified",
+  "graphicsBackend": "D3DMetal (D3D11/D3D12)",
+  "recommendedCompatTool": {
+    "pattern": "notproton-fex-rosetta-*",
+    "label": "NotProton CrossOver Preview (Rosetta)",
+    "reason": "Recommended for D3DMetal rendering and NotProton plugin loading."
+  },
+  "summary": "Fixes crashes when playing VC-1 skill preview videos on the Customize screen by decoding refused Media Foundation ASF streams with an FFmpeg reader via an amd_ags_x64.dll proxy.",
+  "testedHardware": [
+    "Apple Silicon Mac (CrossOver Preview 27 via NotProton, D3DMetal)"
+  ],
+  "strategy": "legacyScript",
+  "legacyInstaller": "install-re-vc1-fix.sh",
+  "payloads": [],
+  "defaultEnv": {},
+  "hardwareRules": [],
+  "tips": [
+    "Skill preview videos on the Customize screen play with full audio once installed."
+  ],
+  "credits": [
+    {
+      "name": "MacGameFix contributors",
+      "url": null,
+      "note": "RE Engine Media Foundation VC-1 fallback and FFmpeg ASF reader."
+    }
+  ]
+}

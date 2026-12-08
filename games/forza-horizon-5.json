@@ -17,14 +17,22 @@
   "testedHardware": [
     "MacBook Pro M4 Max (CrossOver Preview 41303 Rosetta, D3DMetal 4.0b3)"
   ],
-  "strategy": "legacyScript",
+  "strategy": "declarative",
   "legacyInstaller": "install-fh5-fix.sh",
-  "payloads": [],
+  "payloads": [
+    {
+      "source": "d3d12-fh5.dll",
+      "destination": "d3d12.dll"
+    }
+  ],
   "defaultEnv": {
     "WINEMSYNC": "1",
     "D3DM_VENDOR_ID": "4318",
     "D3DM_DEVICE_ID": "10118",
-    "D3DM_DEVICE_DESCRIPTION": "NVIDIA GeForce RTX 4070"
+    "D3DM_DEVICE_DESCRIPTION": "NVIDIA GeForce RTX 4070",
+    "HB_DESC_STRIDE": "1",
+    "NOTPROTON_ATHENA_ENGINE": "1",
+    "STEAM_DYLD_INSERT_LIBRARIES": ""
   },
   "hardwareRules": [],
   "tips": [

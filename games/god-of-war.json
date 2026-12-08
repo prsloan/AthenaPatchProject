@@ -1,0 +1,39 @@
+{
+  "id": "god-of-war",
+  "title": "God of War",
+  "steamAppId": 1593500,
+  "executable": "GoW.exe",
+  "carrierDirectory": null,
+  "supportTier": "verified",
+  "graphicsBackend": "D3DMetal / DXMT (D3D11)",
+  "recommendedCompatTool": {
+    "pattern": "notproton-fex-rosetta-*",
+    "label": "NotProton CrossOver Preview (Rosetta)",
+    "reason": "Recommended for smooth D3DMetal/DXMT rendering and NotProton plugin support."
+  },
+  "summary": "Eliminates white specular specks on characters in dim lighting by widening the G-buffer EQUAL depth prepass test to GREATER_EQUAL for character stencil references via a libSceJobManager.dll proxy.",
+  "testedHardware": [
+    "Apple Silicon Mac (CrossOver Preview Rosetta & FEX, DXMT & D3DMetal)"
+  ],
+  "strategy": "legacyScript",
+  "legacyInstaller": "install-gow-fix.sh",
+  "payloads": [],
+  "defaultEnv": {},
+  "hardwareRules": [],
+  "tips": [
+    "Works on both D3DMetal and DXMT without any Wine DLL overrides because the game imports libSceJobManager.dll directly.",
+    "Edit gow-depth-fix.ini beside GoW.exe to tune stencil_refs (defaults to 0x01, 0x03 for characters and small props)."
+  ],
+  "credits": [
+    {
+      "name": "r/macgaming GoW White Dot Fix author",
+      "url": null,
+      "note": "Identified the G-buffer EQUAL depth test mismatch behind the white specks."
+    },
+    {
+      "name": "tombirdQAQ",
+      "url": "https://github.com/tombirdQAQ",
+      "note": "Identified the character stencil references so foliage depth tests remain untouched."
+    }
+  ]
+}

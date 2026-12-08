@@ -1,0 +1,34 @@
+{
+  "id": "ori-and-the-will-of-the-wisps",
+  "title": "Ori and the Will of the Wisps",
+  "steamAppId": 1057090,
+  "executable": "oriwotw.exe",
+  "carrierDirectory": null,
+  "supportTier": "verified",
+  "graphicsBackend": "D3DMetal 4 (D3D11)",
+  "recommendedCompatTool": {
+    "pattern": "notproton-fex-rosetta-*",
+    "label": "NotProton CrossOver Preview (Rosetta)",
+    "reason": "Pre-compiled Metal shader cache targets NotProton's per-game launcher bundle."
+  },
+  "summary": "Pre-compiles ~90,000 D3D11/Metal shader pipeline combinations ahead of time via Ori Shader Warmer and populates NotProton's Metal cache to eliminate gameplay shader-compilation hitches.",
+  "testedHardware": [
+    "MacBook Pro M4 Max (CrossOver Preview 41303 Rosetta, D3DMetal 4.0b3)"
+  ],
+  "strategy": "legacyScript",
+  "legacyInstaller": "install-ori-shaders.sh",
+  "payloads": [],
+  "defaultEnv": {},
+  "hardwareRules": [],
+  "tips": [
+    "Shader pre-compilation runs once using your own game files and takes roughly 5–30 minutes depending on your Mac.",
+    "Re-run after a major macOS, CrossOver/D3DMetal, or game update to refresh the Metal cache."
+  ],
+  "credits": [
+    {
+      "name": "macprotips",
+      "url": "https://github.com/macprotips/ori-shader-warmer",
+      "note": "Ori Shader Warmer pipeline catalog and pre-compilation tool."
+    }
+  ]
+}

@@ -450,9 +450,10 @@ struct GameDetailView: View {
 
     private func contextualCrashWidget(engineName: String) -> some View {
         let currentResult = viewModel.crashResultsByGame[entry.id]
+        let currentStall = viewModel.stallResultsByGame[entry.id]
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("\(engineName) Crash Diagnostics", systemImage: "waveform.path.ecg")
+                Label("\(engineName) Crash & Stall Diagnostics", systemImage: "waveform.path.ecg")
                     .font(.headline)
                     .foregroundStyle(AthenaTheme.violet)
                 Spacer()
@@ -463,13 +464,19 @@ struct GameDetailView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(AthenaTheme.violet)
                 }
+                if engineName == "ForzaTech" {
+                    Button("Read Latest Stall Log") {
+                        viewModel.scanLatestStallLog(for: entry)
+                    }
+                    .buttonStyle(.bordered)
+                }
                 Button("Inspect Log…") {
                     showingCrashImporter = true
                 }
                 .buttonStyle(.bordered)
             }
 
-            Text("Contextual crash analyzer loaded for \(entry.manifest.title) (\(engineName) engine).")
+            Text("Contextual crash and frame-pacing analyzer loaded for \(entry.manifest.title) (\(engineName) engine).")
                 .font(.caption)
                 .foregroundStyle(AthenaTheme.muted)
 
@@ -509,8 +516,71 @@ struct GameDetailView: View {
                         .fill(AthenaTheme.surfaceElevated)
                 )
             }
+
+            if let stall = currentStall {
+                stallSummaryCard(stall)
+            }
         }
         .athenaCard()
+    }
+
+    private func stallSummaryCard(_ stall: GameStallResult) -> some View {
+        let s = stall.summary
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Stall Correlation Summary", systemImage: "gauge.with.dots.needle.67percent")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AthenaTheme.gold)
+                Spacer()
+                Text(URL(fileURLWithPath: stall.sourcePath).lastPathComponent)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(AthenaTheme.muted)
+            }
+
+            Text(s.headline)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 14) {
+                stallMetric(label: "Uptime", value: "\(Int(s.uptimeSeconds))s")
+                stallMetric(label: "D3D Calls", value: "\(s.totalD3DCalls)")
+                stallMetric(label: "Worst D3D Gap", value: String(format: "%.1f ms", s.worstD3DGapMs))
+                stallMetric(label: "Worst Rosetta", value: String(format: "%.1f ms", s.worstRosettaStopMs))
+                stallMetric(label: "Worst Sched", value: String(format: "%.1f ms", s.worstSchedStallMs))
+                stallMetric(label: "Gaps ≥200ms", value: "\(s.totalGapsAbove200ms)")
+            }
+
+            if !s.countsByHint.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(s.countsByHint.keys.sorted(), id: \.self) { hint in
+                        Text("\(hint): \(s.countsByHint[hint] ?? 0)")
+                            .font(.caption2.monospaced())
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .foregroundStyle(AthenaTheme.amber)
+                            .background(Capsule().fill(AthenaTheme.amber.opacity(0.15)))
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(AthenaTheme.surfaceElevated)
+        )
+    }
+
+    private func stallMetric(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(AthenaTheme.muted)
+            Text(value)
+                .font(.caption.monospaced().weight(.semibold))
+                .foregroundStyle(.white)
+        }
     }
 
     // MARK: - Unowned Discovery Card
@@ -565,7 +635,7 @@ struct GameDetailView: View {
                     Text("Live Runtime Profile (.env)")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("Loaded automatically by mgf-engine.dylib before D3DMetal starts — edit anytime without restarting Steam.")
+                    Text("Loaded automatically by the Athena runtime hook before D3DMetal starts — edit anytime without restarting Steam.")
                         .font(.caption)
                         .foregroundStyle(AthenaTheme.muted)
                 }
@@ -612,6 +682,14 @@ struct GameDetailView: View {
                             isOn: activeValues["D3DM_SUPPORT_DXR"] == "0",
                             onValue: "0",
                             offValue: nil
+                        )
+                    }
+                    if entry.manifest.crashEngine == "ForzaTech" {
+                        quickBoolToggle(
+                            title: "Stall Correlation Probe",
+                            key: "MGF_FH6_STALL_LOG",
+                            appId: appId,
+                            isOn: activeValues["MGF_FH6_STALL_LOG"] == "1"
                         )
                     }
                 }
