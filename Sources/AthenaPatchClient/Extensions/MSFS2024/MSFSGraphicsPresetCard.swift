@@ -6,7 +6,7 @@ import SwiftUI
 
 struct MSFSGraphicsPresetCard: View {
     let entry: LibraryEntry
-    @ObservedObject var viewModel: MSFS2024DetailViewModel
+    let viewModel: MSFS2024DetailViewModel
     @State private var isExpanded: Bool = false
 
     var body: some View {

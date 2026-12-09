@@ -6,7 +6,7 @@ import AthenaPatchInterface
 import SwiftUI
 
 struct DiagnosticsView: View {
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
     @State private var confirmRevert = false
 
     var body: some View {

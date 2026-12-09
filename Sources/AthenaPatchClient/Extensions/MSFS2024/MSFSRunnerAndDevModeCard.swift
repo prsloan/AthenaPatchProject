@@ -6,7 +6,7 @@ import SwiftUI
 
 struct MSFSRunnerAndDevModeCard: View {
     let entry: LibraryEntry
-    @ObservedObject var viewModel: MSFS2024DetailViewModel
+    let viewModel: MSFS2024DetailViewModel
     @AppStorage("athena.msfs2024.devMode") private var devModeEnabled: Bool = false
 
     private static let unloadedInspection = RunnerStackInspection(

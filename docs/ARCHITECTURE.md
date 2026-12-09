@@ -152,6 +152,7 @@ How flight sim mods fit in is not decided yet. The current recommendation is to 
 3. View bodies do no I/O. Anything that reads the disk or checks for a running process is loaded off the main thread into view model state from `.task(id:)`. `GameDetailSnapshot` holds the per-game values.
 4. `runOffMain` wraps the library's synchronous calls.
 5. Each card on the game screen is its own view in `Views/GameDetail/` and owns only its own `@State`.
+6. The view models are `@Observable`, so a view is redrawn only when a property its body reads changes. Views hold the model as a plain `let` and use `@Bindable` only where they need a `$viewModel.x` binding. Stored properties that views should not track, like `services` and an extension's `host`, are marked `@ObservationIgnored`.
 
 ## Files the project writes
 

@@ -7,7 +7,7 @@ import SwiftUI
 
 @main
 struct AthenaPatchClientApp: App {
-    @StateObject private var viewModel = AthenaClientViewModel()
+    @State private var viewModel = AthenaClientViewModel()
 
     init() {
         // A packaged .app gets its Dock icon, activation policy and focus from Info.plist and
@@ -36,7 +36,7 @@ struct AthenaPatchClientApp: App {
 }
 
 private struct RootContentView: View {
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
 
     var body: some View {
         VStack(spacing: 0) {

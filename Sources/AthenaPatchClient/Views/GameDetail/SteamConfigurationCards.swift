@@ -7,7 +7,7 @@ import SwiftUI
 /// Shows whether Steam is set to the compatibility tool the manifest recommends, and offers to fix a mismatch.
 struct CompatToolCard: View {
     let entry: LibraryEntry
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
 
     @ViewBuilder
     var body: some View {
@@ -92,7 +92,7 @@ struct CompatToolCard: View {
 struct LaunchOptionsMigrationCard: View {
     let entry: LibraryEntry
     let inspection: LaunchOptionsInspection
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

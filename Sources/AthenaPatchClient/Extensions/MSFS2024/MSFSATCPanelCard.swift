@@ -6,7 +6,7 @@ import SwiftUI
 
 struct MSFSATCPanelCard: View {
     let entry: LibraryEntry
-    @ObservedObject var viewModel: MSFS2024DetailViewModel
+    let viewModel: MSFS2024DetailViewModel
     @State private var isExpanded: Bool = false
     @State private var vatsimExpanded: Bool = true
 

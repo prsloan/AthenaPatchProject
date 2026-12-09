@@ -5,6 +5,7 @@
 import AppKit
 import AthenaPatchInterface
 import Foundation
+import Observation
 
 enum SidebarSelection: Hashable {
     case game(String)
@@ -44,23 +45,24 @@ private extension FixOperationResult {
 }
 
 @MainActor
-final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
-    @Published var entries: [LibraryEntry] = []
-    @Published var selection: SidebarSelection?
-    @Published var showUnowned: Bool = false {
+@Observable
+final class AthenaClientViewModel: GameExtensionHost {
+    var entries: [LibraryEntry] = []
+    var selection: SidebarSelection?
+    var showUnowned: Bool = false {
         didSet {
             Task { await refreshLibrary() }
         }
     }
-    @Published var searchText: String = ""
+    var searchText: String = ""
     /// `true` while at least one user-initiated operation is running. Counted, so two overlapping
     /// operations cannot re-enable the controls when only the first one finishes.
-    @Published private(set) var isBusy: Bool = false
-    @Published var statusBanner: String?
-    @Published var lastError: String?
-    @Published private(set) var readinessChecks: [ReadinessCheck] = []
-    @Published private(set) var hookStatus: AthenaHookStatus = .notProtonMissing
-    @Published private(set) var updateAgentStatus: UpdateAgentStatus = UpdateAgentStatus(
+    private(set) var isBusy: Bool = false
+    var statusBanner: String?
+    var lastError: String?
+    private(set) var readinessChecks: [ReadinessCheck] = []
+    private(set) var hookStatus: AthenaHookStatus = .notProtonMissing
+    private(set) var updateAgentStatus: UpdateAgentStatus = UpdateAgentStatus(
         isEnabled: false,
         plistPath: "",
         intervalSeconds: UpdateAgentManager.defaultIntervalSeconds,
@@ -68,18 +70,23 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         hasLastReport: false
     )
     /// The latest update check, including one the background job ran while the app was closed.
-    @Published private(set) var lastUpdateReport: UpdateCheckReport?
-    @Published var crashResultsByGame: [String: GameCrashResult] = [:]
-    @Published private var detailSnapshots: [String: GameDetailSnapshot] = [:]
+    private(set) var lastUpdateReport: UpdateCheckReport?
+    var crashResultsByGame: [String: GameCrashResult] = [:]
+    private var detailSnapshots: [String: GameDetailSnapshot] = [:]
 
     /// Every service the client talks to, wired once by `AthenaPatchInterface`.
-    let services: AthenaServices
-    private(set) lazy var detailExtensions: GameDetailExtensionRegistry = {
+    @ObservationIgnored let services: AthenaServices
+    /// Not observed: built once, and `lazy` is not allowed on an observed property.
+    @ObservationIgnored private(set) lazy var detailExtensions: GameDetailExtensionRegistry = {
         GameDetailExtensionRegistry.default(host: self, services: services)
     }()
 
-    private var busyCount = 0 {
-        didSet { isBusy = busyCount > 0 }
+    /// Not observed: views read `isBusy`, which only changes when the count crosses zero.
+    @ObservationIgnored private var busyCount = 0 {
+        didSet {
+            let busy = busyCount > 0
+            if isBusy != busy { isBusy = busy }
+        }
     }
 
     /// Host hardware summary shown in the sidebar and in "tuned for your Mac" copy.

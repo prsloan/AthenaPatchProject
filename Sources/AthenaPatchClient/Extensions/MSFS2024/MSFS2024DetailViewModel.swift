@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AthenaPatchInterface
+import Observation
 import SwiftUI
 
 /// Presentation state for the MSFS 2024 cards. Every operation is a single call into
 /// `MSFS2024Service`; this type only decides what to show while it runs and what to say afterwards.
 @MainActor
-final class MSFS2024DetailViewModel: ObservableObject {
-    @Published var logResultsByGame: [String: MSFSLogSummary] = [:]
-    @Published private(set) var atcStatus = MSFSATCStatus(
+@Observable
+final class MSFS2024DetailViewModel {
+    var logResultsByGame: [String: MSFSLogSummary] = [:]
+    private(set) var atcStatus = MSFSATCStatus(
         vPilot: VPilotState(isInstalled: false),
         simConnect: SimConnectState(exists: false),
         userCfg: MSFSUserCfgState(exists: false, filePath: "", hasBackup: false),
@@ -17,11 +19,11 @@ final class MSFS2024DetailViewModel: ObservableObject {
     )
     /// `nil` until the first `reload`. Inspecting the runner stack lists directories and runs `pgrep`,
     /// so it is loaded off the main thread and never from a view body.
-    @Published private(set) var runnerStack: RunnerStackInspection?
-    @Published var vPilotProgress: String? = nil
+    private(set) var runnerStack: RunnerStackInspection?
+    var vPilotProgress: String? = nil
 
-    private weak var host: (any GameExtensionHost)?
-    private let service: MSFS2024Service
+    @ObservationIgnored private weak var host: (any GameExtensionHost)?
+    @ObservationIgnored private let service: MSFS2024Service
 
     init(host: any GameExtensionHost, service: MSFS2024Service) {
         self.host = host
