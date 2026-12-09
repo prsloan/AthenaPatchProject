@@ -80,6 +80,7 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
             ),
             .runnerStack: runnerStack,
             .legacyScript: LegacyScriptStrategy(scriptsDirectory: legacyDir),
+            .notProtonPlugin: NotProtonPluginStrategy(),
         ])
         let hookMgr = AthenaHookManager(
             runtimeBuildDirectory: runtimeDir,
@@ -450,9 +451,15 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         if let winedebug = manifest.defaultEnv["NOTPROTON_ENV_WINEDEBUG"], !winedebug.isEmpty {
             tokens.append("NOTPROTON_ENV_WINEDEBUG=\(winedebug)")
         }
+        if let plugin = manifest.notProtonPlugin {
+            let token = "\(plugin.pluginId)=1"
+            if !tokens.contains(token) {
+                tokens.append(token)
+            }
+        }
         if let appId = manifest.steamAppId {
             let perGameToken = AthenaHookManager.profileConfToken(for: appId)
-            if manifest.defaultEnv[perGameToken] == "1" {
+            if manifest.defaultEnv[perGameToken] == "1", !tokens.contains("\(perGameToken)=1") {
                 tokens.append("\(perGameToken)=1")
             }
         }

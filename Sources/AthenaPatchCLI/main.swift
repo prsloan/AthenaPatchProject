@@ -63,6 +63,7 @@ struct AthenaPatchCLI {
                     fallbackRuntimeDirectory: cacheDir
                 ),
                 .legacyScript: LegacyScriptStrategy(scriptsDirectory: legacyDir),
+                .notProtonPlugin: NotProtonPluginStrategy(),
             ])
             let hookManager = AthenaHookManager(
                 runtimeBuildDirectory: runtimeDir,
