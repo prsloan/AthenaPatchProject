@@ -1,0 +1,52 @@
+{
+  "id": "pukey-goddess-shot-trick",
+  "title": "PUKEY GODDESS SHOT TRICK",
+  "steamAppId": 4150720,
+  "executable": "PUKEY_GODDESS_SHOT_TRICK.exe",
+  "carrierDirectory": null,
+  "supportTier": "verified",
+  "graphicsBackend": "D3DMetal (Unreal Engine 5.8 · D3D12)",
+  "summary": "Fixes Unreal Engine 5 video playback (black screen with audio only) by installing the NotProton Unreal Engine videos plugin, which patches winegstreamer.dll in memory at launch without modifying any game files.",
+  "testedHardware": [
+    "MacBook Pro M5 Pro (48 GB, macOS 27.3, NotProton CrossOver Preview 27.0.0.41303 Rosetta)"
+  ],
+  "strategy": "notProtonPlugin",
+  "notProtonPlugin": {
+    "fileName": "athena-4150720.conf",
+    "pluginId": "NOTPROTON_ATHENA_4150720",
+    "label": "Unreal Engine videos (PUKEY GODDESS SHOT TRICK)",
+    "group": "Athena Patch / Game Fixes",
+    "description": "Fixes Unreal Engine 4 and 5 videos that show a black screen with sound only by patching winegstreamer.dll in memory.",
+    "neededFor": "Videos play as a black screen with sound only.",
+    "tools": [],
+    "scopeToAppId": true,
+    "patches": [
+      "winegstreamer.dll/x86_64: 31 d2 e8 ?? ?? ?? ?? 48 8b 4c 24 ?? 48 8d 15 ?? ?? ?? ?? ff 15 ?? ?? ?? ?? 85 c0 75=eb | 31 d2 e8 ?? ?? ?? ?? 48 8d 15 ?? ?? ?? ?? 48 8b 4c 24 ?? ff 15 ?? ?? ?? ?? 48 8b ?? ?? 85 c0 89 ?? 48 8b ?? ?? 75=eb | 31 d2 e8 ?? ?? ?? ?? 48 8d 15 ?? ?? ?? ?? 48 8b 4c 24 ?? ff 15 ?? ?? ?? ?? 89 c2 89 ?? 85 d2 48 8b ?? ?? 48 8b ?? ?? 75=eb",
+      "winegstreamer.dll/x86_64: 48 8b 0b 48 8b 01 48 8b 15 ?? ?? ?? ?? 41 b8 01=00 00 00 00 ff 90 a8 00 00 00 85 c0 0f 88 ?? ?? ?? ?? 48 8b 0b 48 8b 01 48 8b 15 ?? ?? ?? ?? 41 b8 01=00 00 00 00 ff 90 a8 00 00 00 | 48 8b ?? ?? 41 b8 01=00 00 00 00 48 8d 15 ?? ?? ?? ?? 48 8b 01 ff 90 a8 00 00 00 85 c0 89 ?? 0f 88 ?? ?? ?? ?? 48 8b ?? ?? 41 b8 01=00 00 00 00 48 8d 15 ?? ?? ?? ?? 48 8b 01 ff 90 a8 00 00 00",
+      "winegstreamer.dll/arm64: 7f=ff 01=07 0a=00 eb=f1 00 01 49 fa ?? ?? ?? 54 ?? ?? ?? 39 ?? ?? ?? 36 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 40 00 80 52 e4 03 00 91 e5 03 1f aa",
+      "winegstreamer.dll/arm64: 22=02 00 80 52 60 01 3f d6 ?? ?? ?? 37 ?? ?? ?? f8 ?? ?? ?? ?? ?? ?? ?? ?? 08 00 40 f9 0b 55 40 f9 ?? ?? ?? f9 00 01 3f d6 ?? ?? ?? ?? ?? ?? ?? ?? 22=02 00 80 52 60 01 3f d6"
+    ],
+    "env": {},
+    "injectAthenaEngine": false
+  },
+  "payloads": [],
+  "defaultEnv": {},
+  "hardwareRules": [],
+  "tips": [
+    "After clicking Apply Latest Patch, open PUKEY GODDESS SHOT TRICK → Properties → Compatibility in Steam and click Apply under Fixes for This Game (or toggle 'Unreal Engine videos' on under Athena Patch / Game Fixes).",
+    "Alternatively, paste NOTPROTON_ATHENA_4150720=1 %command% into Steam Launch Options.",
+    "Compatible with NotProton CrossOver 26.3 and CrossOver Preview 27.0.0.41303 (Rosetta and FEX ARM64EC); requires NotProton's plugin-host.dylib."
+  ],
+  "credits": [
+    {
+      "name": "MacGameFix (MathiasKowoll)",
+      "url": "https://github.com/MathiasKowoll/MacGameFix",
+      "note": "Original Unreal Engine video winegstreamer.dll diagnosis and NotProton plugin definition (40-unreal-video.conf, GPL-3.0)."
+    },
+    {
+      "name": "NotProtonNot",
+      "url": "https://github.com/NotProtonNot/NotProton",
+      "note": "NotProton plugin-host.dylib in-memory module byte-patching engine and Unreal Engine video plugin port (GPL-3.0)."
+    }
+  ]
+}
