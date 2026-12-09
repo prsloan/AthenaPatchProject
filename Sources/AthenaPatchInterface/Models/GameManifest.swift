@@ -113,6 +113,10 @@ public struct HardwareProfileRule: Codable, Equatable, Sendable {
     public let minMacOSMajor: Int?
     /// Optional maximum logical core count (e.g., cap `WINENCPU` only on <= 12-core Macs).
     public let maxLogicalCores: Int?
+    /// Optional minimum unified memory in GB (inclusive).
+    public let minMemoryGB: Int?
+    /// Optional maximum unified memory in GB (inclusive, e.g., cap MoltenVK heap budget on <= 24 GB Macs).
+    public let maxMemoryGB: Int?
     /// Environment variables to merge into the recommended profile when matched.
     public let env: [String: String]
 
@@ -122,6 +126,8 @@ public struct HardwareProfileRule: Codable, Equatable, Sendable {
         chipFamilies: [HardwareProfile.ChipFamily]? = nil,
         minMacOSMajor: Int? = nil,
         maxLogicalCores: Int? = nil,
+        minMemoryGB: Int? = nil,
+        maxMemoryGB: Int? = nil,
         env: [String: String]
     ) {
         self.id = id
@@ -129,6 +135,8 @@ public struct HardwareProfileRule: Codable, Equatable, Sendable {
         self.chipFamilies = chipFamilies
         self.minMacOSMajor = minMacOSMajor
         self.maxLogicalCores = maxLogicalCores
+        self.minMemoryGB = minMemoryGB
+        self.maxMemoryGB = maxMemoryGB
         self.env = env
     }
 
@@ -140,6 +148,12 @@ public struct HardwareProfileRule: Codable, Equatable, Sendable {
             return false
         }
         if let maxCores = maxLogicalCores, hardware.logicalCores > maxCores {
+            return false
+        }
+        if let minMem = minMemoryGB, hardware.memoryGB < minMem {
+            return false
+        }
+        if let maxMem = maxMemoryGB, hardware.memoryGB > maxMem {
             return false
         }
         return true

@@ -1,0 +1,239 @@
+From 55d0fbe512cd48c940e659e8622a29847daab96e Mon Sep 17 00:00:00 2001
+From: Phil Sloan <prsloan@duck.com>
+Date: Tue, 8 Dec 2026 17:25:09 -0800
+Subject: [PATCH] B-29: eliminate temp-buffer residency/purgeable churn, batch
+ completion returns, and lock-free hbPipelineStateForPass
+
+---
+ MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h |  2 ++
+ .../MoltenVK/Commands/MVKCommandBuffer.mm     | 31 +++++++++++++++-
+ .../Commands/MVKMTLBufferAllocation.mm        | 35 +++++++++++--------
+ MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h    |  4 +++
+ MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm   | 14 +++++---
+ 5 files changed, 66 insertions(+), 20 deletions(-)
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+index 8391e8dc..880a5d1c 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+@@ -525,6 +525,7 @@ public:
+ protected:
+     void addActivatedQueries(MVKQueryPool* pQueryPool, uint32_t query, uint32_t queryCount);
+     void finishQueries();
++    void hbFinishTempMTLBuffers();
+ 	void setSubpass(MVKCommand* passCmd, VkSubpassContents subpassContents, uint32_t subpassIndex, MVKCommandUse cmdUse);
+ 	void clearRenderArea(MVKCommandUse cmdUse);
+ 	bool hasMoreMultiviewPasses();
+@@ -562,6 +563,7 @@ protected:
+ 	uint64_t _hbPendingBarrierDst = 0;
+ 	uint32_t _hbMergedWaitedMask = 0;	// Highball B-05 debug check (HB_MVK_BARRIERSTAT=1): stages waited on by active merged encoder
+ 	uint32_t _hbMergedWaitedSlots[kMVKBarrierStageCount] = {};
++	std::vector<MVKMTLBufferAllocation*>* _hbTempBuffers = nullptr;	// Highball B-29: batched temp-buffer pool returns per MTLCommandBuffer
+ 	MVKCommandUse _mtlBlitEncoderUse;
+ 	bool _isRenderingEntireAttachment;
+ };
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index 360888b4..21e46737 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -465,6 +465,7 @@ void MVKCommandEncoder::encodeCommandsImpl(MVKCommand* command) {
+ void MVKCommandEncoder::endEncoding() {
+ 	endCurrentMetalEncoding();
+ 	finishQueries();
++	hbFinishTempMTLBuffers();
+ }
+ 
+ void MVKCommandEncoder::encodeSecondary(MVKCommandBuffer* secondaryCmdBuffer) {
+@@ -1275,10 +1276,33 @@ void MVKCommandEncoder::setComputeBytes(id<MTLComputeCommandEncoder> mtlEncoder,
+ // Return the MTLBuffer allocation to the pool once the command buffer is done with it
+ const MVKMTLBufferAllocation* MVKCommandEncoder::getTempMTLBuffer(NSUInteger length, bool isPrivate, bool isDedicated) {
+     MVKMTLBufferAllocation* mtlBuffAlloc = getCommandEncodingPool()->acquireMTLBufferAllocation(length, isPrivate, isDedicated);
+-    [_mtlCmdBuffer addCompletedHandler: ^(id<MTLCommandBuffer> mcb) { mtlBuffAlloc->returnToPool(); }];
++    if (mvkHighballTrimBufPool()) {
++        if (!_hbTempBuffers) {
++            _hbTempBuffers = new std::vector<MVKMTLBufferAllocation*>();
++            _hbTempBuffers->reserve(16);
++        }
++        _hbTempBuffers->push_back(mtlBuffAlloc);
++    } else {
++        [_mtlCmdBuffer addCompletedHandler: ^(id<MTLCommandBuffer> mcb) { mtlBuffAlloc->returnToPool(); }];
++    }
+     return mtlBuffAlloc;
+ }
+ 
++void MVKCommandEncoder::hbFinishTempMTLBuffers() {
++    if (!_hbTempBuffers) { return; }
++    std::vector<MVKMTLBufferAllocation*>* pBufs = _hbTempBuffers;
++    _hbTempBuffers = nullptr;
++    if (_mtlCmdBuffer) {
++        [_mtlCmdBuffer addCompletedHandler: ^(id<MTLCommandBuffer> mtlCmdBuff) {
++            for (MVKMTLBufferAllocation* ba : *pBufs) { ba->returnToPool(); }
++            delete pBufs;
++        }];
++    } else {
++        for (MVKMTLBufferAllocation* ba : *pBufs) { ba->returnToPool(); }
++        delete pBufs;
++    }
++}
++
+ MVKCommandEncodingPool* MVKCommandEncoder::getCommandEncodingPool() {
+ 	return _cmdBuffer->getCommandPool()->getCommandEncodingPool();
+ }
+@@ -1449,6 +1473,11 @@ MVKCommandEncoder::MVKCommandEncoder(MVKCommandBuffer* cmdBuffer, MVKPrefillMeta
+ }
+ 
+ MVKCommandEncoder::~MVKCommandEncoder() {
++	if (_hbTempBuffers) {
++		for (MVKMTLBufferAllocation* ba : *_hbTempBuffers) { ba->returnToPool(); }
++		delete _hbTempBuffers;
++		_hbTempBuffers = nullptr;
++	}
+ 	[_mtlRenderEncoder release];
+ 	[_mtlComputeEncoder release];
+ 	[_mtlBlitEncoder release];
+diff --git a/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm b/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm
+index 4af03159..bc54057a 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm
+@@ -73,14 +73,14 @@ size_t MVKMTLBufferAllocationPool::addMTLBuffer() {
+         }
+         mvkHighballCheckMemJump(getMTLDevice(), "bufPool", "newBuffer");
+     }
+-	if (newBuf) { getDevice()->makeResident(newBuf); }
++	if (newBuf && !mvkHighballTrimBufPool()) { getDevice()->makeResident(newBuf); }
+     _nextOffset = 0;
+     return slotIdx;
+ }
+ 
+ MVKMTLBufferAllocation* MVKMTLBufferAllocationPool::acquireAllocationUnlocked() {
+     MVKMTLBufferAllocation* ba = acquireObject();
+-    if (!_mtlBuffers[ba->_poolIndex].allocationCount++) {
++    if (!_mtlBuffers[ba->_poolIndex].allocationCount++ && !mvkHighballTrimBufPool()) {
+         [ba->_mtlBuffer setPurgeableState: MTLPurgeableStateNonVolatile];
+     }
+     return ba;
+@@ -98,20 +98,24 @@ MVKMTLBufferAllocation* MVKMTLBufferAllocationPool::acquireAllocation() {
+ id<MTLBuffer> MVKMTLBufferAllocationPool::returnAllocationUnlocked(MVKMTLBufferAllocation* ba) {
+     auto& tracker = _mtlBuffers[ba->_poolIndex];
+     if (!--tracker.allocationCount) {
+-        if (mvkHighballTrimBufPool() && _mtlBufferLength == _allocationLength) {
+-            uint64_t maxIdle = (_allocationLength >= (16u << 20)) ? 2 :
+-                               (_allocationLength >= (4u << 20))  ? 8 : 16;
+-            if (_counts.resident >= maxIdle) {
+-                id<MTLBuffer> evictBuf = tracker.mtlBuffer;
+-                tracker.mtlBuffer = nil;
+-                if (evictBuf && mvkHighballBarrierStat()) {
+-                    mvkHighballTrackBufPool(-1, -(int64_t)evictBuf.allocatedSize);
++        if (mvkHighballTrimBufPool()) {
++            if (_mtlBufferLength == _allocationLength) {
++                uint64_t maxIdle = (_allocationLength >= (32u << 20)) ? 2 :
++                                   (_allocationLength >= (16u << 20)) ? 6 :
++                                   (_allocationLength >= (4u << 20))  ? 16 : 32;
++                if (_counts.resident >= maxIdle) {
++                    id<MTLBuffer> evictBuf = tracker.mtlBuffer;
++                    tracker.mtlBuffer = nil;
++                    if (evictBuf && mvkHighballBarrierStat()) {
++                        mvkHighballTrackBufPool(-1, -(int64_t)evictBuf.allocatedSize);
++                    }
++                    destroyObject(ba);
++                    return evictBuf;
+                 }
+-                destroyObject(ba);
+-                return evictBuf;
+             }
++        } else {
++            [ba->_mtlBuffer setPurgeableState: MTLPurgeableStateVolatile];
+         }
+-        [ba->_mtlBuffer setPurgeableState: MTLPurgeableStateVolatile];
+     }
+     returnObject(ba);
+     return nil;
+@@ -126,7 +130,7 @@ void MVKMTLBufferAllocationPool::returnAllocation(MVKMTLBufferAllocation* ba) {
+         evictBuf = returnAllocationUnlocked(ba);
+     }
+     if (evictBuf) {
+-        getDevice()->removeResidency(evictBuf);
++        if (!mvkHighballTrimBufPool()) { getDevice()->removeResidency(evictBuf); }
+         [evictBuf release];
+     }
+ }
+@@ -155,10 +159,11 @@ uint32_t MVKMTLBufferAllocationPool::calcMTLBufferAllocationCount() {
+ 
+ MVKMTLBufferAllocationPool::~MVKMTLBufferAllocationPool() {
+     bool stat = mvkHighballBarrierStat();
++    bool trim = mvkHighballTrimBufPool();
+     for (uint32_t bufferIndex = 0; bufferIndex < _mtlBuffers.size(); ++bufferIndex) {
+ 		if (id<MTLBuffer> buf = _mtlBuffers[bufferIndex].mtlBuffer) {
+ 			if (stat) { mvkHighballTrackBufPool(-1, -(int64_t)buf.allocatedSize); }
+-			getDevice()->removeResidency(buf);
++			if (!trim) { getDevice()->removeResidency(buf); }
+ 			[buf release];
+ 		}
+     }
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
+index 0b8298f4..2f779b4e 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
+@@ -398,6 +398,10 @@ protected:
+ 	id<MTLComputePipelineState> _mtlTessControlStageState = nil;
+ 	id<MTLRenderPipelineState> _mtlPipelineState = nil;
+ 	MTLRenderPipelineDescriptor* _hbPLDesc = nil;	// Highball pass variants: a retained copy of the main descriptor
++	MTLPixelFormat _hbDescColorFmt[8] = {};		// Highball B-29: immutable descriptor formats cached for lock-free fast path
++	MTLPixelFormat _hbDescDepthFmt = MTLPixelFormatInvalid;
++	MTLPixelFormat _hbDescStencilFmt = MTLPixelFormatInvalid;
++	MTLPrimitiveTopologyClass _hbDescPrimClass = MTLPrimitiveTopologyClassUnspecified;
+ 	std::unordered_map<uint64_t, id<MTLRenderPipelineState>> _hbVariants;	// Highball pass variants: by pass shape (nil = failed)
+ 	std::mutex _hbVariantsLock;
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+index 8aa43614..67301e22 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+@@ -1056,7 +1056,6 @@ id<MTLRenderPipelineState> MVKGraphicsPipeline::hbPipelineStateForPass(MVKComman
+ 	MVKRenderSubpass* sp = cmdEncoder->getSubpass();
+ 	if ( !sp ) { return _mtlPipelineState; }
+ 	if ( !_hbPLDesc ) { return _mtlPipelineState; }
+-	std::lock_guard<std::mutex> l(_hbVariantsLock);	// held throughout, one variant build at a time per pipeline
+ 	MVKPixelFormats* pixFmts = getPixelFormats();
+ 	MTLPixelFormat passClr[8];
+ 	const uint32_t caCnt = std::min<uint32_t>(sp->getColorAttachmentCount(), 8);
+@@ -1065,9 +1064,9 @@ id<MTLRenderPipelineState> MVKGraphicsPipeline::hbPipelineStateForPass(MVKComman
+ 	const MTLPixelFormat sFmt = pixFmts->getMTLPixelFormat(sp->getStencilFormat());
+ 	const MTLPixelFormat passDepth = pixFmts->isDepthFormat(dFmt) ? dFmt : (pixFmts->isDepthFormat(sFmt) ? sFmt : MTLPixelFormatInvalid);
+ 	const MTLPixelFormat passStencil = pixFmts->isStencilFormat(sFmt) ? sFmt : (pixFmts->isStencilFormat(dFmt) ? dFmt : MTLPixelFormatInvalid);
+-	bool same = (_hbPLDesc.depthAttachmentPixelFormat == passDepth) && (_hbPLDesc.stencilAttachmentPixelFormat == passStencil);
++	bool same = (_hbDescDepthFmt == passDepth) && (_hbDescStencilFmt == passStencil);
+ 	for (uint32_t i = 0; i < 8 && same; i++) {
+-		const MTLPixelFormat pf = _hbPLDesc.colorAttachments[i].pixelFormat;
++		const MTLPixelFormat pf = _hbDescColorFmt[i];
+ 		// a pass attachment the pipeline does not write is fine; everything else needs the variant
+ 		if (pf != passClr[i] && !(pf == MTLPixelFormatInvalid && passClr[i] != MTLPixelFormatInvalid)) { same = false; }
+ 	}
+@@ -1076,9 +1075,10 @@ id<MTLRenderPipelineState> MVKGraphicsPipeline::hbPipelineStateForPass(MVKComman
+ 	const uint8_t prim = _dynamicStateFlags.has(MVKRenderStateFlag::PrimitiveTopology) ? dynPrimitiveType : getStaticStateData().primitiveType;
+ 	const MTLPrimitiveTopologyClass drawnClass = (prim == MTLPrimitiveTypePoint) ? MTLPrimitiveTopologyClassPoint
+ 		: (prim == MTLPrimitiveTypeLine || prim == MTLPrimitiveTypeLineStrip) ? MTLPrimitiveTopologyClassLine : MTLPrimitiveTopologyClassTriangle;
+-	const MTLPrimitiveTopologyClass plClass = _hbPLDesc.inputPrimitiveTopology;
++	const MTLPrimitiveTopologyClass plClass = _hbDescPrimClass;
+ 	const bool classDiff = plClass != MTLPrimitiveTopologyClassUnspecified && plClass != MTLPrimitiveTopologyClassPoint && plClass != drawnClass;
+ 	if (same && !classDiff) { return _mtlPipelineState; }
++	std::lock_guard<std::mutex> l(_hbVariantsLock);	// held only on the rare variant slow path
+ 	uint64_t key = ((uint64_t)passDepth << 48) ^ ((uint64_t)passStencil << 40) ^ ((uint64_t)(classDiff ? drawnClass : 0) << 36);
+ 	for (uint32_t i = 0; i < 8; i++) { key = (key * 1099511628211ull) ^ (uint64_t)passClr[i]; }
+ 	{
+@@ -1247,6 +1247,12 @@ void MVKGraphicsPipeline::initMTLRenderPipelineState(const VkGraphicsPipelineCre
+ 			{	// Highball pass variants: the descriptor is kept for variants against other pass shapes and primitive classes
+ 				static const bool hbOn = getenv("HB_MVK_PASS_VARIANTS") == nullptr || getenv("HB_MVK_PASS_VARIANTS")[0] != '0';
+ 				_hbPLDesc = (hbOn && !_isTessellationPipeline) ? [plDesc copy] : nil;
++				if (_hbPLDesc) {
++					_hbDescDepthFmt = _hbPLDesc.depthAttachmentPixelFormat;
++					_hbDescStencilFmt = _hbPLDesc.stencilAttachmentPixelFormat;
++					_hbDescPrimClass = _hbPLDesc.inputPrimitiveTopology;
++					for (uint32_t i = 0; i < 8; i++) { _hbDescColorFmt[i] = _hbPLDesc.colorAttachments[i].pixelFormat; }
++				}
+ 			}
+ 			[plDesc release];																				// temp release
+ 		} else {
+-- 
+2.56.0
+

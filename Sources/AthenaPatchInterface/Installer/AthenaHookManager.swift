@@ -39,6 +39,7 @@ public struct AthenaHookManager: Sendable {
         "HB_FEX_VM_FASTPATH",
         "HB_FAULT_FASTPATH",
         "HB_LOCAL_TIMER",
+        "MTL_HUD_ENABLED",
         "HB_FAULTSTAT",
     ]
 

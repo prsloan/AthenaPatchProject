@@ -38,6 +38,13 @@ public enum MSFSGraphicsPreset: String, Codable, Equatable, Sendable, CaseIterab
         case .high: return "High"
         }
     }
+
+    /// Recommends an Apple Silicon graphics preset tier based on unified memory capacity.
+    public static func recommended(forMemoryGB memoryGB: Int) -> MSFSGraphicsPreset {
+        if memoryGB <= 24 { return .low }
+        if memoryGB <= 36 { return .medium }
+        return .high
+    }
 }
 
 /// Read-only inspection snapshot of a game's `UserCfg.opt`.

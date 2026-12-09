@@ -399,5 +399,53 @@ final class MSFS2024IntegrationTests: XCTestCase {
         let envLineCount = conf.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("env = ") }.count
         XCTAssertEqual(envLineCount, 15)
         XCTAssertLessThanOrEqual(envLineCount, 16)
+
+        // Verify MoltenVK default-ON flags were condensed out of defaultEnv and memory rules are wired
+        XCTAssertNil(msfs.defaultEnv["HB_MVK_UNTRACKED"])
+        XCTAssertNil(msfs.defaultEnv["HB_MVK_LENIENT_INTERFACES"])
+        XCTAssertNil(msfs.defaultEnv["HB_MVK_AB_TAIL_ARRAY_LIMIT"])
+        XCTAssertEqual(msfs.hardwareRules.count, 2)
+        let resolver = HardwarePresetResolver()
+        let mac24 = HardwareProfile(chipBrand: "Apple M4", chipFamily: .m4, macOSMajor: 27, macOSMinor: 0, logicalCores: 10, memoryGB: 24)
+        let mac36 = HardwareProfile(chipBrand: "Apple M4 Pro", chipFamily: .m4, macOSMajor: 27, macOSMinor: 0, logicalCores: 14, memoryGB: 36)
+        let mac48 = HardwareProfile(chipBrand: "Apple M5 Pro", chipFamily: .m5, macOSMajor: 27, macOSMinor: 3, logicalCores: 18, memoryGB: 48)
+        XCTAssertEqual(resolver.resolve(for: msfs, hardware: mac24).profile.values["HB_MVK_DEVICE_MEMORY_PERCENT"], "55")
+        XCTAssertEqual(resolver.resolve(for: msfs, hardware: mac36).profile.values["HB_MVK_DEVICE_MEMORY_PERCENT"], "65")
+        XCTAssertNil(resolver.resolve(for: msfs, hardware: mac48).profile.values["HB_MVK_DEVICE_MEMORY_PERCENT"])
+    }
+
+    func testMemoryBandHardwareRulesAndPresetRecommendations() {
+        let lowMemRule = HardwareProfileRule(
+            id: "msfs-memory-cap-24gb",
+            reason: "Cap MoltenVK heap on <=24 GB Macs",
+            maxMemoryGB: 24,
+            env: ["HB_MVK_DEVICE_MEMORY_PERCENT": "55"]
+        )
+        let midMemRule = HardwareProfileRule(
+            id: "msfs-memory-cap-36gb",
+            reason: "Cap MoltenVK heap on 25-36 GB Macs",
+            minMemoryGB: 25,
+            maxMemoryGB: 36,
+            env: ["HB_MVK_DEVICE_MEMORY_PERCENT": "65"]
+        )
+
+        let mac16 = HardwareProfile(chipBrand: "Apple M3", chipFamily: .m3, macOSMajor: 27, macOSMinor: 0, logicalCores: 8, memoryGB: 16)
+        let mac24 = HardwareProfile(chipBrand: "Apple M4", chipFamily: .m4, macOSMajor: 27, macOSMinor: 0, logicalCores: 10, memoryGB: 24)
+        let mac36 = HardwareProfile(chipBrand: "Apple M4 Pro", chipFamily: .m4, macOSMajor: 27, macOSMinor: 0, logicalCores: 14, memoryGB: 36)
+        let mac48 = HardwareProfile(chipBrand: "Apple M5 Pro", chipFamily: .m5, macOSMajor: 27, macOSMinor: 3, logicalCores: 18, memoryGB: 48)
+
+        XCTAssertTrue(lowMemRule.matches(mac16))
+        XCTAssertTrue(lowMemRule.matches(mac24))
+        XCTAssertFalse(lowMemRule.matches(mac36))
+        XCTAssertFalse(lowMemRule.matches(mac48))
+
+        XCTAssertFalse(midMemRule.matches(mac24))
+        XCTAssertTrue(midMemRule.matches(mac36))
+        XCTAssertFalse(midMemRule.matches(mac48))
+
+        XCTAssertEqual(MSFSGraphicsPreset.recommended(forMemoryGB: 16), .low)
+        XCTAssertEqual(MSFSGraphicsPreset.recommended(forMemoryGB: 24), .low)
+        XCTAssertEqual(MSFSGraphicsPreset.recommended(forMemoryGB: 36), .medium)
+        XCTAssertEqual(MSFSGraphicsPreset.recommended(forMemoryGB: 48), .high)
     }
 }

@@ -29,6 +29,10 @@ final class MSFS2024DetailViewModel: ObservableObject {
         host?.isBusy ?? false
     }
 
+    var hostMemoryGB: Int {
+        host?.engine.hardware.memoryGB ?? 0
+    }
+
     func inspectRunnerStack(for entry: LibraryEntry) -> RunnerStackInspection {
         runnerStackStrategy.inspect(manifest: entry.manifest, installation: entry.installation)
     }
@@ -416,17 +420,29 @@ private struct MSFSGraphicsPresetCard: View {
                         }
                     }
 
+                    let recommendedPreset = MSFSGraphicsPreset.recommended(forMemoryGB: viewModel.hostMemoryGB)
                     HStack(spacing: 10) {
                         ForEach(MSFSGraphicsPreset.allCases) { preset in
                             let isActive = state.matchedAthenaPreset == preset
+                            let isRecommended = viewModel.hostMemoryGB > 0 && preset == recommendedPreset
                             Button {
                                 Task { await viewModel.applyGraphicsPreset(preset, for: entry) }
                             } label: {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    HStack {
+                                    HStack(spacing: 5) {
                                         Text(preset.displayName)
                                             .font(.callout.weight(.semibold))
                                             .foregroundStyle(isActive ? .black : .white)
+                                        if isRecommended {
+                                            Text("Rec · \(viewModel.hostMemoryGB) GB")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(isActive ? .black.opacity(0.85) : AthenaTheme.gold)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(
+                                                    Capsule().fill(isActive ? Color.black.opacity(0.12) : AthenaTheme.gold.opacity(0.16))
+                                                )
+                                        }
                                         Spacer()
                                         if isActive {
                                             Image(systemName: "checkmark.circle.fill")
