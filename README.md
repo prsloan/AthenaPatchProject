@@ -93,6 +93,21 @@ All commands (run `athena-patch --help` for the same list):
 | `set-compat <game-id>` | Points Steam at the recommended compatibility tool. Quit Steam first. |
 | `migrate-launch <game-id>` | Moves old Steam Launch Options variables into the `.env` profile. Quit Steam first. |
 
+Microsoft Flight Simulator 2024 has its own group. These are the same operations the client's MSFS panel uses.
+
+| Command | What it does |
+| --- | --- |
+| `msfs status [--json]` | Shows flight mode, VATSIM Mode, SimConnect, simulated traffic, graphics preset and vPilot. |
+| `msfs vatsim <on\|off>` | Turns simulated traffic off and SimConnect TCP on for online flying. `off` undoes exactly what `on` changed. |
+| `msfs simconnect <on\|off> [--lan]` | Enables SimConnect TCP on `127.0.0.1:50500`. `--lan` also listens on the local network. |
+| `msfs traffic <on\|off>` | Switches simulated air and parked traffic in `UserCfg.opt`. |
+| `msfs preset <low\|medium\|high\|restore>` | Applies a graphics preset to `UserCfg.opt`, or restores the original. |
+| `msfs mode <clean\|diagnostic>` | Switches the Metal HUD and diagnostic counters off or on in the `.env` profile. |
+| `msfs log [--json]` | Summarizes frame rate and memory from the latest Wine log. |
+| `msfs vpilot <install\|launch\|stop>` | Installs, starts or stops vPilot in its own Wine prefix. |
+
+If you want to build your own tool on the library, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Signing and notarizing a release is covered in [docs/RELEASING.md](docs/RELEASING.md).
+
 ## Homebrew Packaging (Planned Tap)
 
 Headless CLI builds are packaged as a **Homebrew Formula** ([packaging/homebrew/athena-patch.rb](packaging/homebrew/athena-patch.rb)), while the macOS `.app` bundle is packaged as a **Homebrew Cask** ([packaging/homebrew/athena-patch-client.rb](packaging/homebrew/athena-patch-client.rb)) once the first tagged release is published.
