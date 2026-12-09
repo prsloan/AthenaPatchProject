@@ -4,10 +4,10 @@ Thank you for helping improve Mac gaming compatibility on Apple Silicon!
 
 ## Branching & Release Workflow
 
-Athena Patch Project uses a **`feature/* → dev → main`** workflow so `main` always stays release-ready:
+Athena Patch Project uses a **`feat/* → dev → main`** workflow so `main` always stays release-ready:
 
 ```text
-feature/* (or fix/*)  ──[Squash PR + Green CI]──▶  dev  ──[Regression test + Merge PR]──▶  main (Release)
+feat/* (or fix/*)     ──[Squash PR + Green CI]──▶  dev  ──[Regression test + Merge PR]──▶  main (Release)
                                                                                              ▲
 hotfix/*  ────────────────────────────────────────[Emergency fix]────────────────────────────┘ (then merge back to dev)
 ```
@@ -16,10 +16,12 @@ hotfix/*  ───────────────────────�
    ```bash
    git checkout dev
    git pull origin dev
-   git checkout -b feat/my-feature   # or fix/my-bug
+   git checkout -b feat/my-feature   # or fix/my-bug, refactor/..., docs/...
    ```
+   Keep each branch to one logical scope of work so it can be reviewed and squash-merged on its own.
 2. **Open a Pull Request into `dev`:**
    - All GitHub Actions CI checks (`swift build/test -warnings-as-errors`, C ASan/UBSan tests, dyld constructor E2E tests, manifest schema validation) must pass before merging.
+   - The same checks run locally with `bash scripts/test-all.sh`.
    - Feature PRs are **squash-merged** into `dev` for a clean, single-commit-per-feature history.
 3. **Regression test on `dev` before promoting to `main`:**
    - Test changes live on real Steam / NotProton / CrossOver titles on a `dev` build.
@@ -32,6 +34,8 @@ hotfix/*  ───────────────────────�
 - **`Sources/AthenaPatchInterface/`** — Pure Swift library (zero `AppKit` / `SwiftUI` imports) shared by the headless `athena-patch` CLI and `AthenaPatchClient`. All filesystem, process, Steam discovery, and hardware dependencies are injected via protocols for unit testability.
 - **`Sources/AthenaPatchCLI/`** — Portable headless CLI (`athena-patch`) with `--json` output for scripting and third-party frontends.
 - **`Sources/AthenaPatchClient/`** — Native macOS SwiftUI client consuming `AthenaPatchInterface`.
+- **Where logic goes:** if a second frontend would need it (the CLI, or someone's own tool built on the library), it belongs in `AthenaPatchInterface` with a unit test. The client keeps only presentation: view state, layout, wording, and things like which panel is expanded. A rule of thumb is that the client should never write a file, read a game config, or decide which env keys a feature needs.
+- **Wording:** the library should not mention buttons or screens ("Click Install…"). It reports what is wrong and each frontend decides how to say what to do about it.
 - **`games/*.json`** — Single source of truth for per-game metadata, payloads, compatibility-tool recommendations, hardware profile rules, and crash engines (validated against `games/schema/game.schema.json`).
 - **Source-only repository:** Never commit compiled `.dll`, `.dylib`, `.exe`, or `.so` binaries. Local builds go into gitignored `runtime/build/`.
 
@@ -46,6 +50,7 @@ swift test -Xswiftc -warnings-as-errors
 
 # 2. Native C runtime tests (ASan + UBSan) & dyld constructor E2E
 bash runtime/tests/profile_loader/run.sh
+bash runtime/tests/resampledmo/run.sh
 bash runtime/tests/engine_profile_e2e/run.sh
 
 # 3. Declarative game manifest schema validation
@@ -54,7 +59,9 @@ python3 scripts/validate-manifests.py
 # 4. Build local runtime payloads into gitignored runtime/build/ (optional, requires llvm-mingw for Windows DLLs)
 bash scripts/build-engine.sh
 bash scripts/build-fh6-d3d12.sh
+bash scripts/build-fh5-d3d12.sh
 bash scripts/build-buckshot-proxy.sh
+bash scripts/build-resampledmo-proxy.sh
 ```
 
 ## Licensing & Attribution
