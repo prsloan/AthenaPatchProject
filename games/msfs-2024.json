@@ -14,7 +14,7 @@
     "label": "NotProton CrossOver Preview 41303 (FEX)",
     "reason": "Required for CrossOver 27.0.0.41303 ARM64EC FEX runtime, x86 debug registers, and the patched vkd3d-proton + MoltenVK graphics stack."
   },
-  "summary": "Flies smoothly on Apple Silicon via a patched CrossOver 27.0.0.41303 FEX (ARM64EC) + vkd3d-proton + MoltenVK runner stack (30–33 fps median / 36–42 p90 airborne over High NYC at 19–20 GB footprint on M5 Pro). Includes x86 debug registers for protection startup, FEX keep-AFP exit optimization, process-local Wine waitable timers, async XInput rumble, MoltenVK tail arrays (hb5), tile-memory and buffer-pool leak fixes, and viewport-bounded attachment-less render passes.",
+  "summary": "Flies smoothly on Apple Silicon via a patched CrossOver 27.0.0.41303 FEX (ARM64EC) + vkd3d-proton + MoltenVK runner stack (37 fps trace / 38.9 fps median airborne over High NYC at 20 GB footprint on M5 Pro). Includes x86 debug registers for protection startup, FEX keep-AFP exit optimization, process-local Wine waitable timers, async XInput rumble, MoltenVK tail arrays (hb5), tile-memory and buffer-pool leak fixes, B-29 zero-churn tessellation temp buffers, unified-memory VRAM capping on <=36 GB Macs, and viewport-bounded attachment-less render passes.",
   "testedHardware": [
     "MacBook Pro M5 Pro (48 GB, macOS 27.3, CrossOver Preview 27.0.0.41303 FEX, vkd3d-proton 3.0.1 + MoltenVK 1.4.2)"
   ],
@@ -141,7 +141,7 @@
       "source": "msfs2024/libMoltenVK.dylib",
       "destination": "lib/aarch64/libMoltenVK.dylib",
       "targetScope": "notProtonRunner",
-      "sha256": "58daf0f40d49024f0d0f82f84e53b301c7f638d78732c6644424f743353b4397"
+      "sha256": "47ea68cc8ba93565fdf1a6a731832f06778da9677ea798e4199537feda535ebe"
     },
     {
       "source": "msfs2024/xinput1_1.dll",
@@ -211,17 +211,6 @@
     "VKD3D_FEATURE_LEVEL": "12_1",
     "VKD3D_SHADER_MODEL": "6_7",
     "VKD3D_CONFIG": "force_native_fp16,no_staggered_submit",
-    "HB_MVK_TEXTURE_2D_AS_ARRAY": "1",
-    "HB_MVK_NO_LOSSLESS": "0",
-    "HB_MVK_UNTRACKED": "1",
-    "HB_MVK_SKIP_BDA_USE_RES": "1",
-    "HB_MVK_ASYNC_DEFER_RELEASE": "1",
-    "HB_MVK_TRIM_BUFPOOL": "1",
-    "HB_MVK_NO_GPU_TIMESTAMPS": "1",
-    "HB_MVK_AB_TAIL_ARRAY_LIMIT": "65536",
-    "HB_MVK_SKIP_HOST_WALK": "1",
-    "HB_MVK_COMPUTE_BARRIER_MERGE": "1",
-    "HB_MVK_LENIENT_INTERFACES": "1",
     "HB_VKD3D_GS_FASTFAIL": "1",
     "HB_FEX_SMC_SKIP_SAME": "1",
     "HB_FEX_SMC_RETIRE": "1",
@@ -237,7 +226,25 @@
     "NOTPROTON_ENV_WINEDEBUG": "-all",
     "NOTPROTON_ATHENA_2537590": "1"
   },
-  "hardwareRules": [],
+  "hardwareRules": [
+    {
+      "id": "msfs-memory-cap-24gb",
+      "maxMemoryGB": 24,
+      "env": {
+        "HB_MVK_DEVICE_MEMORY_PERCENT": "55"
+      },
+      "reason": "Macs with 24 GB or less unified memory cap MoltenVK reported VRAM/heap budget to 55% to leave headroom for macOS, FEX, and MSFS streaming without swap thrashing."
+    },
+    {
+      "id": "msfs-memory-cap-36gb",
+      "minMemoryGB": 25,
+      "maxMemoryGB": 36,
+      "env": {
+        "HB_MVK_DEVICE_MEMORY_PERCENT": "65"
+      },
+      "reason": "Macs with 25-36 GB unified memory cap MoltenVK reported VRAM/heap budget to 65% to avoid memory-pressure paging over dense scenery."
+    }
+  ],
   "tips": [
     "First-time setup: select NotProton CrossOver Preview 41303 (FEX) in Steam and launch MSFS 2024 once so NotProton creates its per-game runner clone and Wine prefix, then quit and click Apply Latest Patch.",
     "Athena Patch automatically loads the runtime flags from 2537590.env (via athena-2537590.conf + athena-engine.dylib) — only WINEMSYNC=1 NOTPROTON_ENV_WINEDEBUG=-all NOTPROTON_ATHENA_2537590=1 %command% is needed in Steam Launch Options.",
