@@ -53,4 +53,10 @@ public enum AthenaIdentity {
     public static func prefixesDirectory(home: URL = homeDirectory()) -> URL {
         supportDirectory(home: home).appendingPathComponent("prefixes", isDirectory: true)
     }
+
+    /// Small JSON records the library needs to undo something later (for example what VATSIM Mode
+    /// changed). Shared by every frontend, unlike a GUI's `UserDefaults`.
+    public static func stateDirectory(home: URL = homeDirectory()) -> URL {
+        supportDirectory(home: home).appendingPathComponent("state", isDirectory: true)
+    }
 }

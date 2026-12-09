@@ -7,126 +7,89 @@ import AppKit
 import AthenaPatchInterface
 import SwiftUI
 
+/// Presentation state for the MSFS 2024 cards. Every operation is a single call into
+/// `MSFS2024Service`; this type only decides what to show while it runs and what to say afterwards.
 @MainActor
 final class MSFS2024DetailViewModel: ObservableObject {
     @Published var logResultsByGame: [String: MSFSLogSummary] = [:]
-    @Published var vPilotState: VPilotState = VPilotState(isInstalled: false)
-    @Published var simConnectState: SimConnectState = SimConnectState(exists: false)
-    @Published var userCfgState: MSFSUserCfgState = MSFSUserCfgState(exists: false, filePath: "", hasBackup: false)
-    @Published var simConnectListening: Bool = false
+    @Published private(set) var atcStatus = MSFSATCStatus(
+        vPilot: VPilotState(isInstalled: false),
+        simConnect: SimConnectState(exists: false),
+        userCfg: MSFSUserCfgState(exists: false, filePath: "", hasBackup: false),
+        isSimConnectListening: false
+    )
     @Published var vPilotProgress: String? = nil
 
     private weak var host: (any GameExtensionHost)?
-    private let runnerStackStrategy: RunnerStackStrategy
-    private let userCfgManager: MSFSUserCfgManager
-    private let simConnectManager: SimConnectManager
-    private let vPilotManager: VPilotManager
+    private let service: MSFS2024Service
 
-    init(
-        host: any GameExtensionHost,
-        runnerStackStrategy: RunnerStackStrategy,
-        userCfgManager: MSFSUserCfgManager = MSFSUserCfgManager(),
-        simConnectManager: SimConnectManager = SimConnectManager(),
-        vPilotManager: VPilotManager = VPilotManager()
-    ) {
+    init(host: any GameExtensionHost, service: MSFS2024Service) {
         self.host = host
-        self.runnerStackStrategy = runnerStackStrategy
-        self.userCfgManager = userCfgManager
-        self.simConnectManager = simConnectManager
-        self.vPilotManager = vPilotManager
+        self.service = service
+        Self.migrateLegacyVATSIMDefaults(into: service)
     }
 
-    var isBusy: Bool {
-        host?.isBusy ?? false
-    }
+    var isBusy: Bool { host?.isBusy ?? false }
+    var hostMemoryGB: Int { host?.hardware.memoryGB ?? 0 }
 
-    var hostMemoryGB: Int {
-        host?.engine.hardware.memoryGB ?? 0
+    var vPilotState: VPilotState { atcStatus.vPilot }
+    var simConnectState: SimConnectState { atcStatus.simConnect }
+    var userCfgState: MSFSUserCfgState { atcStatus.userCfg }
+    var simConnectListening: Bool { atcStatus.isSimConnectListening }
+
+    private func updateATC(
+        vPilot: VPilotState? = nil,
+        simConnect: SimConnectState? = nil,
+        userCfg: MSFSUserCfgState? = nil
+    ) {
+        atcStatus = MSFSATCStatus(
+            vPilot: vPilot ?? atcStatus.vPilot,
+            simConnect: simConnect ?? atcStatus.simConnect,
+            userCfg: userCfg ?? atcStatus.userCfg,
+            isSimConnectListening: atcStatus.isSimConnectListening
+        )
     }
 
     func inspectRunnerStack(for entry: LibraryEntry) -> RunnerStackInspection {
-        runnerStackStrategy.inspect(manifest: entry.manifest, installation: entry.installation)
-    }
-
-    func inspectUserCfg(for entry: LibraryEntry) -> MSFSUserCfgState {
-        guard let prefix = entry.installation?.compatDataPrefix else {
-            return MSFSUserCfgState(exists: false, filePath: "", hasBackup: false)
-        }
-        return userCfgManager.inspect(prefix: prefix)
+        service.runnerStackInspection(for: entry)
     }
 
     func setProfileValue(_ value: String?, forKey key: String, appId: UInt32) async {
         await host?.setProfileValue(value, forKey: key, appId: appId)
     }
 
+    // MARK: - Graphics preset and flight mode
+
     func applyGraphicsPreset(_ preset: MSFSGraphicsPreset, for entry: LibraryEntry) async {
-        guard let host else { return }
-        guard let prefix = entry.installation?.compatDataPrefix else {
-            host.setError("Wine prefix not found for \(entry.manifest.title). Launch once via Steam first.")
-            return
-        }
-        host.isBusy = true
-        defer { host.isBusy = false }
-        do {
-            let state = try userCfgManager.applyPreset(preset, inPrefix: prefix)
-            userCfgState = state
-            host.setStatus("Applied \(preset.displayName) preset to UserCfg.opt (original preserved at UserCfg.opt.athena-backup; Preset=\(state.currentPreset ?? preset.userCfgPresetName)).")
-            host.setError(nil)
-            await host.refreshLibrary()
-        } catch {
-            host.setError(error.localizedDescription)
+        await host?.perform { [self] in
+            let state = try service.applyGraphicsPreset(preset, for: entry)
+            updateATC(userCfg: state)
+            await host?.refreshLibrary()
+            return "Applied \(preset.displayName) preset to UserCfg.opt (original preserved at UserCfg.opt.athena-backup; Preset=\(state.currentPreset ?? preset.userCfgPresetName))."
         }
     }
 
     func restoreUserCfgBackup(for entry: LibraryEntry) async {
-        guard let host, let prefix = entry.installation?.compatDataPrefix else { return }
-        host.isBusy = true
-        defer { host.isBusy = false }
-        do {
-            let state = try userCfgManager.restoreBackup(inPrefix: prefix)
-            userCfgState = state
-            host.setStatus("Restored your original UserCfg.opt settings.")
-            host.setError(nil)
-            await host.refreshLibrary()
-        } catch {
-            host.setError(error.localizedDescription)
+        await host?.perform { [self] in
+            updateATC(userCfg: try service.restoreUserCfgBackup(for: entry))
+            await host?.refreshLibrary()
+            return "Restored your original UserCfg.opt settings."
         }
     }
 
     func applyFlightMode(diagnostic: Bool, for entry: LibraryEntry) async {
-        guard let host, let appId = entry.manifest.steamAppId else { return }
-        host.isBusy = true
-        defer { host.isBusy = false }
-        do {
-            var profile = try host.engine.profileStore.loadProfile(for: appId) ?? entry.recommendedProfile.profile
-            if diagnostic {
-                profile.values["MTL_HUD_ENABLED"] = "1"
-                profile.values["HB_MVK_BARRIERSTAT"] = "1"
-                profile.values["HB_FAULTSTAT"] = "1"
-            } else {
-                profile.values.removeValue(forKey: "MTL_HUD_ENABLED")
-                profile.values.removeValue(forKey: "HB_MVK_BARRIERSTAT")
-                profile.values.removeValue(forKey: "HB_FAULTSTAT")
-                profile.values["MVK_CONFIG_LOG_LEVEL"] = "1"
-            }
-            try host.engine.profileStore.saveProfile(profile, headerComment: nil)
-            try host.hookManager.syncGameProfilePluginConf(for: entry.manifest, profile: profile)
-            host.setStatus(
-                diagnostic
-                    ? "Enabled MSFS 2024 Diagnostic Counters (Metal HUD + 1s FPS/Memory + Fault stats)."
-                    : "Switched MSFS 2024 to Clean Flying Mode (diagnostic HUD & counters off)."
-            )
-            host.setError(nil)
-            await host.refreshLibrary()
-        } catch {
-            host.setError(error.localizedDescription)
+        await host?.perform { [self] in
+            try service.setFlightMode(diagnostic ? .diagnostic : .clean, for: entry)
+            await host?.refreshLibrary()
+            return diagnostic
+                ? "Enabled MSFS 2024 Diagnostic Counters (Metal HUD + 1s FPS/Memory + Fault stats)."
+                : "Switched MSFS 2024 to Clean Flying Mode (diagnostic HUD & counters off)."
         }
     }
 
     func scanLatestLog(for entry: LibraryEntry) {
-        let appId = entry.manifest.steamAppId ?? 2537590
-        let url = MSFSLogAnalyzer.defaultLogURL(appId: appId)
-        guard let summary = MSFSLogAnalyzer.analyze(at: url) else {
+        let url = service.wineLogURL(for: entry)
+        guard let summary = service.analyzeWineLog(for: entry) else {
             host?.setStatus("No notproton-wine.log found yet at \(url.path).")
             return
         }
@@ -137,185 +100,72 @@ final class MSFS2024DetailViewModel: ObservableObject {
 
     // MARK: - ATC / SimConnect / VATSIM (vPilot)
 
-    func inspectSimConnect(for entry: LibraryEntry) -> SimConnectState {
-        guard let prefix = entry.installation?.compatDataPrefix else {
-            return SimConnectState(exists: false)
-        }
-        return simConnectManager.inspect(prefix: prefix)
-    }
-
+    /// Re-reads vPilot, SimConnect, and UserCfg.opt off the main thread (the port probe can block briefly).
     func refreshATCStatus(for entry: LibraryEntry) {
-        let vpMgr = vPilotManager
-        let scMgr = simConnectManager
-        let cfgMgr = userCfgManager
-        let prefix = entry.installation?.compatDataPrefix
+        let service = service
         Task.detached(priority: .utility) {
-            let newVP = vpMgr.inspect()
-            let newSC = prefix.map { scMgr.inspect(prefix: $0) } ?? SimConnectState(exists: false)
-            let newCfg = prefix.map { cfgMgr.inspect(prefix: $0) } ?? MSFSUserCfgState(exists: false, filePath: "", hasBackup: false)
-            let live = SimConnectManager.probeListening(port: newSC.port)
+            let latest = service.atcStatus(for: entry)
             await MainActor.run { [weak self] in
-                guard let self else { return }
-                if self.vPilotState != newVP { self.vPilotState = newVP }
-                if self.simConnectState != newSC { self.simConnectState = newSC }
-                if self.userCfgState != newCfg { self.userCfgState = newCfg }
-                if self.simConnectListening != live { self.simConnectListening = live }
+                guard let self, self.atcStatus != latest else { return }
+                self.atcStatus = latest
             }
         }
     }
 
     func setSimConnect(enabled: Bool, allowLAN: Bool, for entry: LibraryEntry) async {
-        guard let host else { return }
-        guard let prefix = entry.installation?.compatDataPrefix else {
-            host.setError("Wine prefix not found for \(entry.manifest.title). Launch once via Steam first.")
-            return
-        }
-        host.isBusy = true
-        defer { host.isBusy = false }
-        do {
-            if enabled {
-                let state = try simConnectManager.enable(inPrefix: prefix, allowLAN: allowLAN)
-                simConnectState = state
-                let scope = state.lanEnabled ? "127.0.0.1 + LAN 0.0.0.0:\(state.port)" : "127.0.0.1:\(state.port)"
-                host.setStatus("Enabled MSFS 2024 SimConnect TCP (\(scope)). Restart MSFS 2024 if it was already running.")
-            } else {
-                simConnectState = try simConnectManager.disable(inPrefix: prefix)
-                host.setStatus("Disabled Athena SimConnect.xml configuration.")
-            }
-            host.setError(nil)
+        await host?.perform { [self] in
+            let state = try service.setSimConnect(enabled: enabled, allowLAN: allowLAN, for: entry)
+            updateATC(simConnect: state)
             refreshATCStatus(for: entry)
-        } catch {
-            host.setError(error.localizedDescription)
+            guard enabled else { return "Disabled Athena SimConnect.xml configuration." }
+            let scope = state.lanEnabled ? "127.0.0.1 + LAN 0.0.0.0:\(state.port)" : "127.0.0.1:\(state.port)"
+            return "Enabled MSFS 2024 SimConnect TCP (\(scope)). Restart MSFS 2024 if it was already running."
         }
     }
 
     func setSimulatedAirTraffic(enabled: Bool, for entry: LibraryEntry) async {
-        guard let host else { return }
-        guard let prefix = entry.installation?.compatDataPrefix else {
-            host.setError("Wine prefix not found for \(entry.manifest.title). Launch once via Steam first.")
-            return
-        }
-        host.isBusy = true
-        defer { host.isBusy = false }
-        do {
-            userCfgState = try userCfgManager.setSimulatedAirTraffic(enabled: enabled, inPrefix: prefix)
-            host.setStatus(
-                enabled
-                    ? "Enabled MSFS 2024 simulated air & parked traffic in UserCfg.opt."
-                    : "Disabled MSFS 2024 simulated air & parked traffic in UserCfg.opt (recommended for VATSIM)."
-            )
-            host.setError(nil)
-        } catch {
-            host.setError(error.localizedDescription)
+        await host?.perform { [self] in
+            updateATC(userCfg: try service.setSimulatedAirTraffic(enabled: enabled, for: entry))
+            return enabled
+                ? "Enabled MSFS 2024 simulated air & parked traffic in UserCfg.opt."
+                : "Disabled MSFS 2024 simulated air & parked traffic in UserCfg.opt (recommended for VATSIM)."
         }
     }
 
-    /// One-button VATSIM Mode switch: turns off simulated air & parked traffic in UserCfg.opt and
-    /// ensures SimConnect TCP is on (recording whether SimConnect was already enabled independently).
-    /// Restoring defaults restores traffic and only disables SimConnect if VATSIM Mode enabled it.
+    /// One-button VATSIM Mode. What it changes, and how switching it off undoes that, is defined by
+    /// `MSFS2024Service.setVATSIMMode` so the CLI behaves identically.
     func setVATSIMMode(enabled: Bool, for entry: LibraryEntry) async {
-        guard let host else { return }
-        guard let prefix = entry.installation?.compatDataPrefix else {
-            host.setError("Wine prefix not found for \(entry.manifest.title). Launch once via Steam first.")
-            return
-        }
-        host.isBusy = true
-        defer { host.isBusy = false }
-        let defaults = UserDefaults.standard
-        let airKey = "athena.msfs2024.vatsim.savedAirTrafficQty"
-        let parkedKey = "athena.msfs2024.vatsim.savedParkedTrafficQty"
-        let simConnectOwnedByVATSIMKey = "athena.msfs2024.vatsim.enabledSimConnect"
-        do {
-            if enabled {
-                let currentCfg = userCfgManager.inspect(prefix: prefix)
-                if currentCfg.exists {
-                    if let air = currentCfg.airTrafficQuantity, air >= 0 {
-                        defaults.set(air, forKey: airKey)
-                    }
-                    if let parked = currentCfg.parkedAircraftQuantity, parked >= 0 {
-                        defaults.set(parked, forKey: parkedKey)
-                    }
-                    userCfgState = try userCfgManager.setSimulatedAirTraffic(enabled: false, inPrefix: prefix)
-                }
-                let scBefore = simConnectManager.inspect(prefix: prefix)
-                if !scBefore.localEnabled {
-                    simConnectState = try simConnectManager.enable(inPrefix: prefix, allowLAN: scBefore.lanEnabled)
-                    defaults.set(true, forKey: simConnectOwnedByVATSIMKey)
-                } else {
-                    simConnectState = scBefore
-                    defaults.set(false, forKey: simConnectOwnedByVATSIMKey)
-                }
-                host.setStatus("VATSIM Mode enabled: SimConnect TCP ON and simulated traffic OFF. Set Character Volume to 0% once in MSFS Sound settings.")
-            } else {
-                let shouldDisableSC = defaults.bool(forKey: simConnectOwnedByVATSIMKey)
-                if shouldDisableSC {
-                    simConnectState = try simConnectManager.disable(inPrefix: prefix)
-                    defaults.set(false, forKey: simConnectOwnedByVATSIMKey)
-                }
-                let currentCfg = userCfgManager.inspect(prefix: prefix)
-                if currentCfg.exists {
-                    let restoreAir = defaults.object(forKey: airKey) as? Int ?? 1
-                    let restoreParked = defaults.object(forKey: parkedKey) as? Int ?? 1
-                    userCfgState = try userCfgManager.setTrafficQuantities(air: restoreAir, parked: restoreParked, inPrefix: prefix)
-                }
-                host.setStatus(
-                    shouldDisableSC
-                        ? "VATSIM Mode off: simulated traffic re-enabled and SimConnect.xml restored."
-                        : "VATSIM Mode off: simulated traffic re-enabled (SimConnect TCP kept ON as configured)."
-                )
-            }
-            host.setError(nil)
+        await host?.perform { [self] in
+            let change = try service.setVATSIMMode(enabled: enabled, for: entry)
+            updateATC(simConnect: change.simConnect, userCfg: change.userCfg)
             refreshATCStatus(for: entry)
-        } catch {
-            host.setError(error.localizedDescription)
+            if enabled {
+                return "VATSIM Mode enabled: SimConnect TCP ON and simulated traffic OFF. Set Character Volume to 0% once in MSFS Sound settings."
+            }
+            return change.changedSimConnect
+                ? "VATSIM Mode off: simulated traffic re-enabled and SimConnect.xml restored."
+                : "VATSIM Mode off: simulated traffic re-enabled (SimConnect TCP kept ON as configured)."
         }
     }
 
     func installVPilot(for entry: LibraryEntry) async {
-        guard let host else { return }
-        host.isBusy = true
         vPilotProgress = "Preparing vPilot installation..."
-        defer {
-            host.isBusy = false
-            vPilotProgress = nil
-        }
-
-        let msfsPrefix = entry.installation?.compatDataPrefix
-        let manager = vPilotManager
-        let repo = host.payloadRepository
-
-        do {
-            // Also ensure SimConnect.xml TCP is enabled when installing vPilot.
-            if let prefix = msfsPrefix, !simConnectManager.inspect(prefix: prefix).localEnabled {
-                _ = try? simConnectManager.enable(inPrefix: prefix, allowLAN: false)
+        defer { vPilotProgress = nil }
+        await host?.perform { [self] in
+            let state = try await service.installVPilot(for: entry) { [weak self] step in
+                Task { @MainActor in self?.vPilotProgress = step }
             }
-            let state = try await manager.install(
-                msfsPrefix: msfsPrefix,
-                payloadRepository: repo,
-                progress: { [weak self] step in
-                    Task { @MainActor in
-                        self?.vPilotProgress = step
-                    }
-                }
-            )
-            vPilotState = state
-            host.setStatus("Installed vPilot \(state.installedVersion ?? "") with Audio for VATSIM resampler proxy.")
-            host.setError(nil)
+            updateATC(vPilot: state)
             refreshATCStatus(for: entry)
-            await host.refreshLibrary()
-        } catch {
-            host.setError(error.localizedDescription)
+            await host?.refreshLibrary()
+            return "Installed vPilot \(state.installedVersion ?? "") with Audio for VATSIM resampler proxy."
         }
     }
 
     func launchVPilot(for entry: LibraryEntry) async {
         guard let host else { return }
-        let msfsPrefix = entry.installation?.compatDataPrefix
         do {
-            if let prefix = msfsPrefix, !simConnectManager.inspect(prefix: prefix).localEnabled {
-                _ = try? simConnectManager.enable(inPrefix: prefix, allowLAN: false)
-            }
-            try vPilotManager.launch(msfsPrefix: msfsPrefix, payloadRepository: host.payloadRepository)
+            try service.launchVPilot(for: entry)
             host.setStatus("Launched vPilot (VATSIM). Connect after loading into your aircraft in MSFS 2024.")
             host.setError(nil)
             try? await Task.sleep(nanoseconds: 500_000_000)
@@ -326,13 +176,36 @@ final class MSFS2024DetailViewModel: ObservableObject {
     }
 
     func stopVPilot(for entry: LibraryEntry) async {
-        guard let host else { return }
-        host.isBusy = true
-        defer { host.isBusy = false }
-        await vPilotManager.stop()
-        host.setStatus("Stopped vPilot cleanly.")
-        host.setError(nil)
-        refreshATCStatus(for: entry)
+        await host?.perform { [self] in
+            await service.stopVPilot()
+            refreshATCStatus(for: entry)
+            return "Stopped vPilot cleanly."
+        }
+    }
+
+    // MARK: - One-time migration
+
+    /// Earlier builds kept VATSIM Mode's undo state in this app's `UserDefaults`, where the CLI could
+    /// not see it. Carry it over to the library's shared record once, then drop the old keys.
+    private static func migrateLegacyVATSIMDefaults(
+        into service: MSFS2024Service,
+        defaults: UserDefaults = .standard
+    ) {
+        let airKey = "athena.msfs2024.vatsim.savedAirTrafficQty"
+        let parkedKey = "athena.msfs2024.vatsim.savedParkedTrafficQty"
+        let ownedSimConnectKey = "athena.msfs2024.vatsim.enabledSimConnect"
+        let legacyKeys = [airKey, parkedKey, ownedSimConnectKey]
+        guard legacyKeys.contains(where: { defaults.object(forKey: $0) != nil }) else { return }
+        if service.vatsimModeRecord() == nil {
+            let record = MSFSVATSIMModeRecord(
+                savedAirTrafficQuantity: defaults.object(forKey: airKey) as? Int,
+                savedParkedAircraftQuantity: defaults.object(forKey: parkedKey) as? Int,
+                enabledSimConnect: defaults.bool(forKey: ownedSimConnectKey)
+            )
+            // Keep the old keys if the record cannot be written, so nothing is lost.
+            guard (try? service.saveVATSIMModeRecord(record)) != nil else { return }
+        }
+        legacyKeys.forEach { defaults.removeObject(forKey: $0) }
     }
 }
 
@@ -385,7 +258,7 @@ private struct MSFSRunnerAndDevModeCard: View {
 
     var body: some View {
         let inspection = viewModel.inspectRunnerStack(for: entry)
-        let appId = entry.manifest.steamAppId ?? 2537590
+        let appId = entry.manifest.steamAppId ?? MSFS2024.steamAppId
         let env = entry.activeProfile?.values ?? [:]
         let diagActive = env["HB_MVK_BARRIERSTAT"] == "1" || env["HB_FAULTSTAT"] == "1" || env["MTL_HUD_ENABLED"] == "1"
 
@@ -907,7 +780,7 @@ private struct MSFSATCPanelCard: View {
 
                     if vatsimExpanded {
                         // One-button VATSIM Mode toggle (preserves independent SimConnect if already enabled)
-                        let vatsimModeActive = simConnect.localEnabled && (!userCfg.exists || !userCfg.simulatedAirTrafficEnabled)
+                        let vatsimModeActive = viewModel.atcStatus.isVATSIMModeActive
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {

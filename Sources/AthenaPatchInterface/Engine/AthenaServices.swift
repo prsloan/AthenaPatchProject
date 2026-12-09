@@ -148,8 +148,12 @@ public struct AthenaServices: Sendable {
     public let updateAgent: UpdateAgentManager
     public let runnerStack: RunnerStackStrategy
     public let readinessChecker: SystemReadinessChecker
+    /// Microsoft Flight Simulator 2024 helpers: graphics presets, flight mode, SimConnect, VATSIM Mode, vPilot.
+    public let msfs2024: MSFS2024Service
 
     /// Memberwise initializer for tests and for tools that need to substitute a service.
+    ///
+    /// - Parameter msfs2024: Defaults to a service built from the other arguments and `home`.
     public init(
         locations: AthenaLocations,
         engine: AthenaEngine,
@@ -158,7 +162,9 @@ public struct AthenaServices: Sendable {
         payloadRepository: PayloadRepository,
         updateAgent: UpdateAgentManager,
         runnerStack: RunnerStackStrategy,
-        readinessChecker: SystemReadinessChecker
+        readinessChecker: SystemReadinessChecker,
+        msfs2024: MSFS2024Service? = nil,
+        home: URL = AthenaIdentity.homeDirectory()
     ) {
         self.locations = locations
         self.engine = engine
@@ -168,6 +174,13 @@ public struct AthenaServices: Sendable {
         self.updateAgent = updateAgent
         self.runnerStack = runnerStack
         self.readinessChecker = readinessChecker
+        self.msfs2024 = msfs2024 ?? MSFS2024Service(
+            profileStore: engine.profileStore,
+            hookManager: hookManager,
+            payloadRepository: payloadRepository,
+            runnerStack: runnerStack,
+            home: home
+        )
     }
 
     /// Wires the live services against the real filesystem for an already-loaded `catalog`.
@@ -219,7 +232,8 @@ public struct AthenaServices: Sendable {
                 home: home,
                 runtimeBuildDirectory: runtimeDir,
                 fallbackCacheDirectory: cacheDir
-            )
+            ),
+            home: home
         )
     }
 
