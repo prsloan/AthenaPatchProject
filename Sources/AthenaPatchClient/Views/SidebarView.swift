@@ -112,7 +112,8 @@ struct SidebarView: View {
                     await viewModel.refreshLibrary()
                 }
             } label: {
-                Image(systemName: "arrow.clockwise")
+                Label("Rescan library", systemImage: "arrow.clockwise")
+                    .labelStyle(.iconOnly)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AthenaTheme.muted)
             }
