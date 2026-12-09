@@ -147,18 +147,7 @@ public struct SteamConfigManager: Sendable {
     }
 
     public static func defaultIsSteamRunning() -> Bool {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        task.arguments = ["-x", "steam_osx"]
-        task.standardOutput = Pipe()
-        task.standardError = Pipe()
-        do {
-            try task.run()
-            task.waitUntilExit()
-            return task.terminationStatus == 0
-        } catch {
-            return false
-        }
+        SystemProcessRunner.isProcessRunning(matching: "steam_osx", fullCommandLine: false)
     }
 
     // MARK: - Compatibility Tool Discovery & Mapping

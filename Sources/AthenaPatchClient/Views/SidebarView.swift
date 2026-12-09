@@ -108,7 +108,7 @@ struct SidebarView: View {
             Spacer()
             Button {
                 Task {
-                    viewModel.refreshReadiness()
+                    await viewModel.refreshReadiness()
                     await viewModel.refreshLibrary()
                 }
             } label: {

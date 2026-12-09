@@ -187,10 +187,37 @@ public struct DeclarativeManifestStrategy: FixStrategy {
 public struct LegacyScriptStrategy: FixStrategy {
     private let scriptsDirectory: URL
     private let runner: ProcessRunning
+    private let fs: FileSystemReading
 
-    public init(scriptsDirectory: URL, runner: ProcessRunning = SystemProcessRunner()) {
+    public init(
+        scriptsDirectory: URL,
+        runner: ProcessRunning = SystemProcessRunner(),
+        fs: FileSystemReading = LocalFileSystem()
+    ) {
         self.scriptsDirectory = scriptsDirectory
         self.runner = runner
+        self.fs = fs
+    }
+
+    /// The installer script's path, or a message explaining why it cannot be run.
+    ///
+    /// Legacy installers are bash scripts that only exist in a source checkout. A packaged build
+    /// does not carry them, and saying so is more useful than surfacing bash's "No such file".
+    private func scriptPath(for manifest: GameManifest) -> Result<String, ScriptUnavailable> {
+        guard let script = manifest.legacyInstaller else {
+            return .failure(ScriptUnavailable(message: "No legacyInstaller script configured for \(manifest.id)"))
+        }
+        let url = scriptsDirectory.appendingPathComponent(script)
+        guard fs.fileExists(at: url) else {
+            return .failure(ScriptUnavailable(
+                message: "\(manifest.title) uses a script-based fix (\(script)) that is not included in this build. Run \(AthenaIdentity.productName) from a source checkout to install or check it."
+            ))
+        }
+        return .success(url.path)
+    }
+
+    private struct ScriptUnavailable: Error {
+        let message: String
     }
 
     private func scriptEnv(for installation: InstalledGame) -> [String: String] {
@@ -202,10 +229,11 @@ public struct LegacyScriptStrategy: FixStrategy {
     }
 
     public func status(for manifest: GameManifest, installation: InstalledGame) async -> FixStatus {
-        guard let script = manifest.legacyInstaller else {
-            return .error("No legacyInstaller script configured for \(manifest.id)")
+        let path: String
+        switch scriptPath(for: manifest) {
+        case .success(let resolved): path = resolved
+        case .failure(let unavailable): return .error(unavailable.message)
         }
-        let path = scriptsDirectory.appendingPathComponent(script).path
         let res = await runner.run(
             executable: "/bin/bash",
             arguments: [path, installation.installDirectory.path, "--status"],
@@ -225,10 +253,11 @@ public struct LegacyScriptStrategy: FixStrategy {
     }
 
     public func install(manifest: GameManifest, installation: InstalledGame) async -> FixOperationResult {
-        guard let script = manifest.legacyInstaller else {
-            return FixOperationResult(succeeded: false, message: "No legacyInstaller configured for \(manifest.id)")
+        let path: String
+        switch scriptPath(for: manifest) {
+        case .success(let resolved): path = resolved
+        case .failure(let unavailable): return FixOperationResult(succeeded: false, message: unavailable.message)
         }
-        let path = scriptsDirectory.appendingPathComponent(script).path
         let res = await runner.run(
             executable: "/bin/bash",
             arguments: [path, installation.installDirectory.path],
@@ -238,10 +267,11 @@ public struct LegacyScriptStrategy: FixStrategy {
     }
 
     public func restore(manifest: GameManifest, installation: InstalledGame) async -> FixOperationResult {
-        guard let script = manifest.legacyInstaller else {
-            return FixOperationResult(succeeded: false, message: "No legacyInstaller configured for \(manifest.id)")
+        let path: String
+        switch scriptPath(for: manifest) {
+        case .success(let resolved): path = resolved
+        case .failure(let unavailable): return FixOperationResult(succeeded: false, message: unavailable.message)
         }
-        let path = scriptsDirectory.appendingPathComponent(script).path
         let res = await runner.run(
             executable: "/bin/bash",
             arguments: [path, installation.installDirectory.path, "--restore"],

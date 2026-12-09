@@ -54,7 +54,7 @@ struct DiagnosticsView: View {
                     .disabled(viewModel.isBusy)
                 }
                 Button {
-                    viewModel.refreshReadiness()
+                    Task { await viewModel.refreshReadiness() }
                 } label: {
                     Label("Re-check", systemImage: "arrow.clockwise")
                         .font(.caption)

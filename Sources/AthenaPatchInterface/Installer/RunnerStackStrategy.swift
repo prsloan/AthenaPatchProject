@@ -80,19 +80,7 @@ public struct RunnerStackStrategy: FixStrategy {
     }
 
     public static func defaultIsProcessRunning(pattern: String) -> Bool {
-        guard !pattern.isEmpty else { return false }
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        task.arguments = ["-f", pattern]
-        task.standardOutput = Pipe()
-        task.standardError = Pipe()
-        do {
-            try task.run()
-            task.waitUntilExit()
-            return task.terminationStatus == 0
-        } catch {
-            return false
-        }
+        SystemProcessRunner.isProcessRunning(matching: pattern)
     }
 
     public init(

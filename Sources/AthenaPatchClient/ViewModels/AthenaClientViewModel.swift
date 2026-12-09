@@ -1,4 +1,5 @@
-// AthenaPatchClient -- MainActor ViewModel mediating between SwiftUI views and AthenaEngine.
+// AthenaPatchClient -- MainActor view model: presentation state on top of AthenaServices.
+// Holds no domain logic. Each action is one library call, run off the main thread, plus the wording shown afterwards.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AppKit
@@ -20,6 +21,28 @@ struct GameStallResult: Equatable {
     let summary: StallLogSummary
 }
 
+/// Facts about one game that cost disk or process work to compute (Steam config parsing, hashing
+/// every deployed payload). Loaded off the main thread and cached, so a view body never triggers I/O.
+struct GameDetailSnapshot: Equatable, Sendable {
+    var compatTool: CompatToolStatus = .notApplicable
+    var launchOptions: LaunchOptionsInspection?
+    var payloads: [PayloadAvailability] = []
+}
+
+/// A library operation that completed but reported failure in its result.
+private struct OperationFailure: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+private extension FixOperationResult {
+    /// The success message, or a thrown error carrying the failure message.
+    func successMessage() throws -> String {
+        guard succeeded else { throw OperationFailure(message: message) }
+        return message
+    }
+}
+
 @MainActor
 final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
     @Published var entries: [LibraryEntry] = []
@@ -30,27 +53,34 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         }
     }
     @Published var searchText: String = ""
-    @Published var isBusy: Bool = false
+    /// `true` while at least one user-initiated operation is running. Counted, so two overlapping
+    /// operations cannot re-enable the controls when only the first one finishes.
+    @Published private(set) var isBusy: Bool = false
     @Published var statusBanner: String?
     @Published var lastError: String?
-    @Published var readinessChecks: [ReadinessCheck] = []
-    @Published var hookStatus: AthenaHookStatus = .notProtonMissing
-    @Published var updateAgentStatus: UpdateAgentStatus = UpdateAgentStatus(
+    @Published private(set) var readinessChecks: [ReadinessCheck] = []
+    @Published private(set) var hookStatus: AthenaHookStatus = .notProtonMissing
+    @Published private(set) var updateAgentStatus: UpdateAgentStatus = UpdateAgentStatus(
         isEnabled: false,
         plistPath: "",
         intervalSeconds: UpdateAgentManager.defaultIntervalSeconds,
         lastReportPath: "",
         hasLastReport: false
     )
-    @Published var lastUpdateReport: UpdateCheckReport?
+    /// The latest update check, including one the background job ran while the app was closed.
+    @Published private(set) var lastUpdateReport: UpdateCheckReport?
     @Published var crashResultsByGame: [String: GameCrashResult] = [:]
+    @Published private var detailSnapshots: [String: GameDetailSnapshot] = [:]
 
     /// Every service the client talks to, wired once by `AthenaPatchInterface`.
-    /// The view model adds presentation state on top; it does not construct or sequence services itself.
     let services: AthenaServices
     private(set) lazy var detailExtensions: GameDetailExtensionRegistry = {
         GameDetailExtensionRegistry.default(host: self, services: services)
     }()
+
+    private var busyCount = 0 {
+        didSet { isBusy = busyCount > 0 }
+    }
 
     /// Host hardware summary shown in the sidebar and in "tuned for your Mac" copy.
     var hardware: HardwareProfile { services.engine.hardware }
@@ -80,6 +110,8 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         return "Could not load \(issues.count) game manifest(s) from \(gamesDirectory.path). \(detail)"
     }
 
+    // MARK: - Derived state
+
     var filteredEntries: [LibraryEntry] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return entries }
@@ -95,32 +127,9 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         return entries.first { $0.id == id }
     }
 
-    func bootstrap() async {
-        _ = detailExtensions
-        refreshReadiness()
-        await refreshLibrary()
-        if selection == nil, let first = entries.first {
-            selection = .game(first.id)
-        }
-    }
-
-    func refreshLibrary() async {
-        do {
-            let loaded = try await services.engine.loadLibrary(includeUnowned: showUnowned)
-            entries = loaded.sorted { lhs, rhs in
-                if lhs.isOwnedAndInstalled != rhs.isOwnedAndInstalled {
-                    return lhs.isOwnedAndInstalled && !rhs.isOwnedAndInstalled
-                }
-                return lhs.manifest.title.localizedCaseInsensitiveCompare(rhs.manifest.title) == .orderedAscending
-            }
-            lastError = nil
-        } catch {
-            lastError = "Failed to scan Steam library: \(error.localizedDescription)"
-        }
-    }
-
-    func payloadReadiness(for entry: LibraryEntry) -> [PayloadAvailability] {
-        services.payloadReadiness(for: entry)
+    /// The cached snapshot for `entry`, or an empty one until `loadDetailSnapshot` has run.
+    func detailSnapshot(for entry: LibraryEntry) -> GameDetailSnapshot {
+        detailSnapshots[entry.id] ?? GameDetailSnapshot()
     }
 
     /// On-disk location of a game's `.env` profile, for "Reveal in Finder".
@@ -142,239 +151,90 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         return line == SteamConfigManager.launchCommandPlaceholder ? nil : line
     }
 
-    func applyRecommended(for entry: LibraryEntry, resetProfileToDefaults: Bool = false) async {
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let res = try await services.engine.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
-            if res.succeeded {
-                statusBanner = res.message
-                lastError = nil
-            } else {
-                lastError = res.message
-            }
-            await refreshLibrary()
-            refreshReadiness()
-        } catch {
-            lastError = error.localizedDescription
+    // MARK: - Loading
+
+    func bootstrap() async {
+        _ = detailExtensions
+        await refreshReadiness()
+        await refreshLibrary()
+        if selection == nil, let first = entries.first {
+            selection = .game(first.id)
         }
     }
 
-    func resetProfileToDefaults(for entry: LibraryEntry) async {
-        isBusy = true
-        defer { isBusy = false }
+    func refreshLibrary() async {
         do {
-            let updated = try services.engine.resetProfileToDefaults(for: entry)
-            if let updated {
-                statusBanner = "Reset \(entry.manifest.title) .env profile to standard defaults (\(updated.values.count) settings)."
-            } else {
-                statusBanner = "Cleared custom .env overrides for \(entry.manifest.title)."
+            let loaded = try await services.engine.loadLibrary(includeUnowned: showUnowned)
+            entries = loaded.sorted { lhs, rhs in
+                if lhs.isOwnedAndInstalled != rhs.isOwnedAndInstalled {
+                    return lhs.isOwnedAndInstalled && !rhs.isOwnedAndInstalled
+                }
+                return lhs.manifest.title.localizedCaseInsensitiveCompare(rhs.manifest.title) == .orderedAscending
             }
             lastError = nil
-            await refreshLibrary()
         } catch {
-            lastError = error.localizedDescription
+            lastError = "Failed to scan Steam library: \(error.localizedDescription)"
+        }
+        // Anything that refreshes the library may also have changed Steam's config or the deployed
+        // payloads, which the entry itself does not reflect.
+        if let selectedEntry {
+            await loadDetailSnapshot(for: selectedEntry)
         }
     }
 
-    func restore(for entry: LibraryEntry, deleteProfile: Bool) async {
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let res = try await services.engine.restore(for: entry, deleteProfile: deleteProfile)
-            if res.succeeded {
-                statusBanner = res.message
-                lastError = nil
-            } else {
-                lastError = res.message
-            }
-            await refreshLibrary()
-        } catch {
-            lastError = error.localizedDescription
+    /// Reads Steam's compatibility-tool and launch-option state and verifies deployed payloads for
+    /// one game, off the main thread. Views call this from `.task(id:)`.
+    func loadDetailSnapshot(for entry: LibraryEntry) async {
+        guard entry.isOwnedAndInstalled else { return }
+        let snapshot = await runOffMain { [services] in
+            GameDetailSnapshot(
+                compatTool: services.steamConfig.compatToolStatus(for: entry.manifest),
+                launchOptions: entry.manifest.steamAppId.flatMap { services.steamConfig.inspectLaunchOptions(for: $0) },
+                payloads: services.payloadReadiness(for: entry)
+            )
+        }
+        if detailSnapshots[entry.id] != snapshot {
+            detailSnapshots[entry.id] = snapshot
         }
     }
 
-    func revertManagedPatches() async {
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let res = try await services.engine.revertManagedPatches()
-            if res.succeeded {
-                statusBanner = res.message
-                lastError = nil
-            } else {
-                lastError = res.message
-            }
-            await refreshLibrary()
-            refreshReadiness()
-        } catch {
-            lastError = error.localizedDescription
+    func refreshReadiness() async {
+        let (checks, hook, agent, report) = await runOffMain { [services] in
+            (
+                services.readinessChecker.runChecks(),
+                services.hookManager.status(),
+                services.updateAgent.status(),
+                services.updateAgent.latestReport()
+            )
         }
-    }
-
-    func setProfileValue(_ value: String?, forKey key: String, appId: UInt32) async {
-        do {
-            _ = try services.engine.setProfileValue(value, forKey: key, appId: appId)
-            statusBanner = value.map { "Updated \(key)=\($0) (applies on next launch — no Steam restart needed)." }
-                ?? "Removed \(key) from profile."
-            lastError = nil
-            await refreshLibrary()
-        } catch {
-            lastError = error.localizedDescription
-        }
-    }
-
-    func copyToClipboard(_ text: String, label: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        statusBanner = "Copied \(label) to clipboard."
-    }
-
-    func openURL(_ url: URL) {
-        NSWorkspace.shared.open(url)
-    }
-
-    func refreshReadiness() {
-        readinessChecks = services.readinessChecker.runChecks()
-        hookStatus = services.hookManager.status()
-        updateAgentStatus = services.updateAgent.status()
-    }
-
-    func fetchPayloads(for entry: LibraryEntry? = nil) async {
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let results: [PayloadSyncItem]
-            if let entry {
-                results = try await services.payloadRepository.syncManifestPayloads(for: entry.manifest)
-            } else {
-                results = try await services.syncAllPayloads()
-            }
-            let downloaded = results.filter { $0.action == .downloaded }.count
-            let upToDate = results.filter { $0.action == .alreadyUpToDate }.count
-            let missing = results.filter { $0.action == .missingFromIndex }.count
-            statusBanner = "Payload sync complete: \(downloaded) downloaded, \(upToDate) already cached\(missing > 0 ? ", \(missing) not in release index" : "")."
-            lastError = nil
-            await refreshLibrary()
-            refreshReadiness()
-        } catch {
-            lastError = "Payload download failed: \(error.localizedDescription)"
-        }
-    }
-
-    func checkForRemoteUpdates() async {
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let report = try await services.checkForUpdates(entries: entries)
+        readinessChecks = checks
+        hookStatus = hook
+        updateAgentStatus = agent
+        if let report {
             lastUpdateReport = report
-            if report.hasUpdates {
-                statusBanner = "\(report.updates.count) update(s) available in release \(report.releaseTag)."
-            } else {
-                statusBanner = "All installed payloads are up to date with release \(report.releaseTag)."
-            }
-            lastError = nil
-        } catch {
-            lastError = "Update check failed: \(error.localizedDescription)"
         }
     }
 
-    func setBackgroundUpdateChecker(enabled: Bool) async {
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let res: FixOperationResult
-            if enabled {
-                res = try await services.enableBackgroundUpdateChecker()
-            } else {
-                res = try await services.updateAgent.disable()
-            }
-            if res.succeeded {
-                statusBanner = res.message
-                lastError = nil
-            } else {
-                lastError = res.message
-            }
-            refreshReadiness()
-        } catch {
-            lastError = error.localizedDescription
-        }
-    }
+    // MARK: - Running operations
 
-    func installOrUpdateAthenaHook() async {
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let res = try services.hookManager.installOrUpdate()
-            if res.succeeded {
-                statusBanner = res.message
-                lastError = nil
-            } else {
-                lastError = res.message
-            }
-            refreshReadiness()
-        } catch {
-            lastError = error.localizedDescription
-        }
-    }
-
-    func compatToolStatus(for entry: LibraryEntry) -> CompatToolStatus {
-        services.steamConfig.compatToolStatus(for: entry.manifest)
-    }
-
-    func applyRecommendedCompatTool(for entry: LibraryEntry) async {
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            if case .mismatch(_, _, let targetTool, _, _) = try services.applyRecommendedCompatTool(for: entry.manifest) {
-                statusBanner = "Configured Steam Compatibility Tool for \(entry.manifest.title) → \(targetTool)."
-                lastError = nil
-                await refreshLibrary()
-            }
-        } catch {
-            lastError = error.localizedDescription
-        }
-    }
-
-    func launchOptionsInspection(for entry: LibraryEntry) -> LaunchOptionsInspection? {
-        guard let appId = entry.manifest.steamAppId else { return nil }
-        return services.steamConfig.inspectLaunchOptions(for: appId)
-    }
-
-    func migrateLegacyLaunchOptions(for entry: LibraryEntry) async {
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let res = try services.migrateLaunchOptions(for: entry)
-            statusBanner = "Migrated \(res.importedKeys.count) setting(s) (\(res.importedKeys.joined(separator: ", "))) from Steam Launch Options into Athena .env."
-            lastError = nil
-            await refreshLibrary()
-        } catch {
-            lastError = error.localizedDescription
-        }
-    }
-
-    func inspectCrashFile(at url: URL, for entry: LibraryEntry) {
-        do {
-            let diag = try services.engine.diagnostics.diagnoseFile(at: url, for: entry.manifest)
-            crashResultsByGame[entry.id] = GameCrashResult(sourcePath: url.path, diagnosis: diag)
-            lastError = nil
-        } catch {
-            lastError = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
-        }
-    }
-
-    func perform(_ operation: @MainActor () async throws -> String?) async {
-        isBusy = true
-        defer { isBusy = false }
+    /// Runs one user-initiated operation with the busy indicator on.
+    /// A returned message replaces the status banner and clears the error banner. A thrown error
+    /// goes to the error banner, optionally prefixed with what was being attempted.
+    private func run(failurePrefix: String? = nil, _ operation: @MainActor () async throws -> String?) async {
+        busyCount += 1
+        defer { busyCount -= 1 }
         do {
             if let message = try await operation() {
                 statusBanner = message
                 lastError = nil
             }
         } catch {
-            lastError = error.localizedDescription
+            lastError = failurePrefix.map { "\($0): \(error.localizedDescription)" } ?? error.localizedDescription
         }
+    }
+
+    func perform(_ operation: @MainActor () async throws -> String?) async {
+        await run(operation)
     }
 
     func setStatus(_ message: String?) {
@@ -385,11 +245,156 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         lastError = message
     }
 
-    func scanLatestCrash(for entry: LibraryEntry) {
-        guard let latest = services.engine.diagnostics.findLatestCrashReport(for: entry) else {
+    // MARK: - Fix and profile actions
+
+    func applyRecommended(for entry: LibraryEntry, resetProfileToDefaults: Bool = false) async {
+        await run { [self] in
+            let result = try await services.engine.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
+            await refreshLibrary()
+            await refreshReadiness()
+            return try result.successMessage()
+        }
+    }
+
+    func resetProfileToDefaults(for entry: LibraryEntry) async {
+        await run { [self] in
+            let updated = try await runOffMain { [services] in try services.engine.resetProfileToDefaults(for: entry) }
+            await refreshLibrary()
+            if let updated {
+                return "Reset \(entry.manifest.title) .env profile to standard defaults (\(updated.values.count) settings)."
+            }
+            return "Cleared custom .env overrides for \(entry.manifest.title)."
+        }
+    }
+
+    func restore(for entry: LibraryEntry, deleteProfile: Bool) async {
+        await run { [self] in
+            let result = try await services.engine.restore(for: entry, deleteProfile: deleteProfile)
+            await refreshLibrary()
+            return try result.successMessage()
+        }
+    }
+
+    func revertManagedPatches() async {
+        await run { [self] in
+            let result = try await services.engine.revertManagedPatches()
+            await refreshLibrary()
+            await refreshReadiness()
+            return try result.successMessage()
+        }
+    }
+
+    /// Not counted as busy: toggles call this in quick succession and must stay responsive.
+    func setProfileValue(_ value: String?, forKey key: String, appId: UInt32) async {
+        do {
+            _ = try await runOffMain { [services] in try services.engine.setProfileValue(value, forKey: key, appId: appId) }
+            statusBanner = value.map { "Updated \(key)=\($0) (applies on next launch — no Steam restart needed)." }
+                ?? "Removed \(key) from profile."
+            lastError = nil
+            await refreshLibrary()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Payloads, updates and the runtime hook
+
+    func fetchPayloads(for entry: LibraryEntry? = nil) async {
+        await run(failurePrefix: "Payload download failed") { [self] in
+            let results: [PayloadSyncItem]
+            if let entry {
+                results = try await services.payloadRepository.syncManifestPayloads(for: entry.manifest)
+            } else {
+                results = try await services.syncAllPayloads()
+            }
+            await refreshLibrary()
+            await refreshReadiness()
+            let downloaded = results.filter { $0.action == .downloaded }.count
+            let upToDate = results.filter { $0.action == .alreadyUpToDate }.count
+            let missing = results.filter { $0.action == .missingFromIndex }.count
+            return "Payload sync complete: \(downloaded) downloaded, \(upToDate) already cached\(missing > 0 ? ", \(missing) not in release index" : "")."
+        }
+    }
+
+    func checkForRemoteUpdates() async {
+        await run(failurePrefix: "Update check failed") { [self] in
+            let report = try await services.checkForUpdates(entries: entries)
+            lastUpdateReport = report
+            return report.hasUpdates
+                ? "\(report.updates.count) update(s) available in release \(report.releaseTag)."
+                : "All installed payloads are up to date with release \(report.releaseTag)."
+        }
+    }
+
+    func setBackgroundUpdateChecker(enabled: Bool) async {
+        await run { [self] in
+            let result = enabled
+                ? try await services.enableBackgroundUpdateChecker()
+                : try await services.updateAgent.disable()
+            await refreshReadiness()
+            return try result.successMessage()
+        }
+    }
+
+    func installOrUpdateAthenaHook() async {
+        await run { [self] in
+            let result = try await runOffMain { [services] in try services.hookManager.installOrUpdate() }
+            await refreshReadiness()
+            return try result.successMessage()
+        }
+    }
+
+    // MARK: - Steam configuration
+
+    func applyRecommendedCompatTool(for entry: LibraryEntry) async {
+        await run { [self] in
+            let status = try await runOffMain { [services] in try services.applyRecommendedCompatTool(for: entry.manifest) }
+            guard case .mismatch(_, _, let targetTool, _, _) = status else { return nil }
+            await refreshLibrary()
+            return "Configured Steam Compatibility Tool for \(entry.manifest.title) → \(targetTool)."
+        }
+    }
+
+    func migrateLegacyLaunchOptions(for entry: LibraryEntry) async {
+        await run { [self] in
+            let result = try await runOffMain { [services] in try services.migrateLaunchOptions(for: entry) }
+            await refreshLibrary()
+            return "Migrated \(result.importedKeys.count) setting(s) (\(result.importedKeys.joined(separator: ", "))) from Steam Launch Options into Athena .env."
+        }
+    }
+
+    // MARK: - Crash diagnostics
+
+    func inspectCrashFile(at url: URL, for entry: LibraryEntry) async {
+        do {
+            let diagnosis = try await runOffMain { [services] in
+                try services.engine.diagnostics.diagnoseFile(at: url, for: entry.manifest)
+            }
+            crashResultsByGame[entry.id] = GameCrashResult(sourcePath: url.path, diagnosis: diagnosis)
+            lastError = nil
+        } catch {
+            lastError = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
+        }
+    }
+
+    func scanLatestCrash(for entry: LibraryEntry) async {
+        let latest = await runOffMain { [services] in services.engine.diagnostics.findLatestCrashReport(for: entry) }
+        guard let latest else {
             statusBanner = "No crash reports found for \(entry.manifest.title) (clean sessions!)."
             return
         }
-        inspectCrashFile(at: latest, for: entry)
+        await inspectCrashFile(at: latest, for: entry)
+    }
+
+    // MARK: - System integration
+
+    func copyToClipboard(_ text: String, label: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        statusBanner = "Copied \(label) to clipboard."
+    }
+
+    func openURL(_ url: URL) {
+        NSWorkspace.shared.open(url)
     }
 }

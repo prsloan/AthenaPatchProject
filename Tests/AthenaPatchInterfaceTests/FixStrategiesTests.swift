@@ -10,6 +10,8 @@ private struct MockProcessRunner: ProcessRunning {
     func run(executable: String, arguments: [String], environment: [String: String]) async -> ProcessResult {
         handler(executable, arguments, environment)
     }
+
+    func launchDetached(executable: String, arguments: [String], environment: [String: String], currentDirectory: URL?) throws {}
 }
 
 final class FixStrategiesTests: XCTestCase {
@@ -119,7 +121,7 @@ final class FixStrategiesTests: XCTestCase {
         XCTAssertTrue(missingRes.message.contains("Missing runtime payload"))
     }
 
-    func testLegacyScriptStrategyDelegatesStatusInstallAndRestore() async {
+    func testLegacyScriptStrategyDelegatesStatusInstallAndRestore() async throws {
         let runner = MockProcessRunner { executable, args, env in
             XCTAssertEqual(executable, "/bin/bash")
             XCTAssertEqual(env["MGVF_FRONTEND"], "app")
@@ -133,6 +135,7 @@ final class FixStrategiesTests: XCTestCase {
             return ProcessResult(exitCode: 0, output: "Installed successfully")
         }
 
+        try Data("#!/bin/bash\n".utf8).write(to: tmpDir.appendingPathComponent("install-fh5-fix.sh"))
         let strategy = LegacyScriptStrategy(scriptsDirectory: tmpDir, runner: runner)
         let manifest = GameManifest(
             id: "legacy-title",
@@ -160,6 +163,39 @@ final class FixStrategiesTests: XCTestCase {
 
         let res = await strategy.restore(manifest: manifest, installation: install)
         XCTAssertTrue(res.succeeded)
+    }
+
+    func testLegacyScriptStrategyExplainsAMissingScriptWithoutRunningAnything() async {
+        let runner = MockProcessRunner { _, _, _ in
+            XCTFail("nothing may be executed when the installer script is absent")
+            return ProcessResult(exitCode: 127, output: "")
+        }
+        // A packaged build has no legacy/fixes directory at all.
+        let strategy = LegacyScriptStrategy(
+            scriptsDirectory: tmpDir.appendingPathComponent("not-shipped", isDirectory: true),
+            runner: runner
+        )
+        let manifest = GameManifest(
+            id: "legacy-title",
+            title: "Legacy Title",
+            steamAppId: 1551360,
+            executable: "Game.exe",
+            supportTier: .playable,
+            graphicsBackend: "D3DMetal",
+            summary: "Legacy",
+            strategy: .legacyScript,
+            legacyInstaller: "install-fh5-fix.sh"
+        )
+        let install = InstalledGame(steamAppId: 1551360, name: "Legacy Title", installDirectory: gameDir)
+
+        guard case .error(let message) = await strategy.status(for: manifest, installation: install) else {
+            return XCTFail("expected an explanatory error status")
+        }
+        XCTAssertTrue(message.contains("not included in this build"), message)
+
+        let ins = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertFalse(ins.succeeded)
+        XCTAssertTrue(ins.message.contains("install-fh5-fix.sh"), ins.message)
     }
 
     func testForwarderProxyLifecycleUpgradeAndStockProtection() async throws {
