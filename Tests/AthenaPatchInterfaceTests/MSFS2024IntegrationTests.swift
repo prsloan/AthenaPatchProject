@@ -29,6 +29,39 @@ private struct StubVPilotProcessRunner: ProcessRunning {
     func launchDetached(executable: String, arguments: [String], environment: [String: String], currentDirectory: URL?) throws {}
 }
 
+/// Wraps `StubVPilotProcessRunner` and records every command it is asked to run.
+private final class RecordingVPilotProcessRunner: ProcessRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private let stub: StubVPilotProcessRunner
+    private var recorded: [[String]] = []
+
+    init(prefixURL: URL) {
+        stub = StubVPilotProcessRunner(prefixURL: prefixURL)
+    }
+
+    /// Executable followed by its arguments, one entry per command, in call order.
+    var commands: [[String]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+
+    private func record(_ command: [String]) {
+        lock.lock()
+        defer { lock.unlock() }
+        recorded.append(command)
+    }
+
+    func run(executable: String, arguments: [String], environment: [String: String]) async -> ProcessResult {
+        record([executable] + arguments)
+        return await stub.run(executable: executable, arguments: arguments, environment: environment)
+    }
+
+    func launchDetached(executable: String, arguments: [String], environment: [String: String], currentDirectory: URL?) throws {
+        record([executable] + arguments)
+    }
+}
+
 private struct StubArchiveFetcher: HTTPFetching {
     let responses: [URL: Data]
 
@@ -579,52 +612,92 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertNil(env["HTTPS_PROXY"])
     }
 
+    /// A fake home with a Rosetta Wine runner, a fake MSFS prefix, a locally built audio proxy and a
+    /// `VPilotManager` whose downloads come from a stub. `pinnedInstaller` and `pinnedSimConnect` are
+    /// the bytes the manager is told to expect; `servedInstaller` and `servedSimConnect` are what the
+    /// stub download returns.
+    private struct VPilotInstallFixture {
+        static let installerBytes = Data("MZ-fake-nsis-installer".utf8)
+        static let simConnectBytes = Data("MZ-fake-simconnect-dll".utf8)
+        static let proxyBytes = Data("ATHENA-RESAMPLEDMO-PE32".utf8)
+        static let userConfigXML = "<vPilotConfig><NetworkCID>1234567</NetworkCID></vPilotConfig>\n"
+
+        let manager: VPilotManager
+        let repository: PayloadRepository
+        let runner: RecordingVPilotProcessRunner
+        let release: VPilotPinnedRelease
+        let vpPrefix: URL
+        let msfsPrefix: URL
+        let msfsAppData: URL
+
+        init(
+            root: URL,
+            servedInstaller: Data = installerBytes,
+            servedSimConnect: Data = simConnectBytes,
+            existingUserConfig: Bool
+        ) throws {
+            let fm = FileManager.default
+            let fakeHome = root.appendingPathComponent("vp-home", isDirectory: true)
+            let cx27 = fakeHome.appendingPathComponent("Library/Application Support/notproton/runners/crossover-27.0.0.41303-fex/CrossOver", isDirectory: true)
+            try fm.createDirectory(at: cx27.appendingPathComponent("lib/wine/x86_64-unix"), withIntermediateDirectories: true)
+            try fm.createDirectory(at: cx27.appendingPathComponent("bin"), withIntermediateDirectories: true)
+            try Data().write(to: cx27.appendingPathComponent("lib/wine/x86_64-unix/wine"))
+            try Data().write(to: cx27.appendingPathComponent("bin/wineserver-x86"))
+
+            // Fake MSFS prefix
+            msfsPrefix = root.appendingPathComponent("msfs-pfx", isDirectory: true)
+            msfsAppData = msfsPrefix.appendingPathComponent("drive_c/users/crossover/AppData/Roaming/Microsoft Flight Simulator 2024", isDirectory: true)
+            try fm.createDirectory(at: msfsAppData, withIntermediateDirectories: true)
+
+            // Local runtime/build with resampledmo-x86.dll
+            let runtimeBuild = root.appendingPathComponent("runtime-build", isDirectory: true)
+            try fm.createDirectory(at: runtimeBuild, withIntermediateDirectories: true)
+            try Self.proxyBytes.write(to: runtimeBuild.appendingPathComponent("resampledmo-x86.dll"))
+
+            vpPrefix = AthenaIdentity.prefixesDirectory(home: fakeHome).appendingPathComponent("vpilot", isDirectory: true)
+            if existingUserConfig {
+                let existingVPDir = vpPrefix.appendingPathComponent("drive_c/users/crossover/AppData/Local/vPilot", isDirectory: true)
+                try fm.createDirectory(at: existingVPDir, withIntermediateDirectories: true)
+                try Data(Self.userConfigXML.utf8).write(to: existingVPDir.appendingPathComponent("vPilotConfig.xml"))
+            }
+
+            release = VPilotPinnedRelease(
+                version: "9.9.9",
+                installerURL: URL(string: "https://vpilot.example.invalid/vPilot-Setup-9.9.9.exe")!,
+                installerSHA256: PayloadRepository.sha256Hex(of: Self.installerBytes),
+                simConnectDLLURL: URL(string: "https://vpilot.example.invalid/SimConnect.dll")!,
+                simConnectDLLSHA256: PayloadRepository.sha256Hex(of: Self.simConnectBytes)
+            )
+            // The download page is deliberately not served: install must not depend on it.
+            let fetcher = StubArchiveFetcher(responses: [
+                release.installerURL: servedInstaller,
+                release.simConnectDLLURL: servedSimConnect,
+            ])
+            repository = PayloadRepository(
+                localBuildDirectory: runtimeBuild,
+                cacheDirectory: root.appendingPathComponent("cache", isDirectory: true),
+                http: fetcher
+            )
+            runner = RecordingVPilotProcessRunner(prefixURL: vpPrefix)
+            manager = VPilotManager(
+                homeDirectory: fakeHome,
+                prefixDirectory: vpPrefix,
+                pinnedRelease: release,
+                http: fetcher,
+                processRunner: runner,
+                isVPilotRunning: { false }
+            )
+        }
+    }
+
     func testVPilotInstallPreservesUserConfigAndInstallsAudioProxy() async throws {
         let fm = FileManager.default
-        let fakeHome = tempRoot.appendingPathComponent("vp-home", isDirectory: true)
-        let cx27 = fakeHome.appendingPathComponent("Library/Application Support/notproton/runners/crossover-27.0.0.41303-fex/CrossOver", isDirectory: true)
-        try fm.createDirectory(at: cx27.appendingPathComponent("lib/wine/x86_64-unix"), withIntermediateDirectories: true)
-        try fm.createDirectory(at: cx27.appendingPathComponent("bin"), withIntermediateDirectories: true)
-        try Data().write(to: cx27.appendingPathComponent("lib/wine/x86_64-unix/wine"))
-        try Data().write(to: cx27.appendingPathComponent("bin/wineserver-x86"))
+        let fixture = try VPilotInstallFixture(root: tempRoot, existingUserConfig: true)
+        let mgr = fixture.manager
 
-        // Fake MSFS prefix
-        let msfsPfx = tempRoot.appendingPathComponent("msfs-pfx", isDirectory: true)
-        let msfsAppData = msfsPfx.appendingPathComponent("drive_c/users/crossover/AppData/Roaming/Microsoft Flight Simulator 2024", isDirectory: true)
-        try fm.createDirectory(at: msfsAppData, withIntermediateDirectories: true)
-
-        // Local runtime/build with resampledmo-x86.dll
-        let runtimeBuild = tempRoot.appendingPathComponent("runtime-build", isDirectory: true)
-        try fm.createDirectory(at: runtimeBuild, withIntermediateDirectories: true)
-        let proxyBytes = Data("ATHENA-RESAMPLEDMO-PE32".utf8)
-        try proxyBytes.write(to: runtimeBuild.appendingPathComponent("resampledmo-x86.dll"))
-
-        let vpPrefix = AthenaIdentity.prefixesDirectory(home: fakeHome).appendingPathComponent("vpilot", isDirectory: true)
-        let existingVPDir = vpPrefix.appendingPathComponent("drive_c/users/crossover/AppData/Local/vPilot", isDirectory: true)
-        try fm.createDirectory(at: existingVPDir, withIntermediateDirectories: true)
-        let userConfigXML = "<vPilotConfig><NetworkCID>1234567</NetworkCID></vPilotConfig>\n"
-        try Data(userConfigXML.utf8).write(to: existingVPDir.appendingPathComponent("vPilotConfig.xml"))
-
-        let fetcher = StubArchiveFetcher(responses: [
-            VPilotManager.downloadPageURL: Data("<a href=\"/Assets/Files/Installers/vPilot-Setup-3.12.1.exe\">3.12.1</a>".utf8),
-            VPilotManager.fallbackInstallerURL: Data("MZ-fake-nsis-installer".utf8),
-            VPilotManager.simConnectDLLURL: Data("MZ-fake-simconnect-dll".utf8),
-        ])
-        let repo = PayloadRepository(
-            localBuildDirectory: runtimeBuild,
-            cacheDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true),
-            http: fetcher
-        )
-        let mgr = VPilotManager(
-            homeDirectory: fakeHome,
-            prefixDirectory: vpPrefix,
-            http: fetcher,
-            processRunner: StubVPilotProcessRunner(prefixURL: vpPrefix)
-        )
-
-        let state = try await mgr.install(msfsPrefix: msfsPfx, payloadRepository: repo)
+        let state = try await mgr.install(msfsPrefix: fixture.msfsPrefix, payloadRepository: fixture.repository)
         XCTAssertTrue(state.isInstalled)
-        XCTAssertEqual(state.installedVersion, "3.12.1")
+        XCTAssertEqual(state.installedVersion, "9.9.9")
         XCTAssertTrue(state.hasResamplerProxy)
         XCTAssertTrue(state.hasSimConnectDLL)
         XCTAssertTrue(state.hasSimConnectCfg)
@@ -632,13 +705,106 @@ final class MSFS2024IntegrationTests: XCTestCase {
 
         // Verify user's vPilotConfig.xml was preserved intact
         let afterCfg = try String(contentsOf: mgr.vPilotConfigURL, encoding: .utf8)
-        XCTAssertEqual(afterCfg, userConfigXML)
+        XCTAssertEqual(afterCfg, VPilotInstallFixture.userConfigXML)
         // Verify resampledmo.dll replaced stock and kept .wine-orig backup
-        XCTAssertEqual(try Data(contentsOf: mgr.syswow64ResampledmoURL), proxyBytes)
+        XCTAssertEqual(try Data(contentsOf: mgr.syswow64ResampledmoURL), VPilotInstallFixture.proxyBytes)
         XCTAssertTrue(fm.fileExists(atPath: mgr.syswow64ResampledmoURL.path + ".wine-orig"))
         // Verify MSFS 2024 AppData symlink created for model matching
-        let symlinkURL = vpPrefix.appendingPathComponent("drive_c/users/crossover/AppData/Roaming/Microsoft Flight Simulator 2024")
-        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: symlinkURL.path), msfsAppData.path)
+        let symlinkURL = fixture.vpPrefix.appendingPathComponent("drive_c/users/crossover/AppData/Roaming/Microsoft Flight Simulator 2024")
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: symlinkURL.path), fixture.msfsAppData.path)
+    }
+
+    func testVPilotInstallRunsVerifiedInstallerAndRecordsFullHashes() async throws {
+        let fixture = try VPilotInstallFixture(root: tempRoot, existingUserConfig: false)
+        let mgr = fixture.manager
+
+        try await mgr.install(msfsPrefix: nil, payloadRepository: fixture.repository)
+
+        // The installer that ran is the verified download, and the verified SimConnect.dll was installed.
+        let installerRuns = fixture.runner.commands.filter { $0.contains("/S") }
+        XCTAssertEqual(installerRuns.count, 1)
+        XCTAssertEqual(installerRuns.first?.dropFirst().first.map { URL(fileURLWithPath: $0).lastPathComponent }, "vPilot-Setup-9.9.9.exe")
+        XCTAssertEqual(try Data(contentsOf: mgr.simConnectDLLURLInPrefix), VPilotInstallFixture.simConnectBytes)
+
+        let record = try XCTUnwrap(mgr.loadInstallRecord())
+        XCTAssertEqual(record.version, "9.9.9")
+        XCTAssertEqual(record.installerURL, fixture.release.installerURL.absoluteString)
+        XCTAssertEqual(record.installerSha256, sha256(VPilotInstallFixture.installerBytes))
+        XCTAssertEqual(record.installerSha256?.count, 64)
+        XCTAssertEqual(record.simConnectSha256, sha256(VPilotInstallFixture.simConnectBytes))
+    }
+
+    func testVPilotInstallRejectsTamperedInstallerBeforeRunningAnything() async throws {
+        let fm = FileManager.default
+        let tampered = Data("MZ-not-the-installer-we-pinned".utf8)
+        let fixture = try VPilotInstallFixture(root: tempRoot, servedInstaller: tampered, existingUserConfig: false)
+        let mgr = fixture.manager
+
+        do {
+            try await mgr.install(msfsPrefix: fixture.msfsPrefix, payloadRepository: fixture.repository)
+            XCTFail("Install must fail when the installer does not match its pinned SHA-256.")
+        } catch let VPilotError.integrityCheckFailed(fileName, expected, actual) {
+            XCTAssertEqual(fileName, "vPilot-Setup-9.9.9.exe")
+            XCTAssertEqual(expected, sha256(VPilotInstallFixture.installerBytes))
+            XCTAssertEqual(actual, sha256(tampered))
+        }
+
+        // Nothing ran and nothing was written: not even the prefix directory or the staged installer.
+        XCTAssertEqual(fixture.runner.commands, [])
+        XCTAssertFalse(fm.fileExists(atPath: fixture.vpPrefix.path))
+        XCTAssertNil(mgr.loadInstallRecord())
+        XCTAssertFalse(mgr.inspect().isInstalled)
+    }
+
+    func testVPilotInstallRejectsTamperedSimConnectDLLAndLeavesExistingInstallAlone() async throws {
+        let fm = FileManager.default
+        let fixture = try VPilotInstallFixture(
+            root: tempRoot,
+            servedSimConnect: Data("MZ-not-the-simconnect-we-pinned".utf8),
+            existingUserConfig: true
+        )
+        let mgr = fixture.manager
+        let prefixContentsBefore = try fm.subpathsOfDirectory(atPath: fixture.vpPrefix.path).sorted()
+
+        do {
+            try await mgr.install(msfsPrefix: fixture.msfsPrefix, payloadRepository: fixture.repository)
+            XCTFail("Install must fail when SimConnect.dll does not match its pinned SHA-256.")
+        } catch let error as VPilotError {
+            guard case .integrityCheckFailed(let fileName, _, _) = error else {
+                return XCTFail("Expected integrityCheckFailed, got \(error).")
+            }
+            XCTAssertEqual(fileName, "SimConnect.dll")
+            // Both frontends show `localizedDescription`: it must name the file and say nothing was installed.
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains("SimConnect.dll"), message)
+            XCTAssertTrue(message.contains("vPilot was not installed"), message)
+        }
+
+        // A good installer is not run either when the DLL fails, and the existing prefix is untouched.
+        XCTAssertEqual(fixture.runner.commands, [])
+        XCTAssertEqual(try fm.subpathsOfDirectory(atPath: fixture.vpPrefix.path).sorted(), prefixContentsBefore)
+        XCTAssertEqual(try String(contentsOf: mgr.vPilotConfigURL, encoding: .utf8), VPilotInstallFixture.userConfigXML)
+    }
+
+    func testVPilotPinnedReleaseAndOlderInstallRecords() throws {
+        let pinned = VPilotPinnedRelease.current
+        XCTAssertEqual(pinned.installerURL.host, "vpilot.rosscarlson.dev")
+        XCTAssertEqual(pinned.simConnectDLLURL.host, "vpilot.rosscarlson.dev")
+        XCTAssertTrue(pinned.installerURL.lastPathComponent.contains(pinned.version))
+        for hash in [pinned.installerSHA256, pinned.simConnectDLLSHA256] {
+            XCTAssertEqual(hash.count, 64)
+            XCTAssertTrue(hash.allSatisfy { $0.isHexDigit && !$0.isUppercase }, hash)
+        }
+        XCTAssertEqual(VPilotManager(homeDirectory: tempRoot).pinnedRelease, pinned)
+
+        // Records written before the hashes were stored still load.
+        let olderRecord = Data("""
+        {"version":"3.12.1","installerURL":"https://vpilot.rosscarlson.dev/x.exe","installedAt":"2026-01-01T00:00:00Z","extractedCosturaCount":3,"resampledmoSha256Prefix":"abcdef012345"}
+        """.utf8)
+        let decoded = try JSONDecoder().decode(VPilotInstallRecord.self, from: olderRecord)
+        XCTAssertEqual(decoded.version, "3.12.1")
+        XCTAssertNil(decoded.installerSha256)
+        XCTAssertNil(decoded.simConnectSha256)
     }
 
     func testDotNetCosturaInflateRoundTrip() throws {

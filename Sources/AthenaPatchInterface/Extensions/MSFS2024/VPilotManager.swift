@@ -1,6 +1,7 @@
 // AthenaPatchInterface -- Managed vPilot (VATSIM + Audio for VATSIM) installer & launcher for MSFS 2024.
 // Runs vPilot in an isolated Rosetta 2 Wine prefix (reusing NotProton's installed CrossOver runner) with:
-//   - Official vPilot installer + SimConnect.dll downloaded from vpilot.rosscarlson.dev at runtime
+//   - Official vPilot installer + SimConnect.dll downloaded from vpilot.rosscarlson.dev at runtime and
+//     checked against the SHA-256 hashes pinned in `VPilotPinnedRelease` before they are used
 //   - Pure-Swift Costura.Fody .NET ManifestResource DLL extractor (zero .NET 4.8 install required)
 //   - Athena's clean-room resampledmo-x86.dll proxy fixing Wine WASAPI mono->stereo / sample-rate playback
 //   - Automatic SimConnect.cfg wiring, MSFS 2024 model-matching AppData symlink, and vPilotConfig.xml preservation
@@ -25,25 +26,74 @@ public struct RosettaWineRunner: Equatable, Sendable {
     }
 }
 
+/// A vPilot release Athena Patch will install: where its installer and `SimConnect.dll` are downloaded
+/// from, and the SHA-256 each download must have before it is written into the Wine prefix or run.
+///
+/// These are third-party binaries this project does not build, so unlike the payloads in
+/// `payloads-manifest.json` their hashes are pinned in source. Installing a newer vPilot means
+/// adding its hashes here; `VPilotManager.install` refuses anything that does not match.
+public struct VPilotPinnedRelease: Equatable, Sendable {
+    public let version: String
+    public let installerURL: URL
+    /// Lowercase hex SHA-256 of the installer at `installerURL`.
+    public let installerSHA256: String
+    public let simConnectDLLURL: URL
+    /// Lowercase hex SHA-256 of the file at `simConnectDLLURL`.
+    public let simConnectDLLSHA256: String
+
+    public init(
+        version: String,
+        installerURL: URL,
+        installerSHA256: String,
+        simConnectDLLURL: URL,
+        simConnectDLLSHA256: String
+    ) {
+        self.version = version
+        self.installerURL = installerURL
+        self.installerSHA256 = installerSHA256
+        self.simConnectDLLURL = simConnectDLLURL
+        self.simConnectDLLSHA256 = simConnectDLLSHA256
+    }
+
+    /// vPilot 3.12.1. The hashes are of the files vpilot.rosscarlson.dev served on 2026-12-09
+    /// (13,984,016 and 45,568 bytes); they record what was served that day, not a hash published
+    /// by vPilot's author.
+    public static let current = VPilotPinnedRelease(
+        version: "3.12.1",
+        installerURL: URL(string: "https://vpilot.rosscarlson.dev/Assets/Files/Installers/vPilot-Setup-3.12.1.exe")!,
+        installerSHA256: "528a51bf0e71ada11103314d18a9fc0321afac94e2706f2fb13e0fbf5bb4beaa",
+        simConnectDLLURL: URL(string: "https://vpilot.rosscarlson.dev/Assets/Files/SimConnect.dll")!,
+        simConnectDLLSHA256: "ffa4547d13dc8c2a25ca6049640918fad080051aa357e17a88608df6f15c3ad4"
+    )
+}
+
 public struct VPilotInstallRecord: Codable, Equatable, Sendable {
     public let version: String
     public let installerURL: String
     public let installedAt: String
     public let extractedCosturaCount: Int
     public let resampledmoSha256Prefix: String?
+    /// Full SHA-256 of the installer that was run. `nil` in records written before this was stored.
+    public let installerSha256: String?
+    /// Full SHA-256 of the `SimConnect.dll` that was installed. `nil` in older records.
+    public let simConnectSha256: String?
 
     public init(
         version: String,
         installerURL: String,
         installedAt: String,
         extractedCosturaCount: Int,
-        resampledmoSha256Prefix: String?
+        resampledmoSha256Prefix: String?,
+        installerSha256: String? = nil,
+        simConnectSha256: String? = nil
     ) {
         self.version = version
         self.installerURL = installerURL
         self.installedAt = installedAt
         self.extractedCosturaCount = extractedCosturaCount
         self.resampledmoSha256Prefix = resampledmoSha256Prefix
+        self.installerSha256 = installerSha256
+        self.simConnectSha256 = simConnectSha256
     }
 }
 
@@ -97,6 +147,8 @@ public enum VPilotError: Error, LocalizedError, Sendable {
     case runnerNotFound
     case resamplerProxyMissing(String)
     case installerDownloadFailed(String)
+    /// A download did not have the SHA-256 pinned for it. Thrown before anything is written or run.
+    case integrityCheckFailed(fileName: String, expected: String, actual: String)
     case wineCommandFailed(step: String, exitCode: Int32, detail: String)
     case vPilotNotInstalled
     case costuraExtractionFailed(String)
@@ -109,6 +161,11 @@ public enum VPilotError: Error, LocalizedError, Sendable {
             return "Athena audio resampler proxy (resampledmo-x86.dll) is missing: \(detail)"
         case .installerDownloadFailed(let detail):
             return "Failed to download vPilot installer or SimConnect.dll: \(detail)"
+        case .integrityCheckFailed(let fileName, let expected, let actual):
+            return "The downloaded \(fileName) is not the file Athena Patch expects, so vPilot was not installed and nothing was changed. "
+                + "The download may be corrupted, or the file on vpilot.rosscarlson.dev may have been replaced. "
+                + "Try again; if this keeps happening, check for an Athena Patch update. "
+                + "(SHA-256 expected \(expected.prefix(12)), got \(actual.prefix(12)).)"
         case .wineCommandFailed(let step, let code, let detail):
             return "vPilot \(step) failed (exit \(code)): \(detail)"
         case .vPilotNotInstalled:
@@ -460,24 +517,27 @@ public enum DotNetCosturaExtractor {
 
 public struct VPilotManager: Sendable {
     public static let downloadPageURL = URL(string: "https://vpilot.rosscarlson.dev/Download")!
-    public static let fallbackInstallerURL = URL(string: "https://vpilot.rosscarlson.dev/Assets/Files/Installers/vPilot-Setup-3.12.1.exe")!
-    public static let fallbackVersion = "3.12.1"
-    public static let simConnectDLLURL = URL(string: "https://vpilot.rosscarlson.dev/Assets/Files/SimConnect.dll")!
     public static let resampledmoPayloadName = "resampledmo-x86.dll"
 
     public let homeDirectory: URL
     public let prefixDirectory: URL
+    /// The only vPilot release `install` will download and run.
+    public let pinnedRelease: VPilotPinnedRelease
     private let fs: FileSystemProtocol
     private let http: HTTPFetching
     private let processRunner: ProcessRunning
     private let simConnectManager: SimConnectManager
     private let runningCheck: @Sendable () -> Bool
 
-    /// - Parameter isVPilotRunning: How to tell whether vPilot is running. Tests pass a constant
-    ///   so they never depend on what happens to be running on the machine.
+    /// - Parameters:
+    ///   - pinnedRelease: The vPilot release to install and the hashes its downloads must have.
+    ///     Tests pass one whose hashes match their stub downloads.
+    ///   - isVPilotRunning: How to tell whether vPilot is running. Tests pass a constant
+    ///     so they never depend on what happens to be running on the machine.
     public init(
         homeDirectory: URL = AthenaIdentity.homeDirectory(),
         prefixDirectory: URL? = nil,
+        pinnedRelease: VPilotPinnedRelease = .current,
         fs: FileSystemProtocol = LocalFileSystem(),
         http: HTTPFetching = URLSessionHTTPFetcher(),
         processRunner: ProcessRunning = SystemProcessRunner(),
@@ -487,6 +547,7 @@ public struct VPilotManager: Sendable {
         self.runningCheck = isVPilotRunning
         self.homeDirectory = homeDirectory
         self.prefixDirectory = prefixDirectory ?? AthenaIdentity.prefixesDirectory(home: homeDirectory).appendingPathComponent("vpilot", isDirectory: true)
+        self.pinnedRelease = pinnedRelease
         self.fs = fs
         self.http = http
         self.processRunner = processRunner
@@ -572,7 +633,7 @@ public struct VPilotManager: Sendable {
 
         return VPilotState(
             isInstalled: installed,
-            installedVersion: record?.version ?? (installed ? Self.fallbackVersion : nil),
+            installedVersion: record?.version ?? (installed ? pinnedRelease.version : nil),
             hasExtractedCosturaDLLs: hasCostura,
             hasResamplerProxy: hasResampler,
             hasSimConnectDLL: hasSimConnectDLL,
@@ -595,14 +656,18 @@ public struct VPilotManager: Sendable {
         return try? JSONDecoder().decode(VPilotInstallRecord.self, from: data)
     }
 
-    /// Discovers the latest official vPilot installer URL and version from vpilot.rosscarlson.dev/Download.
+    /// Discovers the latest official vPilot installer URL and version from vpilot.rosscarlson.dev/Download,
+    /// or returns the pinned release when the page cannot be read.
+    ///
+    /// `install` does not use this: it only installs `pinnedRelease`, because a release found here
+    /// has no pinned hash to check it against. Use it to tell whether a newer vPilot exists.
     public func discoverLatestInstaller() async -> (url: URL, version: String) {
         if let htmlData = try? await http.fetchData(from: Self.downloadPageURL),
            let html = String(data: htmlData, encoding: .utf8),
            let match = Self.parseInstallerLink(fromHTML: html) {
             return match
         }
-        return (Self.fallbackInstallerURL, Self.fallbackVersion)
+        return (pinnedRelease.installerURL, pinnedRelease.version)
     }
 
     public static func parseInstallerLink(fromHTML html: String) -> (url: URL, version: String)? {
@@ -624,6 +689,10 @@ public struct VPilotManager: Sendable {
 
     /// Full one-click install / repair of vPilot inside Athena Patch's isolated Rosetta 2 prefix.
     /// Always preserves existing `vPilotConfig.xml` across repairs and updates.
+    ///
+    /// Only `pinnedRelease` is installed. The installer and `SimConnect.dll` are hashed as soon as
+    /// they are downloaded, and a mismatch throws `VPilotError.integrityCheckFailed` before the
+    /// prefix is created or written to and before any process is started.
     @discardableResult
     public func install(
         msfsPrefix: URL?,
@@ -651,18 +720,31 @@ public struct VPilotManager: Sendable {
             preservedConfig = try? fs.readData(at: vPilotConfigURL)
         }
 
-        // 3. Download official vPilot installer & SimConnect.dll
-        progress?("Checking latest vPilot release...")
-        let (installerURL, version) = await discoverLatestInstaller()
+        // 3. Download the pinned vPilot installer & SimConnect.dll, and verify both before the
+        //    prefix is touched or anything is run
+        let installerURL = pinnedRelease.installerURL
+        let version = pinnedRelease.version
         progress?("Downloading vPilot \(version) & SimConnect.dll...")
         let installerData: Data
         let simConnectData: Data
         do {
             installerData = try await http.fetchData(from: installerURL)
-            simConnectData = try await http.fetchData(from: Self.simConnectDLLURL)
+            simConnectData = try await http.fetchData(from: pinnedRelease.simConnectDLLURL)
         } catch {
             throw VPilotError.installerDownloadFailed(error.localizedDescription)
         }
+
+        progress?("Verifying downloads...")
+        let installerHash = try Self.verifiedSHA256(
+            of: installerData,
+            fileName: installerURL.lastPathComponent,
+            expected: pinnedRelease.installerSHA256
+        )
+        let simConnectHash = try Self.verifiedSHA256(
+            of: simConnectData,
+            fileName: pinnedRelease.simConnectDLLURL.lastPathComponent,
+            expected: pinnedRelease.simConnectDLLSHA256
+        )
 
         let stagingDir = prefixDirectory.appendingPathComponent(".athena-staging", isDirectory: true)
         try fs.createDirectory(at: stagingDir)
@@ -741,13 +823,26 @@ public struct VPilotManager: Sendable {
             installerURL: installerURL.absoluteString,
             installedAt: ISO8601DateFormatter().string(from: Date()),
             extractedCosturaCount: extractedCount,
-            resampledmoSha256Prefix: resamplerHash
+            resampledmoSha256Prefix: resamplerHash,
+            installerSha256: installerHash,
+            simConnectSha256: simConnectHash
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try fs.writeDataAtomically(try encoder.encode(record), to: installRecordURL)
 
         return inspect()
+    }
+
+    /// Returns the lowercase hex SHA-256 of `data`, or throws `VPilotError.integrityCheckFailed`
+    /// when it is not `expected`.
+    static func verifiedSHA256(of data: Data, fileName: String, expected: String) throws -> String {
+        let actual = PayloadRepository.sha256Hex(of: data).lowercased()
+        let expected = expected.lowercased()
+        guard actual == expected else {
+            throw VPilotError.integrityCheckFailed(fileName: fileName, expected: expected, actual: actual)
+        }
+        return actual
     }
 
     /// Launches vPilot detached inside its isolated Rosetta 2 Wine prefix.
