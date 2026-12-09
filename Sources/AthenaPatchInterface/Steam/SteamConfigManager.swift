@@ -73,6 +73,7 @@ public struct SteamConfigManager: Sendable {
         "NOTPROTON_RUNNER_VARIANT",
         "NOTPROTON_MGF_GAME_FIX",
         "NOTPROTON_MGF_SHADERS",
+        "NOTPROTON_UNREAL_VIDEO",
         "NOTPROTON_GAME_MODE",
         "NOTPROTON_RAW_CONTROLLERS",
         "NOTPROTON_ENV_WINEDEBUG",

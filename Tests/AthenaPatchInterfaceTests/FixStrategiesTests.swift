@@ -235,4 +235,81 @@ final class FixStrategiesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: liveURL), newAthenaProxy)
         XCTAssertEqual(try Data(contentsOf: realURL), stockBytes)
     }
+
+    func testNotProtonPluginStrategyLifecycleAndIsolation() async throws {
+        let fakeHome = tmpDir.appendingPathComponent("home", isDirectory: true)
+        let npDir = fakeHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        let pluginsDir = npDir.appendingPathComponent("plugins", isDirectory: true)
+        let strategy = NotProtonPluginStrategy(home: fakeHome)
+
+        let pluginConfig = NotProtonPluginConfig(
+            fileName: "athena-4150720.conf",
+            pluginId: "NOTPROTON_ATHENA_4150720",
+            label: "Unreal Engine videos (PUKEY GODDESS SHOT TRICK)",
+            group: "Athena Patch / Game Fixes",
+            description: "Fixes black-screen videos in Unreal Engine games.",
+            neededFor: "Videos play as a black screen with sound only.",
+            patches: [
+                "winegstreamer.dll/x86_64: 31 d2 e8 ?? ?? ?? ?? 85 c0 75=eb",
+            ]
+        )
+        let manifest = GameManifest(
+            id: "pukey-goddess-shot-trick",
+            title: "PUKEY GODDESS SHOT TRICK",
+            steamAppId: 4150720,
+            executable: "PUKEY_GODDESS_SHOT_TRICK.exe",
+            supportTier: .testing,
+            graphicsBackend: "D3DMetal (Unreal Engine 5.8 · D3D12)",
+            summary: "Unreal Engine video fix",
+            strategy: .notProtonPlugin,
+            notProtonPlugin: pluginConfig
+        )
+        try manifest.validate()
+        let install = InstalledGame(steamAppId: 4150720, name: manifest.title, installDirectory: gameDir)
+
+        // 1. Missing NotProton plugin-host.dylib reports error cleanly
+        let missingStatus = await strategy.status(for: manifest, installation: install)
+        if case .error = missingStatus {
+            // Expected
+        } else {
+            XCTFail("Expected .error when NotProton is missing, got \(missingStatus)")
+        }
+
+        // 2. Provision fake NotProton with a pre-existing third-party plugin
+        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+        try Data("macho-host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
+        let thirdPartyConf = pluginsDir.appendingPathComponent("40-unreal-video.conf")
+        try Data("[NOTPROTON_UNREAL_VIDEO]\nlabel = Third party\n".utf8).write(to: thirdPartyConf)
+
+        let beforeStatus = await strategy.status(for: manifest, installation: install)
+        XCTAssertEqual(beforeStatus, .notInstalled)
+
+        // 3. Install writes athena-4150720.conf with expected directives
+        let installRes = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertTrue(installRes.succeeded, installRes.message)
+        let installedStatus = await strategy.status(for: manifest, installation: install)
+        XCTAssertEqual(installedStatus, .installed)
+
+        let confText = try String(contentsOf: strategy.installedConfURL(for: pluginConfig), encoding: .utf8)
+        XCTAssertTrue(confText.contains("[NOTPROTON_ATHENA_4150720]"))
+        XCTAssertTrue(confText.contains("apps = 4150720"))
+        XCTAssertTrue(confText.contains("needed_for = 4150720 Videos play as a black screen with sound only."))
+        XCTAssertTrue(confText.contains("patch = winegstreamer.dll/x86_64: 31 d2 e8 ?? ?? ?? ?? 85 c0 75=eb"))
+
+        // 4. Outdated conf reports .partiallyInstalled
+        try Data("[NOTPROTON_ATHENA_4150720]\nlabel = stale\n".utf8).write(to: strategy.installedConfURL(for: pluginConfig))
+        let staleStatus = await strategy.status(for: manifest, installation: install)
+        if case .partiallyInstalled = staleStatus {
+            // Expected
+        } else {
+            XCTFail("Expected .partiallyInstalled for drifted conf, got \(staleStatus)")
+        }
+
+        // 5. Restore removes only Athena's conf and preserves third-party 40-unreal-video.conf
+        let restoreRes = await strategy.restore(manifest: manifest, installation: install)
+        XCTAssertTrue(restoreRes.succeeded, restoreRes.message)
+        let afterRestore = await strategy.status(for: manifest, installation: install)
+        XCTAssertEqual(afterRestore, .notInstalled)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: thirdPartyConf.path))
+    }
 }
