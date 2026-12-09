@@ -3,10 +3,17 @@
 
 import Foundation
 
+/// Stores each game's runtime profile as `<steamAppId>.env` in one directory
+/// (`~/Library/Application Support/AthenaPatch/profiles` by default).
+///
+/// The runtime hook reads these files when a game starts, so a saved change applies on the next
+/// launch without restarting Steam. Writes are atomic: a game starting mid-save sees either the old
+/// profile or the new one, never half of each.
 public struct ProfileStore: ProfileStoring {
     private let profilesDirectory: URL
     private let fs: FileSystemProtocol
 
+    /// - Parameter profilesDirectory: Override to keep profiles somewhere else, for example a scratch directory in tests.
     public init(
         profilesDirectory: URL = AthenaIdentity.profilesDirectory(),
         fs: FileSystemProtocol = LocalFileSystem()

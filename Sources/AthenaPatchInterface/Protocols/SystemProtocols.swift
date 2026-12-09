@@ -1,4 +1,6 @@
 // AthenaPatchInterface -- Core protocols enabling dependency injection and hermetic unit testing.
+// Every service reaches the disk, the network, and other programs only through these seams, so a
+// test (or a tool embedding the library) can substitute any of them.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import CryptoKit
@@ -6,24 +8,38 @@ import Foundation
 
 // MARK: - Filesystem abstraction (ISP-segregated read/write seams)
 
+/// Read-only filesystem access. Services that only inspect state depend on this alone, which makes
+/// it obvious from a type's initializer that it cannot modify anything.
 public protocol FileSystemReading: Sendable {
+    /// `true` only for a regular file. A directory at `url` returns `false`.
     func fileExists(at url: URL) -> Bool
+    /// `true` only for a directory (following symlinks). A regular file at `url` returns `false`.
     func directoryExists(at url: URL) -> Bool
+    /// The immediate children of a directory, in no particular order.
     func contentsOfDirectory(at url: URL) throws -> [URL]
     func readData(at url: URL) throws -> Data
+    /// Lowercase hexadecimal SHA-256 of the file's contents.
     func sha256Hex(at url: URL) throws -> String
 }
 
+/// Filesystem mutations. Every write that replaces an existing file is atomic, because the files
+/// involved (game DLLs, Steam's config, `.env` profiles) may be open in another process.
 public protocol FileSystemWriting: Sendable {
+    /// Creates the directory and any missing parents. Succeeds if it already exists.
     func createDirectory(at url: URL) throws
+    /// Writes to a temporary sibling and renames it into place, creating parent directories as needed.
     func writeDataAtomically(_ data: Data, to url: URL) throws
+    /// Copies `src` onto `dst`, replacing `dst` atomically if it exists.
     func copyItem(from src: URL, to dst: URL) throws
+    /// Moves `src` to `dst`, replacing `dst` if it exists.
     func moveItem(from src: URL, to dst: URL) throws
+    /// Deletes the item. Succeeds if nothing is there.
     func removeItem(at url: URL) throws
 }
 
 public typealias FileSystemProtocol = FileSystemReading & FileSystemWriting
 
+/// The real filesystem, via `FileManager`.
 public struct LocalFileSystem: FileSystemProtocol {
     public init() {}
 
@@ -96,8 +112,10 @@ public struct LocalFileSystem: FileSystemProtocol {
 
 // MARK: - Subprocess abstraction
 
+/// What a finished child process returned.
 public struct ProcessResult: Equatable, Sendable {
     public let exitCode: Int32
+    /// Standard output and standard error, interleaved as the process wrote them.
     public let output: String
 
     public init(exitCode: Int32, output: String) {
@@ -126,6 +144,7 @@ public protocol ProcessRunning: Sendable {
     ) throws
 }
 
+/// Runs real programs with `Foundation.Process`.
 public struct SystemProcessRunner: ProcessRunning {
     public init() {}
 
@@ -201,10 +220,15 @@ public struct SystemProcessRunner: ProcessRunning {
 
 // MARK: - Domain service protocols
 
+/// One game found in a Steam library on this Mac.
 public struct InstalledGame: Equatable, Sendable {
     public let steamAppId: UInt32
+    /// The name Steam records in the game's `appmanifest_<id>.acf`.
     public let name: String
+    /// `steamapps/common/<installdir>`, where the game's own files live.
     public let installDirectory: URL
+    /// The game's Wine prefix (`steamapps/compatdata/<id>/pfx`), or `nil` until Steam has created
+    /// it by launching the game once. Settings files inside the prefix cannot be managed before then.
     public let compatDataPrefix: URL?
 
     public init(steamAppId: UInt32, name: String, installDirectory: URL, compatDataPrefix: URL? = nil) {
@@ -215,27 +239,44 @@ public struct InstalledGame: Equatable, Sendable {
     }
 }
 
+/// Finds the games installed on this Mac. `SteamLibraryScanner` is the shipped implementation; a
+/// tool for another launcher would provide its own.
 public protocol GameDiscovering: Sendable {
     func scanInstalledGames() throws -> [InstalledGame]
 }
 
+/// Persistence for per-game `.env` runtime profiles, keyed by Steam AppID.
 public protocol ProfileStoring: Sendable {
+    /// The saved profile, or `nil` when the game has none yet.
     func loadProfile(for appId: UInt32) throws -> GameProfile?
+    /// Replaces the saved profile atomically.
+    /// - Parameter headerComment: First comment line of the file. `nil` uses a standard "Managed by" line.
     func saveProfile(_ profile: GameProfile, headerComment: String?) throws
+    /// Deletes the saved profile. Succeeds if there is none.
     func deleteProfile(for appId: UInt32) throws
+    /// Where the profile for `appId` is (or would be) stored. The file need not exist.
     func profileURL(for appId: UInt32) -> URL
 }
 
+/// Whether a game's fix files are in place, as reported by its `FixStrategy`.
 public enum FixStatus: Equatable, Sendable {
+    /// Every payload is deployed and matches its source.
     case installed
+    /// Some payloads are deployed and some are not, or a deployed file differs from its source.
     case partiallyInstalled(reason: String)
+    /// The game is installed but nothing has been deployed.
     case notInstalled
+    /// The game is in the catalog but not installed on this Mac.
     case unowned
+    /// The status could not be determined. The message is suitable for showing to the user.
     case error(String)
 }
 
+/// Outcome of an operation that changes files. Operations report an expected failure (a missing
+/// payload, the game still running) here rather than by throwing, so `message` is always worth showing.
 public struct FixOperationResult: Equatable, Sendable {
     public let succeeded: Bool
+    /// A sentence describing what happened, written for the end user.
     public let message: String
 
     public init(succeeded: Bool, message: String) {
@@ -244,8 +285,16 @@ public struct FixOperationResult: Equatable, Sendable {
     }
 }
 
+/// One way of installing a game's fix. A manifest names its strategy in `strategy`, and
+/// `InstallCoordinator` dispatches to the matching implementation.
+///
+/// Implementations must be idempotent (installing twice equals installing once) and reversible
+/// (`restore` returns the game's files to stock).
 public protocol FixStrategy: Sendable {
+    /// Inspects the game without changing anything.
     func status(for manifest: GameManifest, installation: InstalledGame) async -> FixStatus
+    /// Deploys or repairs the fix, keeping whatever is needed to undo it.
     func install(manifest: GameManifest, installation: InstalledGame) async -> FixOperationResult
+    /// Removes the fix and puts back the files it replaced.
     func restore(manifest: GameManifest, installation: InstalledGame) async -> FixOperationResult
 }
