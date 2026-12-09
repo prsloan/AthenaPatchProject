@@ -102,6 +102,34 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
         elif not (ROOT / "legacy" / "fixes" / legacy).is_file():
             errors.append(f"{path.name}: legacyInstaller legacy/fixes/{legacy} does not exist")
 
+    if strategy == "notProtonPlugin":
+        plugin = data.get("notProtonPlugin")
+        if not isinstance(plugin, dict):
+            errors.append(f"{path.name}: notProtonPlugin strategy requires notProtonPlugin object")
+        else:
+            fname = plugin.get("fileName")
+            if not isinstance(fname, str) or not fname.endswith(".conf") or "/" in fname or ".." in fname:
+                errors.append(f"{path.name}: notProtonPlugin.fileName must be a plain .conf filename")
+            pid = plugin.get("pluginId")
+            if not isinstance(pid, str) or not pid.startswith("NOTPROTON_") or not ENV_KEY_RE.match(pid):
+                errors.append(f"{path.name}: notProtonPlugin.pluginId must start with NOTPROTON_ and be a valid env key")
+            for req in ("label", "description"):
+                if not isinstance(plugin.get(req), str) or not plugin[req].strip():
+                    errors.append(f"{path.name}: notProtonPlugin.{req} must be non-empty string")
+            patches = plugin.get("patches", [])
+            if not isinstance(patches, list) or any(not isinstance(p, str) or not p.strip() for p in patches):
+                errors.append(f"{path.name}: notProtonPlugin.patches must be a list of non-empty strings")
+            if "env" in plugin:
+                validate_env_map(path, "notProtonPlugin.env", plugin.get("env"), errors)
+            has_effect = (
+                (isinstance(patches, list) and len(patches) > 0)
+                or (isinstance(plugin.get("env"), dict) and len(plugin["env"]) > 0)
+                or bool(plugin.get("overrides"))
+                or bool(plugin.get("injectAthenaEngine"))
+            )
+            if not has_effect:
+                errors.append(f"{path.name}: notProtonPlugin must declare at least one patch, env, override, or injectAthenaEngine")
+
     validate_env_map(path, "defaultEnv", data.get("defaultEnv", {}), errors)
 
     rules = data.get("hardwareRules", [])

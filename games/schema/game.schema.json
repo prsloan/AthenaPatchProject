@@ -26,6 +26,25 @@
         "runningProcessPattern": { "type": ["string", "null"] }
       }
     },
+    "notProtonPlugin": {
+      "type": ["object", "null"],
+      "required": ["fileName", "pluginId", "label", "description"],
+      "properties": {
+        "fileName": { "type": "string", "pattern": "^[^/]+\\.conf$" },
+        "pluginId": { "type": "string", "pattern": "^NOTPROTON_[A-Za-z0-9_]+$" },
+        "label": { "type": "string", "minLength": 1 },
+        "group": { "type": "string", "minLength": 1 },
+        "description": { "type": "string", "minLength": 1 },
+        "neededFor": { "type": ["string", "null"] },
+        "improves": { "type": ["string", "null"] },
+        "tools": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "scopeToAppId": { "type": ["boolean", "null"] },
+        "patches": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "overrides": { "type": ["string", "null"] },
+        "env": { "type": "object", "additionalProperties": { "type": "string" } },
+        "injectAthenaEngine": { "type": ["boolean", "null"] }
+      }
+    },
     "payloads": {
       "type": "array",
       "items": {
