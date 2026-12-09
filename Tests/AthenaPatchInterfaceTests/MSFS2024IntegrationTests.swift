@@ -576,14 +576,7 @@ final class MSFS2024IntegrationTests: XCTestCase {
 
     // MARK: - VPilotManager & Costura Extractor
 
-    func testVPilotInstallerLinkParsingAndRunnerDiscovery() throws {
-        let html = """
-        <a href="/Assets/Files/Installers/vPilot-Setup-3.12.1.exe">Download vPilot 3.12.1</a>
-        """
-        let parsed = VPilotManager.parseInstallerLink(fromHTML: html)
-        XCTAssertEqual(parsed?.version, "3.12.1")
-        XCTAssertEqual(parsed?.url.absoluteString, "https://vpilot.rosscarlson.dev/Assets/Files/Installers/vPilot-Setup-3.12.1.exe")
-
+    func testVPilotRunnerDiscovery() throws {
         let fm = FileManager.default
         let fakeHome = tempRoot.appendingPathComponent("fake-home", isDirectory: true)
         let runners = fakeHome.appendingPathComponent("Library/Application Support/notproton/runners", isDirectory: true)
@@ -668,7 +661,7 @@ final class MSFS2024IntegrationTests: XCTestCase {
                 simConnectDLLURL: URL(string: "https://vpilot.example.invalid/SimConnect.dll")!,
                 simConnectDLLSHA256: PayloadRepository.sha256Hex(of: Self.simConnectBytes)
             )
-            // The download page is deliberately not served: install must not depend on it.
+            // Only the two pinned URLs are served; a request for anything else fails.
             let fetcher = StubArchiveFetcher(responses: [
                 release.installerURL: servedInstaller,
                 release.simConnectDLLURL: servedSimConnect,

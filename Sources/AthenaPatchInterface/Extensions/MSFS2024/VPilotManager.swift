@@ -516,7 +516,6 @@ public enum DotNetCosturaExtractor {
 // MARK: - VPilotManager
 
 public struct VPilotManager: Sendable {
-    public static let downloadPageURL = URL(string: "https://vpilot.rosscarlson.dev/Download")!
     public static let resampledmoPayloadName = "resampledmo-x86.dll"
 
     public let homeDirectory: URL
@@ -654,37 +653,6 @@ public struct VPilotManager: Sendable {
             return nil
         }
         return try? JSONDecoder().decode(VPilotInstallRecord.self, from: data)
-    }
-
-    /// Discovers the latest official vPilot installer URL and version from vpilot.rosscarlson.dev/Download,
-    /// or returns the pinned release when the page cannot be read.
-    ///
-    /// `install` does not use this: it only installs `pinnedRelease`, because a release found here
-    /// has no pinned hash to check it against. Use it to tell whether a newer vPilot exists.
-    public func discoverLatestInstaller() async -> (url: URL, version: String) {
-        if let htmlData = try? await http.fetchData(from: Self.downloadPageURL),
-           let html = String(data: htmlData, encoding: .utf8),
-           let match = Self.parseInstallerLink(fromHTML: html) {
-            return match
-        }
-        return (pinnedRelease.installerURL, pinnedRelease.version)
-    }
-
-    public static func parseInstallerLink(fromHTML html: String) -> (url: URL, version: String)? {
-        let pattern = #"(?:https://vpilot\.rosscarlson\.dev)?(/Assets/Files/Installers/vPilot-Setup-([0-9]+(?:\.[0-9]+)+)\.exe)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-            return nil
-        }
-        let range = NSRange(html.startIndex..<html.endIndex, in: html)
-        guard let m = regex.firstMatch(in: html, options: [], range: range),
-              let pathRange = Range(m.range(at: 1), in: html),
-              let verRange = Range(m.range(at: 2), in: html) else {
-            return nil
-        }
-        let version = String(html[verRange])
-        let fullURLString = "https://vpilot.rosscarlson.dev" + String(html[pathRange])
-        guard let url = URL(string: fullURLString) else { return nil }
-        return (url, version)
     }
 
     /// Full one-click install / repair of vPilot inside Athena Patch's isolated Rosetta 2 prefix.
