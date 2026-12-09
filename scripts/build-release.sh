@@ -85,8 +85,10 @@ sign() {
 notarize() {
     local archive="$1" result status
     echo "Submitting $(basename "$archive") to the Apple notary service (this can take several minutes)..."
-    result="$(xcrun notarytool submit "$archive" "${NOTARY_ARGS[@]}" --wait --output-format json)"
-    status="$(printf '%s' "$result" | /usr/bin/plutil -extract status raw -o - -)"
+    # Do not let `set -e` end the script here: a rejected or failed submission must reach the
+    # message below, which is the only place the notary response (and its submission id) is shown.
+    result="$(xcrun notarytool submit "$archive" "${NOTARY_ARGS[@]}" --wait --output-format json 2>&1)" || true
+    status="$(printf '%s' "$result" | /usr/bin/plutil -extract status raw -o - - 2>/dev/null)" || status="unknown"
     if [[ "$status" != "Accepted" ]]; then
         echo "error: notarization of $(basename "$archive") returned '$status':" >&2
         echo "$result" >&2
