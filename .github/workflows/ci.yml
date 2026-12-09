@@ -2,8 +2,9 @@ name: Athena Patch CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
+    branches: [main, dev]
 
 concurrency:
   group: athena-patch-ci-${{ github.ref }}
@@ -28,7 +29,10 @@ jobs:
       - name: Run C profile_loader ASan/UBSan tests
         run: bash runtime/tests/profile_loader/run.sh
 
-      - name: Build universal mgf-engine.dylib and run dyld E2E profile test
+      - name: Run C resampledmo ASan/UBSan tests
+        run: bash runtime/tests/resampledmo/run.sh
+
+      - name: Build universal athena-engine.dylib and run dyld E2E profile test
         run: bash runtime/tests/engine_profile_e2e/run.sh
 
       - name: Validate declarative game manifests

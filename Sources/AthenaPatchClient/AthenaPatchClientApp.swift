@@ -7,10 +7,15 @@ import SwiftUI
 
 @main
 struct AthenaPatchClientApp: App {
-    @StateObject private var viewModel = AthenaClientViewModel()
+    @State private var viewModel = AthenaClientViewModel()
 
     init() {
+        // A packaged .app gets its Dock icon, activation policy and focus from Info.plist and
+        // LaunchServices. Only a bare SwiftPM executable (`swift run AthenaPatchClient`) has no
+        // bundle, and would otherwise start as a background process with no Dock icon or focus.
+        guard Bundle.main.bundleIdentifier == nil else { return }
         NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.applicationIconImage = AthenaOwlLogo.makeDockIcon(size: 512)
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
@@ -31,7 +36,7 @@ struct AthenaPatchClientApp: App {
 }
 
 private struct RootContentView: View {
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -96,9 +101,7 @@ private struct RootContentView: View {
 
     private var emptyDetailState: some View {
         VStack(spacing: 12) {
-            Image(systemName: "bird.fill")
-                .font(.system(size: 44))
-                .foregroundStyle(AthenaTheme.gold.opacity(0.85))
+            AthenaOwlMarkView(size: 84, withSquircleBackdrop: true)
             Text(AthenaIdentity.clientName)
                 .font(.title2.bold())
                 .foregroundStyle(.white)

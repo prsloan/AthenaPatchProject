@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened Runtime entitlements for Athena Patch Client (Developer ID distribution, not sandboxed).
+
+  com.apple.security.device.audio-input
+      Athena Patch never records audio itself. It launches ATC voice clients (vPilot / Audio for
+      VATSIM) under Wine, and macOS attributes their microphone request to the app that launched
+      them. Without this entitlement a hardened-runtime build cannot be granted microphone access
+      on their behalf. Pairs with NSMicrophoneUsageDescription in Info.plist.
+
+  The App Sandbox is intentionally not enabled: the app patches files inside the user's Steam
+  library and NotProton runner directories and spawns Wine, none of which a sandboxed app may do.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+</dict>
+</plist>

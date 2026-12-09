@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:15:54 -0800
+Subject: [PATCH 6/6] argument_buffer_tail_array_limit v2: the tail is the last
+ member of each argument-buffer struct as SPIRV-Cross builds it
+
+---
+ spirv_msl.cpp | 50 ++++++++++++++++++++++++++++++++++----------------
+ spirv_msl.hpp |  1 +
+ 2 files changed, 35 insertions(+), 16 deletions(-)
+
+diff --git a/spirv_msl.cpp b/spirv_msl.cpp
+index 962e5ce9..a9eb1452 100644
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -218,23 +218,11 @@ uint32_t CompilerMSL::get_resource_array_size(const SPIRType &type, uint32_t id)
+ 		return array_size;
+ 
+ 	uint32_t count = itr->second.first.count;
+-	// Highball: see Options::argument_buffer_tail_array_limit.
++	// Highball: see Options::argument_buffer_tail_array_limit. analyze_argument_buffers() records the variables
++	// that make up the last member of their argument buffer struct.
+ 	if (msl_options.argument_buffer_tail_array_limit && count > msl_options.argument_buffer_tail_array_limit &&
+-	    descriptor_set_is_argument_buffer(desc_set) && itr->second.first.basetype != SPIRType::SampledImage &&
+-	    type.basetype != SPIRType::SampledImage)
+-	{
+-		bool last = true;
+-		for (auto &rb : resource_bindings)
+-		{
+-			if (rb.first.model == tuple.model && rb.first.desc_set == tuple.desc_set && rb.first.binding > tuple.binding)
+-			{
+-				last = false;
+-				break;
+-			}
+-		}
+-		if (last)
+-			return 1;
+-	}
++	    argument_buffer_tail_vars.count(id))
++		return 1;
+ 	return count;
+ }
+ 
+@@ -20106,6 +20094,7 @@ void CompilerMSL::analyze_argument_buffers()
+ 	// you will need to use the remapping from the API.
+ 	for (auto &id : argument_buffer_ids)
+ 		id = 0;
++	argument_buffer_tail_vars.clear();
+ 
+ 	// Output resources, sorted by resource index & type.
+ 	struct Resource
+@@ -20333,6 +20322,35 @@ void CompilerMSL::analyze_argument_buffers()
+ 			}
+ 		}
+ 
++		// Highball: the variables of the struct's last member (several when bindings overlap) may be declared
++		// short, see Options::argument_buffer_tail_array_limit. Not when that member is a combined image-sampler
++		// or multi-planar: its other half is a later member of the same variable.
++		if (msl_options.argument_buffer_tail_array_limit)
++		{
++			uint32_t tail_index = resources.back().index;
++			bool ok = true;
++			for (auto &r : resources)
++			{
++				if (r.index != tail_index)
++					continue;
++				if (r.plane_count > 1 || r.basetype == SPIRType::SampledImage ||
++				    get_variable_data_type(*r.var).basetype == SPIRType::SampledImage)
++					ok = false;
++			}
++			for (auto &r : resources)
++			{
++				if (r.var->self != 0 && r.index != tail_index &&
++				    find_if(begin(resources), end(resources), [&](const Resource &t) {
++					    return t.index == tail_index && t.var == r.var;
++				    }) != end(resources))
++					ok = false;
++			}
++			if (ok)
++				for (auto &r : resources)
++					if (r.index == tail_index)
++						argument_buffer_tail_vars.insert(r.var->self);
++		}
++
+ 		uint32_t member_index = 0;
+ 		uint32_t next_arg_buff_index = 0;
+ 		uint32_t prev_was_scalar_on_array_offset = 0;
+diff --git a/spirv_msl.hpp b/spirv_msl.hpp
+index 90363fe4..4dc06718 100644
+--- a/spirv_msl.hpp
++++ b/spirv_msl.hpp
+@@ -1333,6 +1333,7 @@ protected:
+ 	const MSLConstexprSampler *find_constexpr_sampler(uint32_t id) const;
+ 
+ 	std::unordered_set<uint32_t> buffers_requiring_array_length;
++	std::unordered_set<uint32_t> argument_buffer_tail_vars;	// Highball: argument_buffer_tail_array_limit
+ 	SmallVector<uint32_t> buffer_aliases_discrete;
+ 	std::unordered_set<uint32_t> atomic_image_vars_emulated; // Emulate texture2D atomic operations
+ 	std::unordered_set<uint32_t> pull_model_inputs;

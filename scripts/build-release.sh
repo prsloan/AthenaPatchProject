@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+# Build all Athena Patch Project release artifacts into dist/ (gitignored).
+#
+# Outputs:
+#   dist/athena-engine.dylib                 (universal arm64 + x86_64)
+#   dist/d3d12-fh6.dll, dist/d3d12-fh5.dll   (Windows x86_64 PE via llvm-mingw)
+#   dist/steam_api64-buckshot.dll            (Windows x86_64 PE via llvm-mingw)
+#   dist/resampledmo-x86.dll                 (Windows x86 PE via llvm-mingw)
+#   dist/msfs2024-fex-stack.tar.gz           (only when runtime/build/msfs2024 has been staged)
+#   dist/athena-patch-v<VER>-macos.tar.gz    (headless CLI + games/ manifests)
+#   dist/AthenaPatchClient-v<VER>.zip        (packaged Athena Patch Client.app, CLI embedded)
+#   dist/payloads-manifest.json              (SHA-256 index read by PayloadRepository)
+#   dist/SHA256SUMS.txt
+#
+# Optional environment variables:
+#   RELEASE_TAG              (default: v<contents of VERSION>)
+#   GITHUB_REPOSITORY        (default: prsloan/AthenaPatchProject)
+#   ATHENA_DIST_DIR          (default: <repo>/dist; the directory is emptied first)
+#   ATHENA_BUILD_NUMBER      (default: <contents of VERSION>; becomes CFBundleVersion)
+#
+# Code signing:
+#   APPLE_SIGNING_IDENTITY   Unset or "-" produces an ad-hoc signature for local use. Set it to a
+#                            "Developer ID Application: Name (TEAMID)" identity to sign with the
+#                            Hardened Runtime, a secure timestamp, and the client entitlements.
+#
+# Notarization (requires a Developer ID identity; pick ONE credential style):
+#   APPLE_NOTARY_PROFILE     Name of a keychain profile created once with
+#                            `xcrun notarytool store-credentials`.
+#   APPLE_NOTARY_KEY_PATH    Path to an App Store Connect API key (.p8), together with
+#   APPLE_NOTARY_KEY_ID      its key ID and
+#   APPLE_NOTARY_ISSUER_ID   its issuer ID. Intended for CI.
+#   When neither is set the build is signed but not notarized.
+#
+# A signing or notarization failure aborts the build: a release artifact is never produced with
+# a weaker signature than the one that was asked for.
+#
+# Part of Athena Patch -- https://github.com/prsloan/AthenaPatchProject
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+TAG="${RELEASE_TAG:-v$VERSION}"
+REPO="${GITHUB_REPOSITORY:-prsloan/AthenaPatchProject}"
+SIGN_ID="${APPLE_SIGNING_IDENTITY:--}"
+BUILD_NUMBER="${ATHENA_BUILD_NUMBER:-$VERSION}"
+OUT="${ATHENA_DIST_DIR:-$ROOT/dist}"
+ENTITLEMENTS="$ROOT/packaging/macos/AthenaPatchClient.entitlements"
+CLIENT_BUNDLE_ID="com.prsloan.athena-patch-client"
+CLI_BUNDLE_ID="com.prsloan.athena-patch"
+
+# --- Signing & notarization helpers -------------------------------------------------------------
+
+NOTARIZE=0
+NOTARY_ARGS=()
+if [[ -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
+    NOTARIZE=1
+    NOTARY_ARGS=(--keychain-profile "$APPLE_NOTARY_PROFILE")
+elif [[ -n "${APPLE_NOTARY_KEY_PATH:-}" ]]; then
+    : "${APPLE_NOTARY_KEY_ID:?APPLE_NOTARY_KEY_ID is required with APPLE_NOTARY_KEY_PATH}"
+    : "${APPLE_NOTARY_ISSUER_ID:?APPLE_NOTARY_ISSUER_ID is required with APPLE_NOTARY_KEY_PATH}"
+    NOTARIZE=1
+    NOTARY_ARGS=(--key "$APPLE_NOTARY_KEY_PATH" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID")
+fi
+
+if [[ "$NOTARIZE" == 1 && "$SIGN_ID" == "-" ]]; then
+    echo "error: notarization credentials were provided but APPLE_SIGNING_IDENTITY is not set." >&2
+    echo "       Apple only notarizes code signed with a Developer ID Application identity." >&2
+    exit 1
+fi
+
+# sign <path> [extra codesign arguments...]
+# Ad-hoc when no identity is configured; otherwise Developer ID + Hardened Runtime + timestamp.
+sign() {
+    local target="$1"
+    shift
+    if [[ "$SIGN_ID" == "-" ]]; then
+        codesign --force --sign - "$@" "$target"
+    else
+        codesign --force --sign "$SIGN_ID" --options runtime --timestamp "$@" "$target"
+    fi
+}
+
+# notarize <zip> -- submits to Apple's notary service and fails unless the verdict is "Accepted".
+notarize() {
+    local archive="$1" result status
+    echo "Submitting $(basename "$archive") to the Apple notary service (this can take several minutes)..."
+    # Do not let `set -e` end the script here: a rejected or failed submission must reach the
+    # message below, which is the only place the notary response (and its submission id) is shown.
+    result="$(xcrun notarytool submit "$archive" "${NOTARY_ARGS[@]}" --wait --output-format json 2>&1)" || true
+    status="$(printf '%s' "$result" | /usr/bin/plutil -extract status raw -o - - 2>/dev/null)" || status="unknown"
+    if [[ "$status" != "Accepted" ]]; then
+        echo "error: notarization of $(basename "$archive") returned '$status':" >&2
+        echo "$result" >&2
+        echo "       Inspect the log with: xcrun notarytool log <submission-id> <credentials>" >&2
+        exit 1
+    fi
+    echo "Notarization accepted for $(basename "$archive")."
+}
+
+# The output directory is emptied below, so refuse anything that is not a dedicated build folder.
+case "$OUT" in
+    /|"$HOME"|"$ROOT"|"")
+        echo "error: refusing to use '$OUT' as the dist directory (it would be deleted)." >&2
+        exit 1
+        ;;
+esac
+rm -rf "$OUT"
+mkdir -p "$OUT"
+
+echo "=== [1/5] Building native macOS & Windows runtime payloads ==="
+bash "$ROOT/scripts/build-engine.sh" "$OUT/athena-engine.dylib"
+if [[ "$SIGN_ID" != "-" ]]; then
+    # build-engine.sh leaves an ad-hoc signature; re-sign so the published SHA-256 covers the
+    # Developer ID signature that ships.
+    codesign --force --sign "$SIGN_ID" --timestamp "$OUT/athena-engine.dylib"
+fi
+bash "$ROOT/scripts/build-fh6-d3d12.sh" "$OUT/d3d12-fh6.dll"
+bash "$ROOT/scripts/build-fh5-d3d12.sh" "$OUT/d3d12-fh5.dll"
+bash "$ROOT/scripts/build-buckshot-proxy.sh" "$OUT/steam_api64-buckshot.dll"
+bash "$ROOT/scripts/build-resampledmo-proxy.sh" "$OUT/resampledmo-x86.dll"
+if [[ -d "$ROOT/runtime/build/msfs2024" ]]; then
+    echo "Packaging staged MSFS 2024 runner stack -> $OUT/msfs2024-fex-stack.tar.gz"
+    (cd "$ROOT/runtime/build/msfs2024" && shasum -a 256 -c --quiet "$ROOT/runtime/msfs2024/stack-checksums.sha256")
+    tar -czf "$OUT/msfs2024-fex-stack.tar.gz" -C "$ROOT/runtime/build" msfs2024
+else
+    echo "note: runtime/build/msfs2024 is not staged; this release will NOT contain msfs2024-fex-stack.tar.gz." >&2
+    echo "      Run scripts/stage-msfs2024-stack.sh first to include the MSFS 2024 runner stack." >&2
+fi
+
+echo "=== [2/5] Building release Swift products (athena-patch + AthenaPatchClient) ==="
+cd "$ROOT"
+swift build -c release -Xswiftc -warnings-as-errors
+
+BIN_DIR="$(swift build -c release --show-bin-path)"
+
+echo "=== [3/5] Packaging headless CLI tarball ==="
+CLI_STAGE="$OUT/stage-cli"
+mkdir -p "$CLI_STAGE/bin" "$CLI_STAGE/share/athena-patch"
+cp "$BIN_DIR/athena-patch" "$CLI_STAGE/bin/athena-patch"
+cp -R "$ROOT/games" "$CLI_STAGE/share/athena-patch/games"
+cp "$ROOT/LICENSE" "$ROOT/CREDITS.md" "$CLI_STAGE/"
+sign "$CLI_STAGE/bin/athena-patch" --identifier "$CLI_BUNDLE_ID"
+codesign --verify --strict "$CLI_STAGE/bin/athena-patch"
+if [[ "$NOTARIZE" == 1 ]]; then
+    # A bare executable cannot carry a stapled ticket; notarizing still registers it with
+    # Gatekeeper's online check.
+    CLI_NOTARY_ZIP="$OUT/.athena-patch-notarize.zip"
+    ditto -c -k "$CLI_STAGE/bin/athena-patch" "$CLI_NOTARY_ZIP"
+    notarize "$CLI_NOTARY_ZIP"
+    rm -f "$CLI_NOTARY_ZIP"
+fi
+tar -czf "$OUT/athena-patch-${TAG}-macos.tar.gz" -C "$CLI_STAGE" .
+
+echo "=== [4/5] Packaging Athena Patch Client.app bundle ==="
+APP_NAME="Athena Patch Client.app"
+APP_BUNDLE="$OUT/$APP_NAME"
+APP_ZIP="$OUT/AthenaPatchClient-${TAG}.zip"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+cp "$BIN_DIR/AthenaPatchClient" "$APP_BUNDLE/Contents/MacOS/AthenaPatchClient"
+# Embed the CLI so the opt-in background update checker never depends on a separate Homebrew install.
+cp "$CLI_STAGE/bin/athena-patch" "$APP_BUNDLE/Contents/MacOS/athena-patch"
+rm -rf "$CLI_STAGE"
+cp -R "$ROOT/games" "$APP_BUNDLE/Contents/Resources/games"
+cp "$ROOT/LICENSE" "$ROOT/CREDITS.md" "$APP_BUNDLE/Contents/Resources/"
+if [[ -f "$ROOT/assets/AppIcon.svg" ]]; then
+    bash "$ROOT/scripts/build-icon.sh" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+fi
+
+cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleName</key>
+    <string>Athena Patch Client</string>
+    <key>CFBundleDisplayName</key>
+    <string>Athena Patch Client</string>
+    <key>CFBundleIdentifier</key>
+    <string>${CLIENT_BUNDLE_ID}</string>
+    <key>CFBundleVersion</key>
+    <string>${BUILD_NUMBER}</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleExecutable</key>
+    <string>AthenaPatchClient</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © $(date +%Y) Athena Patch Project contributors. Licensed under GPL-3.0-or-later.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Athena Patch launches ATC voice clients such as vPilot (Audio for VATSIM) that require microphone access for radio transmission.</string>
+</dict>
+</plist>
+EOF
+plutil -lint "$APP_BUNDLE/Contents/Info.plist" >/dev/null
+
+# Sign inside-out (nested helper first, then the bundle). `codesign --deep` is deliberately not
+# used: Apple discourages it for signing because it applies one set of options to all nested code.
+sign "$APP_BUNDLE/Contents/MacOS/athena-patch" --identifier "$CLI_BUNDLE_ID"
+sign "$APP_BUNDLE" --entitlements "$ENTITLEMENTS"
+codesign --verify --strict --verbose=2 "$APP_BUNDLE"
+
+(cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent "$APP_NAME" "$APP_ZIP")
+if [[ "$NOTARIZE" == 1 ]]; then
+    notarize "$APP_ZIP"
+    # Staple the ticket so the app passes Gatekeeper offline, then re-zip the stapled bundle.
+    xcrun stapler staple "$APP_BUNDLE"
+    xcrun stapler validate "$APP_BUNDLE"
+    rm -f "$APP_ZIP"
+    (cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent "$APP_NAME" "$APP_ZIP")
+fi
+rm -rf "$APP_BUNDLE"
+
+echo "=== [5/5] Generating payloads-manifest.json and SHA256SUMS.txt ==="
+python3 - "$OUT" "$VERSION" "$TAG" "$REPO" <<'PY'
+import datetime, hashlib, json, pathlib, sys
+
+out = pathlib.Path(sys.argv[1])
+version, tag, repo = sys.argv[2], sys.argv[3], sys.argv[4]
+payload_names = ["athena-engine.dylib", "d3d12-fh6.dll", "d3d12-fh5.dll", "steam_api64-buckshot.dll", "resampledmo-x86.dll"]
+if (out / "msfs2024-fex-stack.tar.gz").is_file():
+    payload_names.append("msfs2024-fex-stack.tar.gz")
+
+artifacts = {}
+for name in payload_names:
+    p = out / name
+    data = p.read_bytes()
+    artifacts[name] = {
+        "fileName": name,
+        "url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "sizeBytes": len(data),
+    }
+
+manifest = {
+    "version": version,
+    "releaseTag": tag,
+    "generatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "artifacts": artifacts,
+}
+(out / "payloads-manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+checksum_lines = []
+for f in sorted(out.iterdir()):
+    if f.is_file() and f.name != "SHA256SUMS.txt":
+        h = hashlib.sha256(f.read_bytes()).hexdigest()
+        checksum_lines.append(f"{h}  {f.name}")
+(out / "SHA256SUMS.txt").write_text("\n".join(checksum_lines) + "\n", encoding="utf-8")
+print("Generated payloads-manifest.json and SHA256SUMS.txt")
+PY
+
+if [[ "$SIGN_ID" == "-" ]]; then
+    echo "note: artifacts are ad-hoc signed (no APPLE_SIGNING_IDENTITY); Gatekeeper will quarantine them on other Macs."
+elif [[ "$NOTARIZE" != 1 ]]; then
+    echo "note: artifacts are Developer ID signed but NOT notarized (no notary credentials were provided)."
+else
+    echo "Artifacts are Developer ID signed, notarized, and the app bundle is stapled."
+fi
+echo "=== Release artifacts ready in $OUT ==="
+ls -lh "$OUT"

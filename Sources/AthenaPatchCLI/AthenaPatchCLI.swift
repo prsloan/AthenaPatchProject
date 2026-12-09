@@ -46,32 +46,27 @@ struct AthenaPatchCLI {
         }
         let wantsJSON = args.contains("--json")
 
-        do {
-            let repoRoot = resolveRepoRoot()
-            let catalog = try GameCatalog.load(from: repoRoot.appendingPathComponent("games", isDirectory: true))
-            let runtimeDir = repoRoot.appendingPathComponent("runtime/build", isDirectory: true)
-            let legacyDir = repoRoot.appendingPathComponent("legacy/fixes", isDirectory: true)
+        // Answer these before touching the manifests so they work even when a manifest is broken.
+        switch command {
+        case "--version", "-v", "version":
+            print("\(AthenaIdentity.cliName) \(AthenaIdentity.version) (\(AthenaIdentity.interfaceName))")
+            exit(0)
+        case "--help", "-h", "help":
+            printUsage()
+            exit(0)
+        default:
+            break
+        }
 
-            let coordinator = InstallCoordinator(strategies: [
-                .declarative: DeclarativeManifestStrategy(runtimeDirectory: runtimeDir),
-                .legacyScript: LegacyScriptStrategy(scriptsDirectory: legacyDir),
-            ])
-            let engine = AthenaEngine(
-                catalog: catalog,
-                discovery: SteamLibraryScanner(),
-                profileStore: ProfileStore(),
-                coordinator: coordinator
-            )
+        do {
+            // One shared composition root (also used by the SwiftUI client) wires every service.
+            let services = try AthenaServices.live()
+            let engine = services.engine
+            let catalog = engine.catalog
 
             switch command {
-            case "--version", "-v", "version":
-                print("\(AthenaIdentity.cliName) 0.1.0 (\(AthenaIdentity.interfaceName))")
-
-            case "--help", "-h", "help":
-                printUsage()
-
             case "doctor":
-                runDoctor(engine: engine, runtimeDir: runtimeDir, asJSON: wantsJSON)
+                runDoctor(services: services, asJSON: wantsJSON)
 
             case "status":
                 let includeUnowned = args.contains("--all")
@@ -198,6 +193,113 @@ struct AthenaPatchCLI {
                 let updated = try engine.setProfileValue(nil, forKey: key, appId: appId)
                 print("Removed \(key) from \(engine.profileStore.profileURL(for: appId).path) (\(updated.values.count) remaining vars)")
 
+            case "install-hook":
+                let res = try services.hookManager.installOrUpdate()
+                print(res.message)
+                exit(res.succeeded ? 0 : 1)
+
+            case "fetch-payloads":
+                let positional = args.dropFirst().filter { !$0.hasPrefix("--") }
+                let synced: [PayloadSyncItem]
+                if let targetGameId = positional.first {
+                    guard let manifest = catalog.manifests.first(where: { $0.id == targetGameId }) else {
+                        fputs("error: unknown game id '\(targetGameId)'\n", stderr)
+                        exit(1)
+                    }
+                    synced = try await services.payloadRepository.syncManifestPayloads(for: manifest)
+                } else {
+                    synced = try await services.syncAllPayloads()
+                }
+                if wantsJSON {
+                    try printJSON(synced)
+                } else {
+                    for item in synced {
+                        let hash = item.sha256Prefix.map { " (\($0))" } ?? ""
+                        print("[\(item.action.rawValue)] \(item.fileName)\(hash)")
+                    }
+                }
+
+            case "check-updates":
+                let entries = try await engine.loadLibrary(includeUnowned: false)
+                let report = try await services.checkForUpdates(entries: entries)
+                if wantsJSON {
+                    try printJSON(report)
+                } else if report.updates.isEmpty {
+                    print("All installed Athena Patch payloads are up to date (release \(report.releaseTag)).")
+                } else {
+                    print("Updates available in \(report.releaseTag):")
+                    for u in report.updates {
+                        let cur = u.installedSha256Prefix ?? "none"
+                        print("  - \(u.targetTitle) (\(u.fileName)): \(cur) -> \(u.latestSha256Prefix)")
+                    }
+                }
+
+            case "update-agent":
+                let action = args.dropFirst().first ?? "status"
+                let agent = services.updateAgent
+                switch action {
+                case "status":
+                    let st = agent.status()
+                    if wantsJSON {
+                        try printJSON(st)
+                    } else {
+                        print("Background update checker: \(st.isEnabled ? "ENABLED" : "DISABLED") (interval: \(st.intervalSeconds)s, plist: \(st.plistPath))")
+                    }
+                case "enable":
+                    // Resolves this executable's absolute path; argv[0] may be a bare name found via PATH.
+                    let res = try await services.enableBackgroundUpdateChecker()
+                    print(res.message)
+                    exit(res.succeeded ? 0 : 1)
+                case "disable":
+                    let res = try await agent.disable()
+                    print(res.message)
+                    exit(res.succeeded ? 0 : 1)
+                default:
+                    fputs("usage: \(AthenaIdentity.cliName) update-agent <status|enable|disable> [--json]\n", stderr)
+                    exit(2)
+                }
+
+            case "set-compat":
+                let positional = args.dropFirst().filter { !$0.hasPrefix("--") }
+                guard let gameId = positional.first else {
+                    fputs("usage: \(AthenaIdentity.cliName) set-compat <game-id>\n", stderr)
+                    exit(2)
+                }
+                let entries = try await engine.loadLibrary(includeUnowned: true)
+                guard let entry = entries.first(where: { $0.id == gameId }) else {
+                    fputs("error: unknown game id '\(gameId)'\n", stderr)
+                    exit(1)
+                }
+                switch try services.applyRecommendedCompatTool(for: entry.manifest) {
+                case .notApplicable:
+                    print("No compatibility tool recommendation declared for \(entry.manifest.title).")
+                case .configured(let activeTool, _, _):
+                    print("\(entry.manifest.title) is already configured to \(activeTool).")
+                case .mismatch(_, _, let targetTool, _, _):
+                    print("Configured Steam Compatibility Tool for \(entry.manifest.title) -> \(targetTool).")
+                case .toolMissing(let pattern, let label, _):
+                    fputs("error: no installed compatibility tool matches '\(pattern)' (\(label)).\n", stderr)
+                    exit(1)
+                }
+
+            case "migrate-launch":
+                let positional = args.dropFirst().filter { !$0.hasPrefix("--") }
+                guard let gameId = positional.first else {
+                    fputs("usage: \(AthenaIdentity.cliName) migrate-launch <game-id>\n", stderr)
+                    exit(2)
+                }
+                let entries = try await engine.loadLibrary(includeUnowned: true)
+                guard let entry = entries.first(where: { $0.id == gameId }) else {
+                    fputs("error: unknown game id '\(gameId)'\n", stderr)
+                    exit(1)
+                }
+                let res = try services.migrateLaunchOptions(for: entry)
+                print("Migrated \(res.importedKeys.count) var(s) into Athena .env: \(res.importedKeys.joined(separator: ", "))")
+                print("Trimmed Steam LaunchOptions -> \(res.trimmedLaunchOptions)")
+
+            case "msfs":
+                try await MSFSCommand.run(args: Array(args.dropFirst()), services: services, wantsJSON: wantsJSON)
+
             default:
                 fputs("error: unknown command '\(command)'\n", stderr)
                 printUsage()
@@ -209,21 +311,14 @@ struct AthenaPatchCLI {
         }
     }
 
-    private static func resolveRepoRoot() -> URL {
-        if let override = ProcessInfo.processInfo.environment["ATHENA_PATCH_ROOT"], !override.isEmpty {
-            return URL(fileURLWithPath: override, isDirectory: true)
-        }
-        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-    }
-
     private static func printHeader(engine: AthenaEngine) {
         let hw = engine.hardware
         print("\(AthenaIdentity.interfaceName) — \(hw.chipBrand) (\(hw.chipFamily.rawValue.uppercased()), \(hw.logicalCores) cores, \(hw.memoryGB) GB, macOS \(hw.macOSMajor).\(hw.macOSMinor))")
     }
 
-    private static func runDoctor(engine: AthenaEngine, runtimeDir: URL, asJSON: Bool) {
-        let checker = SystemReadinessChecker(runtimeBuildDirectory: runtimeDir)
-        let checks = checker.runChecks()
+    private static func runDoctor(services: AthenaServices, asJSON: Bool) {
+        let engine = services.engine
+        let checks = services.readinessChecker.runChecks()
 
         if asJSON {
             try? printJSON(DoctorOutputPayload(hardware: engine.hardware, checks: checks))
@@ -274,7 +369,16 @@ struct AthenaPatchCLI {
           \(AthenaIdentity.cliName) profile <steamAppId> [--json]
           \(AthenaIdentity.cliName) set <steamAppId> <KEY> <VALUE>
           \(AthenaIdentity.cliName) unset <steamAppId> <KEY>
+          \(AthenaIdentity.cliName) install-hook
+          \(AthenaIdentity.cliName) fetch-payloads [<game-id>] [--json]
+          \(AthenaIdentity.cliName) check-updates [--json]
+          \(AthenaIdentity.cliName) update-agent <status|enable|disable> [--json]
+          \(AthenaIdentity.cliName) set-compat <game-id>
+          \(AthenaIdentity.cliName) migrate-launch <game-id>
           \(AthenaIdentity.cliName) --version
+
+        Microsoft Flight Simulator 2024:
+        \(MSFSCommand.usage)
         """)
     }
 }

@@ -1,8 +1,18 @@
+<p align="center">
+  <img src="assets/AppIcon.svg" alt="Athena Patch Project Logo" width="128" height="128" />
+</p>
+
 # Athena Patch Project
 
-> **A wise open-source patching interface and macOS client for Windows games on Apple Silicon.**
+> **An open-source patching interface and macOS client for Windows games on Apple Silicon.**
 
 **Athena Patch Project** makes running Windows Steam games on Apple Silicon (via CrossOver, D3DMetal, and Wine/NotProton) clean, reversible, and low-friction — without pasting fragile walls of environment variables into Steam Launch Options or quitting Steam every time you tweak a setting.
+
+## Why make another patching tool?
+
+Well, this grew out of work helping patch Forza Horizon 6 for the great project [github.com/MathiasKowoll/MacGameFix](https://github.com/MathiasKowoll/MacGameFix). Mainly I wanted to centralize the work I was beginning on MSFS 2024 and keep it useful for work I could do to help contribute elsewhere. As I wanted more control over the design for MSFS (helpers for add-ons, SimConnect, VATSIM, etc.), I realized I needed a space for that to live. Hence this project. MSFS is the focus, but I've ported over many of the fixes MacGameFix has in their project as well for my own convenience. Use this tool, don't use this tool. I've tried to carry engineering principles from my career as a software engineer over into this project. That probably makes it over-engineered. Oh well, it's open-source and done in my spare time.
+
+Why the name? Athena is the goddess of wisdom.
 
 ## Two-Layer Architecture
 
@@ -12,9 +22,13 @@ To keep the core engine portable, scriptable, and independent of any single UI, 
    - Headless SwiftPM library (`Sources/AthenaPatchInterface/`) and standalone CLI (`Sources/AthenaPatchCLI/` -> `athena-patch`) with human-readable and `--json` output.
    - Zero AppKit/SwiftUI dependencies — usable from terminal scripts, Homebrew, CI pipelines, or any third-party frontend.
    - Owns Steam VDF/ACF discovery, declarative `games/*.json` manifests with load-time invariant validation, hardware-aware `.env` profiles (`~/Library/Application Support/AthenaPatch/profiles/<appId>.env`), atomic SHA-256 patching with `.athena-original` backups, extensible crash diagnostics (`CrashDiagnosticEngine`), and C runtime hooks (`runtime/`).
+   - Also owns the MSFS 2024 helpers under `Extensions/MSFS2024/`: the runner stack, `UserCfg.opt` graphics presets, the SimConnect TCP bridge, and the managed vPilot (VATSIM) install.
 2. **Athena Patch Client (`AthenaPatchClient`)**
    - Native macOS SwiftUI desktop client (`Sources/AthenaPatchClient/`) built strictly on top of `AthenaPatchInterface`.
    - Provides a Library sidebar with a **"Show unowned"** Discovery toggle (with direct Steam Store links), unified Game Detail view with live `.env` profile toggles, and Readiness/Crash Diagnostics.
+   - Per-game panels live in `Sources/AthenaPatchClient/Extensions/` and are picked by a manifest's `uiExtensionId`. Today that is ForzaTech (stall log probe) and MSFS 2024 (runner stack, graphics presets, SimConnect and vPilot).
+
+The library is a normal SwiftPM product, so you can build your own tool on it. Add this repository as a package dependency and `import AthenaPatchInterface`.
 
 ## Repository Layout
 
@@ -23,15 +37,20 @@ AthenaPatchProject/
 ├── Package.swift                      # SwiftPM workspace (AthenaPatchInterface, athena-patch, AthenaPatchClient)
 ├── Sources/
 │   ├── AthenaPatchInterface/          # Headless core engine, models, Steam scanner, profiles, strategies, diagnostics
+│   │   └── Extensions/MSFS2024/       # MSFS 2024 services (UserCfg.opt presets, SimConnect, vPilot, log analyzer)
 │   ├── AthenaPatchCLI/                # Headless `athena-patch` CLI (`--json` supported)
 │   └── AthenaPatchClient/             # Native macOS SwiftUI client
+│       └── Extensions/                # Per-game detail panels (ForzaTech, MSFS 2024)
 ├── Tests/AthenaPatchInterfaceTests/   # Hermetic XCTest suite
 ├── games/                             # Declarative per-game JSON manifests + JSON Schema
 ├── runtime/
 │   ├── common/profile_loader.h        # Stack-only C .env loader for dyld constructors
 │   ├── d3d12-proxy/                   # D3D12 proxy C sources (Forza Horizon 6, Forza Horizon 5)
-│   ├── engine-hooks/                  # Native Wine/dyld hook C sources
+│   ├── engine-hooks/                  # Native Wine/dyld hook C sources (built as athena-engine.dylib)
+│   ├── proxies/                       # Windows proxy DLL sources (resampledmo audio resampler)
+│   ├── msfs2024/                      # MSFS 2024 runner stack patches, tools, and pinned checksums
 │   └── tests/                         # Native ASan/UBSan tests, dyld E2E tests, & Wine PE mock-COM tests
+├── assets/                            # App icon and logo SVG sources
 ├── packaging/homebrew/                # Homebrew Formula (`athena-patch`) & Cask (`athena-patch-client`) templates
 ├── legacy/fixes/                      # Preserved legacy bash installers & C/Obj-C sources (source-only)
 └── scripts/                           # Build scripts, manifest validator, and unified test runner
@@ -57,13 +76,45 @@ swift run athena-patch profile 2483190 --json
 swift run AthenaPatchClient
 ```
 
+All commands (run `athena-patch --help` for the same list):
+
+| Command | What it does |
+| --- | --- |
+| `doctor [--json]` | Checks CrossOver, NotProton, and the Athena runtime hook. |
+| `status [--all] [--json]` | Lists detected Steam games. `--all` adds supported titles you don't own. |
+| `apply <game-id>` | Installs the fix and writes the recommended `.env` profile. |
+| `restore <game-id> [--delete-profile]` | Puts the stock files back. |
+| `profile <steamAppId> [--json]` | Prints a game's `.env` profile. |
+| `set <steamAppId> <KEY> <VALUE>` / `unset <steamAppId> <KEY>` | Edits one profile value. No Steam restart needed. |
+| `install-hook` | Installs or updates `athena-engine.dylib` in NotProton's plugins folder. |
+| `fetch-payloads [<game-id>] [--json]` | Downloads SHA-256 verified release payloads into the local cache. |
+| `check-updates [--json]` | Compares installed payloads with the latest release. |
+| `update-agent <status\|enable\|disable> [--json]` | Manages the opt-in daily background update check (launchd). |
+| `set-compat <game-id>` | Points Steam at the recommended compatibility tool. Quit Steam first. |
+| `migrate-launch <game-id>` | Moves old Steam Launch Options variables into the `.env` profile. Quit Steam first. |
+
+Microsoft Flight Simulator 2024 has its own group. These are the same operations the client's MSFS panel uses.
+
+| Command | What it does |
+| --- | --- |
+| `msfs status [--json]` | Shows flight mode, VATSIM Mode, SimConnect, simulated traffic, graphics preset and vPilot. |
+| `msfs vatsim <on\|off>` | Turns simulated traffic off and SimConnect TCP on for online flying. `off` undoes exactly what `on` changed. |
+| `msfs simconnect <on\|off> [--lan]` | Enables SimConnect TCP on `127.0.0.1:50500`. `--lan` also listens on the local network. |
+| `msfs traffic <on\|off>` | Switches simulated air and parked traffic in `UserCfg.opt`. |
+| `msfs preset <low\|medium\|high\|restore>` | Applies a graphics preset to `UserCfg.opt`, or restores the original. |
+| `msfs mode <clean\|diagnostic>` | Switches the Metal HUD and diagnostic counters off or on in the `.env` profile. |
+| `msfs log [--json]` | Summarizes frame rate and memory from the latest Wine log. |
+| `msfs vpilot <install\|launch\|stop>` | Installs, starts or stops vPilot in its own Wine prefix. |
+
+If you want to build your own tool on the library, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Signing and notarizing a release is covered in [docs/RELEASING.md](docs/RELEASING.md).
+
 ## Homebrew Packaging (Planned Tap)
 
 Headless CLI builds are packaged as a **Homebrew Formula** ([packaging/homebrew/athena-patch.rb](packaging/homebrew/athena-patch.rb)), while the macOS `.app` bundle is packaged as a **Homebrew Cask** ([packaging/homebrew/athena-patch-client.rb](packaging/homebrew/athena-patch-client.rb)) once the first tagged release is published.
 
 ## Testing
 
-Run the full local verification suite (SwiftPM build & tests with `-warnings-as-errors`, C ASan/UBSan tests, universal `mgf-engine.dylib` dyld E2E test, declarative manifest validation, and Wine PE mock-COM tests when CrossOver is installed):
+Run the full local verification suite (SwiftPM build & tests with `-warnings-as-errors`, C ASan/UBSan tests, universal `athena-engine.dylib` dyld E2E test, declarative manifest validation, and Wine PE mock-COM tests when CrossOver is installed):
 
 ```bash
 bash scripts/test-all.sh
@@ -73,8 +124,8 @@ bash scripts/test-all.sh
 
 - [x] **Phase 0 / 2 — Foundation:** `AthenaPatchInterface` SwiftPM engine, SOLID protocol seams, declarative manifest schema, `GameProfile` `.env` store, `profile_loader.h`, XCTest + C ASan/UBSan suites, GitHub Actions CI.
 - [x] **Phase 1 — Runtime Profile Hook & Headless CLI:** Wired `profile_loader.h` into `runtime/engine-hooks/mgf-engine.c`, built `athena-patch` CLI (`--json` support) and source build scripts, verified live end-to-end on Forza Horizon 6 (45–52 FPS in night-time Shibuya, ~92% GPU utilization, zero in-process env vars in Steam Launch Options).
-- [ ] **Phase 3 — Native macOS Client (`AthenaPatchClient`):** Initial SwiftUI shell scaffolded; next: seamless dark titlebar, contextual per-game crash widget, state-driven Up-to-Date actions, CrossOver readiness checks, and automatic Compatibility Tool mapping.
-- [ ] **Phase 4 — Unified Runtime & Release Pipeline:** GitHub Actions release artifacts, Homebrew tap automation (Formula + Cask), Apple Developer ID signing/notarization, and cross-game runtime toggles.
+- [ ] **Phase 3 — Native macOS Client (`AthenaPatchClient`):** Working client with the library sidebar, state-driven Apply / Up to Date actions, per-game payload status, contextual crash diagnostics, readiness checks, Compatibility Tool mapping, and the ForzaTech and MSFS 2024 panels (runner stack, graphics presets, SimConnect bridge, one-click vPilot). Still to do: accessibility labels, a light appearance, localization, and tests for the client itself.
+- [ ] **Phase 4 — Unified Runtime & Release Pipeline:** GitHub Actions release artifacts and the payload index are in place. Still to do: the first tagged release, Homebrew tap automation (Formula + Cask), Apple Developer ID signing/notarization, and cross-game runtime toggles.
 
 ## License & Attribution
 

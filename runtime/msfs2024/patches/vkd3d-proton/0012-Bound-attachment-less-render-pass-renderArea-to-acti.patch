@@ -1,0 +1,115 @@
+From ebb53dbd47c0da07721624c9d22db94fca4713e1 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 19:26:07 -0800
+Subject: [PATCH] Bound attachment-less render-pass renderArea to active D3D12
+ viewports
+
+When no RTV or DSV is bound (D3D12 UAV-only rasterization), vkd3d-proton sets fb_width/fb_height to maxFramebufferWidth/Height (16384x16384). On tile-based GPUs such as Apple AGX via MoltenVK, even a single-layer 16384x16384 render pass allocates ~386 MB per in-flight context (~256 MB of 512 KiB TVB heap blocks plus ~122 MB of tiling buffers), compared to ~95 MB at 1512x982 or 2048x2048.
+
+When starting a non-suspended, implicit attachment-less render pass, size renderArea.extent to the bounding box of the active D3D12 viewports (nothing outside them can rasterize). If a subsequent RSSetViewports call grows past the active attachment-less renderArea before another draw, end the current render pass so it re-opens with the larger extent.
+---
+ libs/vkd3d/command.c | 74 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 74 insertions(+)
+
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index 84976e6a..60402585 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -7281,6 +7281,55 @@ static bool d3d12_command_list_has_depth_stencil_view(struct d3d12_command_list
+             d3d12_graphics_pipeline_state_has_unknown_dsv_format_with_test(graphics));
+ }
+ 
++static bool d3d12_command_list_rendering_is_attachmentless(const struct d3d12_command_list *list)
++{
++    const struct vkd3d_rendering_info *rendering_info = &list->rendering_info;
++
++    return !rendering_info->rtv_mask &&
++            !rendering_info->info.pDepthAttachment &&
++            !rendering_info->info.pStencilAttachment &&
++            !list->vrs_image;
++}
++
++/* For an attachment-less render pass (OMSetRenderTargets with no RTV/DSV), fb_width/fb_height default
++ * to maxFramebufferWidth/Height (16384x16384). On tile-based GPUs (Apple AGX via MoltenVK), even a
++ * single-layer 16384x16384 pass wires hundreds of MiB of permanent internal tiling and TVB heap blocks.
++ * Bound renderArea.extent to the union of active D3D12 viewports (nothing outside them can rasterize). */
++static VkExtent2D d3d12_command_list_attachmentless_extent(const struct d3d12_command_list *list)
++{
++    const struct vkd3d_dynamic_state *dyn_state = &list->dynamic_state;
++    uint32_t max_w = 1, max_h = 1;
++    unsigned int i;
++
++    for (i = 0; i < dyn_state->viewport_count; i++)
++    {
++        const VkViewport *vp = &dyn_state->viewports[i];
++        float vp_right = vp->x + vp->width;
++        float vp_bottom = max(vp->y, vp->y + vp->height);
++        uint32_t right = 0, bottom = 0;
++
++        if (vp_right > 0.0f)
++        {
++            float clamped = min((float)list->fb_width, vp_right);
++            right = (uint32_t)clamped;
++            if (clamped > (float)right && right < list->fb_width)
++                right++;
++        }
++        if (vp_bottom > 0.0f)
++        {
++            float clamped = min((float)list->fb_height, vp_bottom);
++            bottom = (uint32_t)clamped;
++            if (clamped > (float)bottom && bottom < list->fb_height)
++                bottom++;
++        }
++
++        max_w = max(max_w, right);
++        max_h = max(max_h, bottom);
++    }
++
++    return (VkExtent2D) { min(max_w, list->fb_width), min(max_h, list->fb_height) };
++}
++
+ static bool d3d12_command_list_update_rendering_info(struct d3d12_command_list *list)
+ {
+     struct d3d12_graphics_pipeline_state *graphics = list->active_pipeline_type == VKD3D_PIPELINE_TYPE_GRAPHICS ||
+@@ -7382,6 +7431,15 @@ static bool d3d12_command_list_update_rendering_info(struct d3d12_command_list *
+         rendering_info->vrs.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+     }
+ 
++    /* VKD3D_RENDERING_SUSPENDED is not tested: outside a D3D12 render pass (is_inside_render_pass) a pass that was
++     * interrupted by a copy, dispatch or query starts again with a plain vkCmdBeginRendering, and must get the bounded
++     * extent again rather than the 16384x16384 set above. */
++    if (graphics && !list->is_inside_render_pass &&
++            d3d12_command_list_rendering_is_attachmentless(list))
++    {
++        rendering_info->info.renderArea.extent = d3d12_command_list_attachmentless_extent(list);
++    }
++
+     /* It is robust in D3D12 to render with a scissor rect that out of bounds (if all render targets match size),
+      * but not so in Vulkan, so we might have to re-clamp the scissor state. */
+     if (old_extent.width != rendering_info->info.renderArea.extent.width ||
+@@ -8662,6 +8720,22 @@ static bool d3d12_command_list_begin_render_pass(struct d3d12_command_list *list
+     if (pipeline_type != VKD3D_PIPELINE_TYPE_NONE && !d3d12_command_list_update_graphics_pipeline(list, pipeline_type))
+         return false;
+ 
++    /* If an attachment-less render pass is active and RSSetViewports grew past its viewport-bounded
++     * renderArea, end it so the draw re-opens with the larger extent. */
++    if ((list->rendering_info.state_flags & VKD3D_RENDERING_ACTIVE) &&
++            !list->is_inside_render_pass &&
++            pipeline_type != VKD3D_PIPELINE_TYPE_NONE &&
++            (list->dynamic_state.dirty_flags & VKD3D_DYNAMIC_STATE_VIEWPORT) &&
++            d3d12_command_list_rendering_is_attachmentless(list))
++    {
++        VkExtent2D needed = d3d12_command_list_attachmentless_extent(list);
++        if (needed.width > list->rendering_info.info.renderArea.extent.width ||
++                needed.height > list->rendering_info.info.renderArea.extent.height)
++        {
++            d3d12_command_list_end_current_render_pass(list, false);
++        }
++    }
++
+     /* It's not possible to modify rendering info while a render pass is in flight. */
+     if (!(list->rendering_info.state_flags & VKD3D_RENDERING_ACTIVE))
+         if (!d3d12_command_list_update_rendering_info(list))
+-- 
+2.56.0
+

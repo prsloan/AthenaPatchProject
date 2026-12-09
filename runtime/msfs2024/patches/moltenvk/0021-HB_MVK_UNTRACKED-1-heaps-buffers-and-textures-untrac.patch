@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:16:25 -0800
+Subject: [PATCH 21/24] HB_MVK_UNTRACKED=1 (heaps, buffers and textures
+ untracked) and HB_MVK_BARRIERSTAT=1 (per-second pipeline-barrier counters on
+ stderr)
+
+Diagnostic and experimental switches; both off by default. UNTRACKED is untested in a game.
+---
+ MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm  | 48 +++++++++++++++++++
+ MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h |  5 ++
+ MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm     |  1 +
+ .../MoltenVK/GPUObjects/MVKDeviceMemory.h     |  2 +-
+ .../MoltenVK/GPUObjects/MVKDeviceMemory.mm    |  2 +-
+ MoltenVK/MoltenVK/GPUObjects/MVKImage.mm      |  1 +
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp    |  8 ++++
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm     | 18 +++++++
+ 8 files changed, 83 insertions(+), 2 deletions(-)
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+index 9092954..d4db70e 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+@@ -108,8 +108,55 @@ VkResult MVKCmdPipelineBarrier<N>::setContent(MVKCommandBuffer* cmdBuff,
+ 	return VK_SUCCESS;
+ }
+ 
++// Highball barrier statistics (HB_MVK_BARRIERSTAT=1): what pipeline barriers do to the Metal encoder stream.
++#include <atomic>
++#include <cstdio>
++namespace {
++struct HBBarrierStat {
++	std::atomic<uint64_t> cmds{0}, mem{0}, buf{0}, img{0}, inRender{0}, rpRestart{0}, endCompute{0}, endBlit{0}, noEnc{0};
++	std::atomic<uint64_t> fenceBarriers{0}, hostLoops{0}, hostLoopRez{0}, imgLayoutChange{0}, sameUseCompute{0};
++	std::atomic<uint64_t> pairs[256];
++	std::atomic<uint64_t> lastPrint{0};
++	HBBarrierStat() { for (auto& p : pairs) p = 0; }
++};
++HBBarrierStat& hbStat() { static HBBarrierStat s; return s; }
++void hbBarrierStatMaybePrint() {
++	auto& s = hbStat();
++	uint64_t now = mvkGetElapsedNanoseconds(), last = s.lastPrint.load();
++	if (now - last < 1000000000ull || !s.lastPrint.compare_exchange_strong(last, now)) { return; }
++	if (!last) { return; }
++	int top[6] = {-1,-1,-1,-1,-1,-1}; uint64_t pv[256];
++	for (int i = 0; i < 256; i++) { pv[i] = s.pairs[i].exchange(0); }
++	for (int k = 0; k < 6; k++) { int b = -1; for (int i = 0; i < 256; i++) { bool used = false; for (int j = 0; j < k; j++) used |= top[j] == i; if (!used && pv[i] && (b < 0 || pv[i] > pv[b])) b = i; } top[k] = b; }
++	char pairStr[256] = ""; size_t off = 0;
++	for (int k = 0; k < 6 && top[k] >= 0; k++) { off += snprintf(pairStr + off, sizeof(pairStr) - off, " %x>%x:%llu", top[k] >> 4, top[k] & 15, (unsigned long long)pv[top[k]]); }
++	fprintf(stderr, "hb-barrierstat: cmds %llu (mem %llu buf %llu img %llu, to-GENERAL %llu) inRender %llu rpRestart %llu | outside: endCompute %llu (same-use %llu) endBlit %llu noEnc %llu fenceBarriers %llu | hostLoops %llu (rez %llu) | src>dst (V1 F2 C4 X8):%s\n",
++		(unsigned long long)s.cmds.exchange(0), (unsigned long long)s.mem.exchange(0), (unsigned long long)s.buf.exchange(0), (unsigned long long)s.img.exchange(0),
++		(unsigned long long)s.imgLayoutChange.exchange(0), (unsigned long long)s.inRender.exchange(0), (unsigned long long)s.rpRestart.exchange(0),
++		(unsigned long long)s.endCompute.exchange(0), (unsigned long long)s.sameUseCompute.exchange(0), (unsigned long long)s.endBlit.exchange(0),
++		(unsigned long long)s.noEnc.exchange(0), (unsigned long long)s.fenceBarriers.exchange(0),
++		(unsigned long long)s.hostLoops.exchange(0), (unsigned long long)s.hostLoopRez.exchange(0), pairStr);
++}
++}
++void mvkHighballBarrierStatHostLoop(size_t resourceCount) { hbStat().hostLoops++; hbStat().hostLoopRez += resourceCount; }
++
+ template <size_t N>
+ void MVKCmdPipelineBarrier<N>::encode(MVKCommandEncoder* cmdEncoder) {
++	if (mvkHighballBarrierStat()) {	// Highball
++		auto& s = hbStat();
++		s.cmds++;
++		if (cmdEncoder->_mtlRenderEncoder) { s.inRender++; }
++		else if (cmdEncoder->hbHasComputeEncoder()) { s.endCompute++; if (cmdEncoder->hbComputeEncoderUse() == kMVKCommandUseDispatch) s.sameUseCompute++; }
++		else if (cmdEncoder->hbHasBlitEncoder()) { s.endBlit++; }
++		else { s.noEnc++; }
++		for (auto& b : _barriers) {
++			if (b.type == MVKPipelineBarrier::Memory) s.mem++; else if (b.type == MVKPipelineBarrier::Buffer) s.buf++; else if (b.type == MVKPipelineBarrier::Image) { s.img++; if (b.newLayout == VK_IMAGE_LAYOUT_GENERAL) s.imgLayoutChange++; }
++			uint64_t sm = mvkBarrierStagesFromPipelineStageFlags(b.srcStageMask) & 15, dm = mvkBarrierStagesFromPipelineStageFlags(b.dstStageMask) & 15;
++			s.pairs[(sm << 4) | dm]++;
++		}
++		if (!cmdEncoder->_mtlRenderEncoder && cmdEncoder->isUsingMetalArgumentBuffers() && cmdEncoder->getDevice()->hasResidencySet()) { s.fenceBarriers++; }
++		hbBarrierStatMaybePrint();
++	}
+ 	
+ 	auto& mtlFeats = cmdEncoder->getMetalFeatures();
+ 
+@@ -189,6 +236,7 @@ void MVKCmdPipelineBarrier<N>::encode(MVKCommandEncoder* cmdEncoder) {
+ 			}
+ 		}
+ 		if (needsRenderpassRestart) {
++			if (mvkHighballBarrierStat()) { hbStat().rpRestart++; }	// Highball
+ 			cmdEncoder->encodeStoreActions(true);
+ 			cmdEncoder->beginMetalRenderPass(kMVKCommandUseRestartSubpass);
+ 		}
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+index 76ca788..9500f3f 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+@@ -515,6 +515,11 @@ public:
+ 
+ 	~MVKCommandEncoder() override;
+ 
++	/** Highball barrier statistics: which Metal encoder is open. */
++	bool hbHasComputeEncoder() { return _mtlComputeEncoder != nil; }
++	bool hbHasBlitEncoder() { return _mtlBlitEncoder != nil; }
++	MVKCommandUse hbComputeEncoderUse() { return _mtlComputeEncoderUse; }
++
+ protected:
+     void addActivatedQueries(MVKQueryPool* pQueryPool, uint32_t query, uint32_t queryCount);
+     void finishQueries();
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 3334b21..7fb596e 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -4660,6 +4660,7 @@ void MVKDevice::applyMemoryBarrier(MVKPipelineBarrier& barrier,
+ 	if (!mvkIsAnyFlagEnabled(barrier.dstStageMask, VK_PIPELINE_STAGE_HOST_BIT) ||
+ 		!mvkIsAnyFlagEnabled(barrier.dstAccessMask, VK_ACCESS_HOST_READ_BIT) ) { return; }
+ 	lock_guard<mutex> lock(_rezLock);
++	if (mvkHighballBarrierStat()) { mvkHighballBarrierStatHostLoop(_resources.size()); }	// Highball
+ 	for (auto& rez : _resources) {
+ 		rez->applyMemoryBarrier(barrier, cmdEncoder, cmdUse);
+ 	}
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h
+index b349d6e..503a633 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h
+@@ -129,7 +129,7 @@ public:
+ 	MTLCPUCacheMode getMTLCPUCacheMode() { return _mtlCPUCacheMode; }
+ 
+ 	/** Returns the Metal resource options used by this memory allocation. */
+-	MTLResourceOptions getMTLResourceOptions() { return mvkMTLResourceOptions(_mtlStorageMode, _mtlCPUCacheMode); }
++	MTLResourceOptions getMTLResourceOptions() { return mvkMTLResourceOptions(_mtlStorageMode, _mtlCPUCacheMode) | (mvkHighballUntracked() ? MTLResourceHazardTrackingModeUntracked : 0); }	// Highball
+ 
+ 	/** Returns the Metal texture underlying this memory allocation. */
+ 	id<MTLTexture> getMTLTexture() { return _mtlTexture; }
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
+index afeb38c..05f29a3 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
+@@ -223,7 +223,7 @@ bool MVKDeviceMemory::ensureMTLHeap() {
+ 	heapDesc.cpuCacheMode = _mtlCPUCacheMode;
+ 	// For now, use tracked resources. Later, we should probably default
+ 	// to untracked, since Vulkan uses explicit barriers anyway.
+-	heapDesc.hazardTrackingMode = MTLHazardTrackingModeTracked;
++	heapDesc.hazardTrackingMode = mvkHighballUntracked() ? MTLHazardTrackingModeUntracked : MTLHazardTrackingModeTracked;	// Highball
+ 	heapDesc.size = _allocationSize;
+ 	_mtlHeap = [getMTLDevice() newHeapWithDescriptor: heapDesc];	// retained
+ 	[heapDesc release];
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+index 13d25ac..d3d9d2f 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -189,6 +189,7 @@ MTLTextureDescriptor* MVKImagePlane::newMTLTextureDescriptor() {
+ 	mtlTexDesc.usage = _image->getMTLTextureUsage(_mtlPixFmt);
+     mtlTexDesc.storageMode = _image->getMTLStorageMode();
+     mtlTexDesc.cpuCacheMode = _image->getMTLCPUCacheMode();
++    if (mvkHighballUntracked()) { mtlTexDesc.hazardTrackingMode = MTLHazardTrackingModeUntracked; }	// Highball
+     // For 2D views of 3D and block texel views, we alias the underlying memory.
+     // Ensure that it remains consistent by disabling GPU layout optimization.
+     // Highball shared-texture: a texture another VkDevice also uses (another Metal queue) is not compressed. The two
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+index 0c65e9b..e060ca6 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+@@ -61,6 +61,14 @@ uint32_t mvkHighballTailArrayLimit();
+  * CPU-time path (stamped when the command buffer completes) instead of one stage-boundary BLIT pass per vkCmdWriteTimestamp. */
+ bool mvkHighballNoGPUTimestamps();
+ 
++/** Highball: HB_MVK_UNTRACKED=1 makes app memory (MTLHeaps, their buffers, VkImage textures) untracked by Metal's
++ * automatic hazard tracking, leaving ordering to Vulkan barriers (MoltenVK's per-stage MTLFences). Off unless set. */
++bool mvkHighballUntracked();
++
++/** Highball: HB_MVK_BARRIERSTAT=1 prints pipeline-barrier counts once a second ("hb-barrierstat:"). */
++bool mvkHighballBarrierStat();
++void mvkHighballBarrierStatHostLoop(size_t resourceCount);
++
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType, bool isMultisample, MVKBaseObject* mvkObj);
+ #define mvkMTLTextureTypeFromVkImageViewType(vkImageViewType, isMultisample) mvkMTLTextureTypeFromVkImageViewTypeObj(vkImageViewType, isMultisample, this)
+ 
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+index a790eb3..ccc720b 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+@@ -209,6 +209,24 @@ uint32_t mvkHighballTailArrayLimit() {
+ 	return (uint32_t)limit;
+ }
+ 
++bool mvkHighballUntracked() {
++	static int enabled = -1;
++	if (enabled < 0) {
++		const char* env = getenv("HB_MVK_UNTRACKED");
++		enabled = (env && env[0] == '1') ? 1 : 0;
++	}
++	return enabled == 1;
++}
++
++bool mvkHighballBarrierStat() {
++	static int enabled = -1;
++	if (enabled < 0) {
++		const char* env = getenv("HB_MVK_BARRIERSTAT");
++		enabled = (env && env[0] == '1') ? 1 : 0;
++	}
++	return enabled == 1;
++}
++
+ bool mvkHighballNoGPUTimestamps() {
+ 	static int enabled = -1;
+ 	if (enabled < 0) {

@@ -15,18 +15,120 @@ public enum SupportTier: String, Codable, Equatable, Sendable, CaseIterable {
 public enum FixStrategyKind: String, Codable, Equatable, Sendable {
     /// Declarative manifest handled directly by Athena Patch Interface's native Swift InstallEngine.
     case declarative
+    /// Per-game NotProton runner clone + Wine prefix binary stack (e.g., MSFS 2024 FEX ARM64EC stack).
+    case runnerStack
     /// Adapter delegating to a legacy shell installer in `fixes/install-*.sh` until migrated.
     case legacyScript
     /// Managed exclusively via NotProton's plugin directory (no game-folder changes).
     case notProtonPlugin
 }
 
-/// A single file payload deployed by a declarative fix (e.g., a D3D12 or Steamworks proxy DLL).
+/// Destination root for a deployed `FilePayload`.
+public enum PayloadTargetScope: String, Codable, Equatable, Sendable {
+    /// Relative to the Steam game's installation folder (default).
+    case gameDirectory
+    /// Relative to NotProton's per-game runner clone (`notproton/launchers/<appId>/runner/`).
+    case notProtonRunner
+    /// Relative to the game's Wine prefix `drive_c/` directory (`compatdata/<appId>/pfx/drive_c/`).
+    case winePrefix
+}
+
+/// Optional configuration for `.runnerStack` titles (APFS materialization, MoltenVK cache preservation, process guard).
+public struct RunnerStackConfig: Codable, Equatable, Sendable {
+    /// Runner subdirectories that NotProton symlinks to the shared runner and must be materialized
+    /// via APFS clone before deploying payloads into them (e.g., `["lib/aarch64"]`).
+    public let materializePaths: [String]
+    /// MoltenVK pipeline cache format tag (e.g., `"hb5"`) preserved across stack switches.
+    public let moltenVKCacheFormat: String?
+    /// Subpath under `DARWIN_USER_CACHE_DIR` holding MoltenVK pipeline caches (e.g., `"highball/FlightSimulator2024.exe"`).
+    public let moltenVKCacheSubpath: String?
+    /// Optional regex/substring matched via `pgrep -f` to refuse modifying files while the game runs.
+    public let runningProcessPattern: String?
+
+    public init(
+        materializePaths: [String] = [],
+        moltenVKCacheFormat: String? = nil,
+        moltenVKCacheSubpath: String? = nil,
+        runningProcessPattern: String? = nil
+    ) {
+        self.materializePaths = materializePaths
+        self.moltenVKCacheFormat = moltenVKCacheFormat
+        self.moltenVKCacheSubpath = moltenVKCacheSubpath
+        self.runningProcessPattern = runningProcessPattern
+    }
+}
+
+/// Configuration for a declarative NotProton `.conf` plugin (`strategy == .notProtonPlugin`).
+/// Installs a self-contained `.conf` file into `~/Library/Application Support/notproton/plugins/`
+/// (for example, in-memory `patch =` rules executed by NotProton's `plugin-host.dylib`) without
+/// modifying any files inside the Steam game directory.
+public struct NotProtonPluginConfig: Codable, Equatable, Sendable {
+    /// Filename written inside NotProton's `plugins/` folder (e.g., `"athena-4150720.conf"`).
+    public let fileName: String
+    /// NotProton plugin section identifier and launch-option switch token (e.g., `"NOTPROTON_ATHENA_4150720"`).
+    public let pluginId: String
+    /// Human-readable label shown in Steam's NotProton Compatibility page.
+    public let label: String
+    /// Group path shown in Steam's NotProton Compatibility page (e.g., `"Athena Patch / Game Fixes"`).
+    public let group: String
+    /// Plain-English description shown under the toggle in NotProton.
+    public let description: String
+    /// Optional short problem statement emitted as `needed_for = <appId> <sentence>`.
+    public let neededFor: String?
+    /// Optional short improvement statement emitted as `improves = <appId> <sentence>`.
+    public let improves: String?
+    /// Optional `tools = ...` glob patterns (empty means all NotProton runners).
+    public let tools: [String]
+    /// When `true` (the default) and `manifest.steamAppId != nil`, emits `apps = <steamAppId>`.
+    public let scopeToAppId: Bool?
+    /// In-memory module byte-patch rules (`patch = <module>/<arch>: <pattern>`).
+    public let patches: [String]
+    /// Optional `overrides = ...` line (Wine DLL overrides applied before Wine starts).
+    public let overrides: String?
+    /// Optional `env = KEY=VALUE` lines exported before Wine starts.
+    public let env: [String: String]
+    /// When `true`, also sets `inject = 1` with `athena-engine.dylib`.
+    public let injectAthenaEngine: Bool?
+
+    public init(
+        fileName: String,
+        pluginId: String,
+        label: String,
+        group: String = "Athena Patch / Game Fixes",
+        description: String,
+        neededFor: String? = nil,
+        improves: String? = nil,
+        tools: [String] = [],
+        scopeToAppId: Bool? = true,
+        patches: [String] = [],
+        overrides: String? = nil,
+        env: [String: String] = [:],
+        injectAthenaEngine: Bool? = nil
+    ) {
+        self.fileName = fileName
+        self.pluginId = pluginId
+        self.label = label
+        self.group = group
+        self.description = description
+        self.neededFor = neededFor
+        self.improves = improves
+        self.tools = tools
+        self.scopeToAppId = scopeToAppId
+        self.patches = patches
+        self.overrides = overrides
+        self.env = env
+        self.injectAthenaEngine = injectAthenaEngine
+    }
+}
+
+/// A single file payload deployed by a declarative or runner-stack fix.
 public struct FilePayload: Codable, Equatable, Sendable {
-    /// Source file path relative to the runtime build directory (e.g., `d3d12-fh6.dll`).
+    /// Source file path relative to the runtime build directory (e.g., `d3d12-fh6.dll` or `msfs2024/ntdll.so`).
     public let source: String
-    /// Destination path relative to the game's install folder (e.g., `d3d12.dll`).
+    /// Destination path relative to `resolvedTargetScope` (e.g., `d3d12.dll` or `lib/aarch64/libMoltenVK.dylib`).
     public let destination: String
+    /// Where `destination` is rooted (`nil` defaults to `.gameDirectory` for backwards compatibility).
+    public let targetScope: PayloadTargetScope?
     /// Optional relative path where the game's original DLL must be preserved so a PE export-forwarder
     /// proxy can chain calls to it (e.g., `Buckshot Roulette_windows/steam_api64_real.dll`).
     public let forwardOriginalTo: String?
@@ -37,20 +139,27 @@ public struct FilePayload: Codable, Equatable, Sendable {
     /// Optional expected SHA-256 hex digest for integrity verification.
     public let sha256: String?
 
+    /// Resolved target root (defaults to `.gameDirectory` when omitted in JSON).
+    public var resolvedTargetScope: PayloadTargetScope {
+        targetScope ?? .gameDirectory
+    }
+
     /// Whether the stock game ships an original file at `destination` that must be preserved on install.
     public var replacesStockFile: Bool {
-        forwardOriginalTo != nil || (backupOriginal ?? false)
+        forwardOriginalTo != nil || (backupOriginal ?? false) || resolvedTargetScope != .gameDirectory
     }
 
     public init(
         source: String,
         destination: String,
+        targetScope: PayloadTargetScope? = nil,
         forwardOriginalTo: String? = nil,
         backupOriginal: Bool? = nil,
         sha256: String? = nil
     ) {
         self.source = source
         self.destination = destination
+        self.targetScope = targetScope
         self.forwardOriginalTo = forwardOriginalTo
         self.backupOriginal = backupOriginal
         self.sha256 = sha256
@@ -67,6 +176,10 @@ public struct HardwareProfileRule: Codable, Equatable, Sendable {
     public let minMacOSMajor: Int?
     /// Optional maximum logical core count (e.g., cap `WINENCPU` only on <= 12-core Macs).
     public let maxLogicalCores: Int?
+    /// Optional minimum unified memory in GB (inclusive).
+    public let minMemoryGB: Int?
+    /// Optional maximum unified memory in GB (inclusive, e.g., cap MoltenVK heap budget on <= 24 GB Macs).
+    public let maxMemoryGB: Int?
     /// Environment variables to merge into the recommended profile when matched.
     public let env: [String: String]
 
@@ -76,6 +189,8 @@ public struct HardwareProfileRule: Codable, Equatable, Sendable {
         chipFamilies: [HardwareProfile.ChipFamily]? = nil,
         minMacOSMajor: Int? = nil,
         maxLogicalCores: Int? = nil,
+        minMemoryGB: Int? = nil,
+        maxMemoryGB: Int? = nil,
         env: [String: String]
     ) {
         self.id = id
@@ -83,6 +198,8 @@ public struct HardwareProfileRule: Codable, Equatable, Sendable {
         self.chipFamilies = chipFamilies
         self.minMacOSMajor = minMacOSMajor
         self.maxLogicalCores = maxLogicalCores
+        self.minMemoryGB = minMemoryGB
+        self.maxMemoryGB = maxMemoryGB
         self.env = env
     }
 
@@ -94,6 +211,12 @@ public struct HardwareProfileRule: Codable, Equatable, Sendable {
             return false
         }
         if let maxCores = maxLogicalCores, hardware.logicalCores > maxCores {
+            return false
+        }
+        if let minMem = minMemoryGB, hardware.memoryGB < minMem {
+            return false
+        }
+        if let maxMem = maxMemoryGB, hardware.memoryGB > maxMem {
             return false
         }
         return true
@@ -110,6 +233,23 @@ public struct CreditEntry: Codable, Equatable, Sendable {
         self.name = name
         self.url = url
         self.note = note
+    }
+}
+
+/// Recommendation for which Steam/NotProton Compatibility Tool a game runs best under.
+public struct CompatToolRecommendation: Codable, Equatable, Sendable {
+    /// Glob/prefix pattern matched against folders in Steam's `compatibilitytools.d/`
+    /// (e.g., `"notproton-fex-rosetta-*"` or `"notproton-26.*"`).
+    public let pattern: String
+    /// Human-friendly label shown in the client (e.g., `"NotProton CrossOver Preview (Rosetta)"`).
+    public let label: String
+    /// Plain-English explanation of why this compatibility tool is recommended.
+    public let reason: String
+
+    public init(pattern: String, label: String, reason: String) {
+        self.pattern = pattern
+        self.label = label
+        self.reason = reason
     }
 }
 
@@ -140,6 +280,16 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
     public let crashEngine: String?
     /// Optional relative path inside a game's `compatdata/<appId>/pfx/` directory where crash reports are written.
     public let crashReportSubpath: String?
+    /// Optional recommended Steam/NotProton Compatibility Tool for automatic configuration.
+    public let recommendedCompatTool: CompatToolRecommendation?
+    /// Optional release archive filename (e.g., `"msfs2024-fex-stack.tar.gz"`) bundling all payloads atomically.
+    public let payloadArchive: String?
+    /// Optional configuration when `strategy == .runnerStack`.
+    public let runnerStack: RunnerStackConfig?
+    /// Optional configuration when `strategy == .notProtonPlugin`.
+    public let notProtonPlugin: NotProtonPluginConfig?
+    /// Optional modular UI extension identifier (e.g., `"msfs-2024"`, `"forzatech"`) resolved via `GameDetailExtensionRegistry`.
+    public let uiExtensionId: String?
 
     public init(
         id: String,
@@ -159,7 +309,12 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         tips: [String] = [],
         credits: [CreditEntry] = [],
         crashEngine: String? = nil,
-        crashReportSubpath: String? = nil
+        crashReportSubpath: String? = nil,
+        recommendedCompatTool: CompatToolRecommendation? = nil,
+        payloadArchive: String? = nil,
+        runnerStack: RunnerStackConfig? = nil,
+        notProtonPlugin: NotProtonPluginConfig? = nil,
+        uiExtensionId: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -179,6 +334,11 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         self.credits = credits
         self.crashEngine = crashEngine
         self.crashReportSubpath = crashReportSubpath
+        self.recommendedCompatTool = recommendedCompatTool
+        self.payloadArchive = payloadArchive
+        self.runnerStack = runnerStack
+        self.notProtonPlugin = notProtonPlugin
+        self.uiExtensionId = uiExtensionId
     }
 
     /// Native Steam client deep-link for opening the game's store page directly.
@@ -207,12 +367,37 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         switch strategy {
         case .declarative:
             if payloads.isEmpty { issues.append("declarative strategy requires at least one payload") }
+        case .runnerStack:
+            if payloads.isEmpty { issues.append("runnerStack strategy requires at least one payload") }
+            if steamAppId == nil { issues.append("runnerStack strategy requires a steamAppId") }
         case .legacyScript:
             if (legacyInstaller ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 issues.append("legacyScript strategy requires legacyInstaller")
             }
         case .notProtonPlugin:
-            break
+            guard let plugin = notProtonPlugin else {
+                issues.append("notProtonPlugin strategy requires a notProtonPlugin config block")
+                break
+            }
+            if !plugin.fileName.hasSuffix(".conf") || plugin.fileName.contains("/") || plugin.fileName.contains("..") {
+                issues.append("notProtonPlugin.fileName '\(plugin.fileName)' must be a plain .conf filename")
+            }
+            if !plugin.pluginId.hasPrefix("NOTPROTON_") || !GameProfile.isValidEnvKey(plugin.pluginId) {
+                issues.append("notProtonPlugin.pluginId '\(plugin.pluginId)' must start with NOTPROTON_ and be a valid env key")
+            }
+            if plugin.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                issues.append("notProtonPlugin.label must not be empty")
+            }
+            let hasEffect = !plugin.patches.isEmpty
+                || !plugin.env.isEmpty
+                || !(plugin.overrides ?? "").isEmpty
+                || (plugin.injectAthenaEngine ?? false)
+            if !hasEffect {
+                issues.append("notProtonPlugin must declare at least one patch, env, override, or injectAthenaEngine")
+            }
+            for key in plugin.env.keys where !GameProfile.isValidEnvKey(key) {
+                issues.append("invalid env key '\(key)' in notProtonPlugin")
+            }
         }
 
         for key in defaultEnv.keys where !GameProfile.isValidEnvKey(key) {

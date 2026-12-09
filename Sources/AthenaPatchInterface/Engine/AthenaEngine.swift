@@ -109,6 +109,7 @@ public final class AthenaEngine: Sendable {
     public let hardware: HardwareProfile
     public let presetResolver: ProfileResolving
     public let diagnostics: CrashDiagnosticEngine
+    public let hookManager: AthenaHookManager?
 
     public init(
         catalog: GameCatalog,
@@ -117,7 +118,8 @@ public final class AthenaEngine: Sendable {
         coordinator: InstallCoordinator,
         hardware: HardwareProfile = .current(),
         presetResolver: ProfileResolving = HardwarePresetResolver(),
-        diagnostics: CrashDiagnosticEngine = .default()
+        diagnostics: CrashDiagnosticEngine = .default(),
+        hookManager: AthenaHookManager? = nil
     ) {
         self.catalog = catalog
         self.discovery = discovery
@@ -126,6 +128,7 @@ public final class AthenaEngine: Sendable {
         self.hardware = hardware
         self.presetResolver = presetResolver
         self.diagnostics = diagnostics
+        self.hookManager = hookManager
     }
 
     /// Builds the library list. When `includeUnowned` is `false`, returns only locally installed
@@ -183,15 +186,18 @@ public final class AthenaEngine: Sendable {
                 addedDefaults += 1
             }
             if addedDefaults > 0 {
+                let updatedProfile = GameProfile(appId: appId, values: merged)
                 try profileStore.saveProfile(
-                    GameProfile(appId: appId, values: merged),
-                    headerComment: "Managed by \(AthenaIdentity.clientName) for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
+                    updatedProfile,
+                    headerComment: "Managed by \(AthenaIdentity.productName) for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
                 )
+                try hookManager?.syncGameProfilePluginConf(for: entry.manifest, profile: updatedProfile)
                 return FixOperationResult(
                     succeeded: true,
                     message: "\(installResult.message) Preserved custom profile and added \(addedDefaults) new default setting(s)."
                 )
             }
+            try hookManager?.syncGameProfilePluginConf(for: entry.manifest, profile: existing)
             return FixOperationResult(
                 succeeded: true,
                 message: "\(installResult.message) Preserved existing .env profile."
@@ -201,8 +207,9 @@ public final class AthenaEngine: Sendable {
         if !standard.values.isEmpty {
             try profileStore.saveProfile(
                 standard,
-                headerComment: "Recommended \(AthenaIdentity.clientName) profile for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
+                headerComment: "Recommended \(AthenaIdentity.productName) profile for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
             )
+            try hookManager?.syncGameProfilePluginConf(for: entry.manifest, profile: standard)
             return FixOperationResult(
                 succeeded: true,
                 message: "\(installResult.message) Applied profile (\(standard.values.count) settings)."
@@ -219,12 +226,14 @@ public final class AthenaEngine: Sendable {
         let standard = entry.recommendedProfile.profile
         if standard.values.isEmpty {
             try profileStore.deleteProfile(for: appId)
+            try hookManager?.removeGameProfilePluginConf(for: appId)
             return nil
         }
         try profileStore.saveProfile(
             standard,
-            headerComment: "Recommended \(AthenaIdentity.clientName) profile for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
+            headerComment: "Recommended \(AthenaIdentity.productName) profile for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
         )
+        try hookManager?.syncGameProfilePluginConf(for: entry.manifest, profile: standard)
         return standard
     }
 
@@ -237,6 +246,9 @@ public final class AthenaEngine: Sendable {
             profile.values.removeValue(forKey: key)
         }
         try profileStore.saveProfile(profile, headerComment: nil)
+        if let manifest = catalog.manifest(forAppId: appId) {
+            try hookManager?.syncGameProfilePluginConf(for: manifest, profile: profile)
+        }
         return profile
     }
 
@@ -247,6 +259,7 @@ public final class AthenaEngine: Sendable {
         let res = await coordinator.restore(manifest: entry.manifest, installation: installation)
         if res.succeeded && deleteProfile, let appId = entry.manifest.steamAppId {
             try profileStore.deleteProfile(for: appId)
+            try hookManager?.removeGameProfilePluginConf(for: appId)
         }
         return res
     }
@@ -285,17 +298,36 @@ public final class AthenaEngine: Sendable {
         )
     }
 
-    /// Checks both local source availability and live game-folder deployment state for a game's payloads.
+    /// Checks both local source availability and live destination deployment state for a game's payloads
+    /// across game directories, NotProton runner clones, and Wine prefixes.
     public func payloadReadiness(
         for manifest: GameManifest,
         installation: InstalledGame? = nil,
         runtimeDirectory: URL,
+        fallbackRuntimeDirectory: URL? = nil,
+        notProtonLaunchersDirectory: URL = RunnerStackStrategy.defaultNotProtonLaunchersDirectory(),
         fs: FileSystemReading = LocalFileSystem()
     ) -> [PayloadAvailability] {
         manifest.payloads.map { payload in
-            let srcURL = runtimeDirectory.appendingPathComponent(payload.source)
+            let primarySrc = runtimeDirectory.appendingPathComponent(payload.source)
+            let srcURL: URL
+            if fs.fileExists(at: primarySrc) {
+                srcURL = primarySrc
+            } else if let fallback = fallbackRuntimeDirectory,
+                      fs.fileExists(at: fallback.appendingPathComponent(payload.source)) {
+                srcURL = fallback.appendingPathComponent(payload.source)
+            } else {
+                srcURL = primarySrc
+            }
             let srcExists = fs.fileExists(at: srcURL)
-            let dstURL = installation?.installDirectory.appendingPathComponent(payload.destination)
+            let dstURL = installation.flatMap { inst in
+                RunnerStackStrategy.destinationURL(
+                    for: payload,
+                    manifest: manifest,
+                    installation: inst,
+                    notProtonLaunchersDirectory: notProtonLaunchersDirectory
+                )
+            }
 
             guard srcExists else {
                 return PayloadAvailability(
@@ -317,8 +349,13 @@ public final class AthenaEngine: Sendable {
                 )
             }
 
-            let backupURL = DeclarativeManifestStrategy.backupURL(for: payload, in: installation.installDirectory)
-            let hasBackup = fs.fileExists(at: backupURL)
+            let hasBackup: Bool
+            if payload.resolvedTargetScope == .gameDirectory {
+                let backupURL = DeclarativeManifestStrategy.backupURL(for: payload, in: installation.installDirectory)
+                hasBackup = fs.fileExists(at: backupURL)
+            } else {
+                hasBackup = true
+            }
 
             let expectedHash = (payload.sha256 ?? (try? fs.sha256Hex(at: srcURL)))?.lowercased()
             let actualHash = (try? fs.sha256Hex(at: dstURL))?.lowercased()

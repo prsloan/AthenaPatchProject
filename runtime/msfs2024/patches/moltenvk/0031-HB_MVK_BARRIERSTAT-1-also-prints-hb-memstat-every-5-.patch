@@ -1,0 +1,144 @@
+From 178f854643e34c0deceb72b8648edf08a5796042 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 17:03:53 -0800
+Subject: [PATCH] HB_MVK_BARRIERSTAT=1 also prints hb-memstat: every 5 s
+
+Every live VkDeviceMemory: how much the app allocated, how much of it is an MTLHeap (size, usedSize,
+currentAllocatedSize, how many are empty), how much is a whole MTLBuffer, the device's currentAllocatedSize and
+recommendedMaxWorkingSetSize, and the most common heap sizes. To find where Flight Simulator 2024's 19 GB of
+unmapped graphics memory comes from.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm  |  2 +
+ .../MoltenVK/GPUObjects/MVKDeviceMemory.h     |  3 +
+ .../MoltenVK/GPUObjects/MVKDeviceMemory.mm    | 65 +++++++++++++++++++
+ 3 files changed, 70 insertions(+)
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+index 44b9340..b6cdc00 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+@@ -21,6 +21,7 @@
+ #include "MVKCommandPool.h"
+ #include "MVKImage.h"
+ #include "MVKBuffer.h"
++#include "MVKDeviceMemory.h"
+ #include "MVKPipeline.h"
+ #include "MVKFoundation.h"
+ #include "mvk_datatypes.hpp"
+@@ -135,6 +136,7 @@ void hbBarrierStatMaybePrint() {
+ 	double secs = (now - last) / 1e9;
+ 	fprintf(stderr, "hb-framestat: %.2fs presents %llu = %.1f fps, longest frame %.1f ms | timestamps %llu\n",
+ 		secs, (unsigned long long)presents, presents / secs, maxGap / 1e6, (unsigned long long)tsCount);
++	{ static std::atomic<uint32_t> hbMemTick{0}; if (hbMemTick++ % 5 == 0) { MVKDeviceMemory::hbMemStatPrint(); } }	// Highball memstat: every 5 s
+ 	fprintf(stderr, "hb-barrierstat: cmds %llu (mem %llu buf %llu img %llu, to-GENERAL %llu) inRender %llu rpRestart %llu | outside: endCompute %llu (same-use %llu) endBlit %llu noEnc %llu fenceBarriers %llu merged %llu | hostLoops %llu (rez %llu) | submits %llu (cmdbufs %llu, multi %llu, waits %llu) earlyCommits %llu | src>dst (V1 F2 C4 X8):%s\n",
+ 		(unsigned long long)s.cmds.exchange(0), (unsigned long long)s.mem.exchange(0), (unsigned long long)s.buf.exchange(0), (unsigned long long)s.img.exchange(0),
+ 		(unsigned long long)s.imgLayoutChange.exchange(0), (unsigned long long)s.inRender.exchange(0), (unsigned long long)s.rpRestart.exchange(0),
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h
+index 503a633..3dd3928 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.h
+@@ -49,6 +49,9 @@ class MVKDeviceMemory : public MVKVulkanAPIDeviceObject {
+ 
+ public:
+ 
++	/** Highball memstat: prints one hb-memstat: line about every live VkDeviceMemory and what backs it in Metal. */
++	static void hbMemStatPrint();
++
+ 	/** Returns the Vulkan type of this object. */
+ 	VkObjectType getVkObjectType() override { return VK_OBJECT_TYPE_DEVICE_MEMORY; }
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
+index 05f29a3..8e85a96 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDeviceMemory.mm
+@@ -25,6 +25,67 @@
+ #include <cstdlib>
+ #include <stdlib.h>
+ #include <os/lock.h>
++#include <mutex>
++#include <unordered_set>
++#include <map>
++#include <string>
++#include <cstdio>
++
++// Highball memstat: every live VkDeviceMemory, so hbMemStatPrint() can add up what the app allocated and what Metal
++// holds for it. A diagnostic: the set is touched once per vkAllocateMemory / vkFreeMemory.
++static std::mutex hbMemStatLock;
++static std::unordered_set<MVKDeviceMemory*>& hbMemStatSet() { static auto* s = new std::unordered_set<MVKDeviceMemory*>(); return *s; }
++
++// One line: how much device memory the app holds, how much of it is an MTLHeap (its size, what the resources placed
++// in it use, and what Metal says it has allocated for it), how much is a whole MTLBuffer, and the device's own
++// figures (currentAllocatedSize is what VK_EXT_memory_budget reports as heapUsage[0]). Then the most common heap sizes.
++void MVKDeviceMemory::hbMemStatPrint() {
++	std::lock_guard<std::mutex> lock(hbMemStatLock);
++	auto& mems = hbMemStatSet();
++	if (mems.empty()) { return; }
++	const double MB = 1024.0 * 1024.0;
++	uint64_t n = 0, total = 0, dedN = 0, dedSz = 0;
++	uint64_t heapN = 0, heapSz = 0, heapUsed = 0, heapAlloc = 0, heapEmptyN = 0, heapEmptySz = 0;
++	uint64_t bufN = 0, bufSz = 0, bufInHeapN = 0, bufInHeapSz = 0, noneN = 0, noneSz = 0;
++	std::map<uint64_t, std::pair<uint64_t, uint64_t>> bySize;	// heap size -> count, used
++	id<MTLDevice> mtlDev = nil;
++	for (auto* m : mems) {
++		n++; total += m->_allocationSize;
++		if (m->_isDedicated) { dedN++; dedSz += m->_allocationSize; }
++		if ( !mtlDev ) { mtlDev = m->getMTLDevice(); }
++		id<MTLHeap> heap = m->_mtlHeap;
++		// _mtlBuffer shares its storage with _mtlTexture: for memory that exports an MTLTexture it is a texture
++		id<MTLBuffer> buf = (m->_externalMemoryHandleType & VK_EXTERNAL_MEMORY_HANDLE_TYPE_MTLTEXTURE_BIT_EXT) ? nil : m->_mtlBuffer;
++		if (buf && ![(id)buf respondsToSelector: @selector(length)]) { buf = nil; }	// whatever else is stored there, never crash a diagnostic
++		if (heap && ![(id)heap respondsToSelector: @selector(usedSize)]) { heap = nil; }
++		if (heap) {
++			uint64_t sz = heap.size, used = heap.usedSize;
++			heapN++; heapSz += sz; heapUsed += used; heapAlloc += heap.currentAllocatedSize;
++			if ( !used ) { heapEmptyN++; heapEmptySz += sz; }
++			auto& e = bySize[sz]; e.first++; e.second += used;
++		}
++		if (buf) {
++			if (heap) { bufInHeapN++; bufInHeapSz += buf.length; } else { bufN++; bufSz += buf.length; }
++		}
++		if ( !heap && !buf ) { noneN++; noneSz += m->_allocationSize; }
++	}
++	std::string sizes;
++	for (int k = 0; k < 6 && !bySize.empty(); k++) {
++		auto best = bySize.begin();
++		for (auto it = bySize.begin(); it != bySize.end(); ++it) { if (it->first * it->second.first > best->first * best->second.first) { best = it; } }
++		char b[96];
++		snprintf(b, sizeof(b), " %.0fMx%llu(used %.0fM)", best->first / MB, (unsigned long long)best->second.first, best->second.second / MB);
++		sizes += b;
++		bySize.erase(best);
++	}
++	fprintf(stderr, "hb-memstat: VkDeviceMemory %llu, %.0f MB (dedicated %llu, %.0f MB) | MTLHeap %llu, size %.0f MB, used %.0f MB, allocated %.0f MB, empty %llu (%.0f MB) | whole MTLBuffer %llu, %.0f MB (in a heap %llu, %.0f MB) | no Metal object %llu, %.0f MB | device currentAllocatedSize %.0f MB, recommendedMaxWorkingSetSize %.0f MB | heap sizes:%s\n",
++			(unsigned long long)n, total / MB, (unsigned long long)dedN, dedSz / MB,
++			(unsigned long long)heapN, heapSz / MB, heapUsed / MB, heapAlloc / MB, (unsigned long long)heapEmptyN, heapEmptySz / MB,
++			(unsigned long long)bufN, bufSz / MB, (unsigned long long)bufInHeapN, bufInHeapSz / MB,
++			(unsigned long long)noneN, noneSz / MB,
++			mtlDev ? mtlDev.currentAllocatedSize / MB : 0.0, mtlDev ? mtlDev.recommendedMaxWorkingSetSize / MB : 0.0,
++			sizes.c_str());
++}
+ 
+ using namespace std;
+ 
+@@ -310,6 +371,8 @@ MVKResource* MVKDeviceMemory::getDedicatedResource() {
+ MVKDeviceMemory::MVKDeviceMemory(MVKDevice* device,
+ 								 const VkMemoryAllocateInfo* pAllocateInfo,
+ 								 const VkAllocationCallbacks* pAllocator) : MVKVulkanAPIDeviceObject(device) {
++	{ std::lock_guard<std::mutex> hbLock(hbMemStatLock); hbMemStatSet().insert(this); }	// Highball memstat
++
+ 	// Set Metal memory parameters
+ 	_vkMemAllocFlags = 0;
+ 	_vkMemPropFlags = getDeviceMemoryProperties().memoryTypes[pAllocateInfo->memoryTypeIndex].propertyFlags;
+@@ -509,6 +572,8 @@ void MVKDeviceMemory::initExternalMemory(MVKImage* dedicatedImage, bool wantsHea
+ }
+ 
+ MVKDeviceMemory::~MVKDeviceMemory() {
++	{ std::lock_guard<std::mutex> hbLock(hbMemStatLock); hbMemStatSet().erase(this); }	// Highball memstat
++
+ 	// Unbind any resources that are using me.
+ 	// Manually null the binding parameter to prevent them from trying to remove themselves from the array.
+ 	// This will leave texture buffer pointers dangling, but according to Vulkan, those are not supposed to be used again anyways.
+-- 
+2.56.0
+

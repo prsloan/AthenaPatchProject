@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:15:55 -0800
+Subject: [PATCH 19/24] HB_MVK_AB_TAIL_ARRAY_LIMIT v2: cache tag hb5 for the
+ per-struct tail rule
+
+---
+ MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 84cf6db..9f35abb 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -5734,7 +5734,7 @@ void MVKDevice::hbInitImplicitPipelineCache() {
+ 	for (size_t i = 0; i < VK_UUID_SIZE; i++) { snprintf(uuid + i * 2, 3, "%02x", dvcProps.pipelineCacheUUID[i]); }
+ 	// The file name carries this patch's own format tag: the pipelineCacheUUID does not change when the serialized
+ 	// layout does. Files of other tags in the folder are stale and removed.
+-	static const char* hbCacheFormat = "hb4";	// hb4: SPIRV-Cross argument_buffer_tail_array_limit serialized
++	static const char* hbCacheFormat = "hb5";	// hb4: SPIRV-Cross argument_buffer_tail_array_limit serialized; hb5: its tail rule per struct
+ 	std::string tag = std::string("moltenvk-") + uuid + "-" + hbCacheFormat + "-";
+ 	std::string path = dir + "/" + tag + std::to_string(++deviceIndex) + ".bin";
+ 	for (NSString* name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: [NSString stringWithUTF8String: dir.c_str()] error: nil]) {

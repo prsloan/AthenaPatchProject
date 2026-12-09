@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <philiprsloan@gmail.com>
+Date: Thu, 3 Dec 2026 20:54:57 -0800
+Subject: [PATCH] HB_MVK_TS_ENCODER_END: make the ring with the first timestamp
+ pool, at most 4096 samples; off without a ring; hb-tspool lines
+
+Metal allows 32 KB per sample buffer and 32 sample buffers per process; the game's pools had taken all 32 before the
+lazily made ring asked (run 69).
+---
+ .../MoltenVK/Commands/MVKCommandBuffer.mm     |  2 +-
+ MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.h   |  1 +
+ MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm  | 28 ++++++++++++++++---
+ 3 files changed, 26 insertions(+), 5 deletions(-)
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index 8f7c690..d1ef735 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -1354,7 +1354,7 @@ void MVKCommandEncoder::markTimestamp(MVKTimestampQueryPool* pQueryPool, uint32_
+ // that does minimal work (it won't timestamp if completely empty), and timestamps that work into all of the
+ // Vulkan timestamp queries that have been executed during the execution of the previous Metal encoder.
+ bool MVKCommandEncoder::hbTsEncoderEnd() {
+-	return mvkHBTsEncoderEnd() && _cmdBuffer->_hasStageCounterTimestampCommand;
++	return mvkHBTsEncoderEnd() && mvkHBTsRingReady() && _cmdBuffer->_hasStageCounterTimestampCommand;
+ }
+ 
+ int32_t MVKCommandEncoder::hbBeginSampledEncoder() {
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.h b/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.h
+index 792fcb3..f188efb 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.h
+@@ -250,6 +250,7 @@ protected:
+  * the same moment as before, without the extra encoder and wait. Copies resolve from the ring after a fence wait.
+  */
+ bool mvkHBTsEncoderEnd();
++bool mvkHBTsRingReady();
+ id<MTLCounterSampleBuffer> mvkHBTimestampRing(MVKDevice* device);
+ int32_t mvkHBNextTimestampSlot(MVKDevice* device);
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm b/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm
+index 8f84021..2209266 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm
+@@ -30,6 +30,7 @@
+ using namespace std;
+ 
+ void mvkHighballTsStat(int kind);
++bool mvkHighballBarrierStat();
+ 
+ #pragma mark Highball timestamp ring
+ 
+@@ -52,7 +53,10 @@ id<MTLCounterSampleBuffer> mvkHBTimestampRing(MVKDevice* device) {
+ 		id<MTLCounterSet> cs = device->getTimestampMTLCounterSet();
+ 		if ( !cs ) { return; }
+ 		@autoreleasepool {
+-			for (uint32_t n = 32768; n >= 1024 && !sHBTsRing; n /= 2) {
++			// Metal allows at most 32 KB (4096 timestamps) in one sample buffer, and 32 sample buffers in a process: the
++			// ring is made when the first timestamp pool is, before that pool's own buffer.
++			NSString* lastErr = nil;
++			for (uint32_t n = 4096; n >= 512 && !sHBTsRing; n /= 2) {
+ 				MTLCounterSampleBufferDescriptor* d = [[[MTLCounterSampleBufferDescriptor alloc] init] autorelease];
+ 				d.counterSet = cs;
+ 				d.storageMode = MTLStorageModeShared;
+@@ -61,14 +65,20 @@ id<MTLCounterSampleBuffer> mvkHBTimestampRing(MVKDevice* device) {
+ 				NSError* err = nil;
+ 				id<MTLCounterSampleBuffer> buf = [device->getPhysicalDevice()->getMTLDevice() newCounterSampleBufferWithDescriptor: d error: &err];	// retained
+ 				if (buf && !err) { sHBTsRing = buf; sHBTsRingSize = n; }
+-				else { [buf release]; }
++				else { [buf release]; lastErr = err.localizedDescription; }
+ 			}
++			fprintf(stderr, "hb-tsring: %u samples%s%s\n", sHBTsRingSize, sHBTsRing ? "" : " (none: HB_MVK_TS_ENCODER_END is off) ",
++					sHBTsRing ? "" : (lastErr ? lastErr.UTF8String : ""));
+ 		}
+-		fprintf(stderr, "hb-tsring: %u samples%s\n", sHBTsRingSize, sHBTsRing ? "" : " (none: timestamps keep their own blit encoders)");
+ 	});
+ 	return sHBTsRing;
+ }
+ 
++bool mvkHBTsRingReady() { return sHBTsRing != nil; }
++
++static std::atomic<int32_t> sHBLiveCounterBuffers{0};
++static std::atomic<int32_t> sHBCounterBufferLines{0};
++
+ int32_t mvkHBNextTimestampSlot(MVKDevice* device) {
+ 	if ( !mvkHBTimestampRing(device) ) { return -1; }
+ 	return (int32_t)(sHBTsRingNext.fetch_add(1) % sHBTsRingSize);
+@@ -368,6 +378,13 @@ void MVKGPUCounterQueryPool::initMTLCounterSampleBuffer(const VkQueryPoolCreateI
+ 
+ 		NSError* err = nil;
+ 		_mtlCounterBuffer = [getMTLDevice() newCounterSampleBufferWithDescriptor: tsDesc error: &err];
++		if (mvkHBTsEncoderEnd() || mvkHighballBarrierStat()) {	// Highball: how many of the process's 32 sample buffers pools hold
++			int32_t live = _mtlCounterBuffer ? ++sHBLiveCounterBuffers : sHBLiveCounterBuffers.load();
++			if (sHBCounterBufferLines++ < 200) {
++				fprintf(stderr, "hb-tspool: %s pool, %u queries: %s, live pool buffers %d\n", queryTypeName, pCreateInfo->queryCount,
++						_mtlCounterBuffer ? "counter buffer" : "NO counter buffer (emulated)", live);
++			}
++		}
+ 		if (err) {
+ 			reportError(VK_ERROR_OUT_OF_DEVICE_MEMORY,
+ 						"Could not create MTLCounterSampleBuffer of size %llu, for %d queries, in query pool of type %s. Reverting to emulated behavior. (Error code %li): %s",
+@@ -377,6 +394,7 @@ void MVKGPUCounterQueryPool::initMTLCounterSampleBuffer(const VkQueryPoolCreateI
+ };
+ 
+ MVKGPUCounterQueryPool::~MVKGPUCounterQueryPool() {
++	if (_mtlCounterBuffer) { sHBLiveCounterBuffers--; }	// Highball
+ 	[_mtlCounterBuffer release];
+ }
+ 
+@@ -539,9 +557,11 @@ id<MTLComputeCommandEncoder> MVKTimestampQueryPool::encodeComputeCopyResults(MVK
+ MVKTimestampQueryPool::MVKTimestampQueryPool(MVKDevice* device, const VkQueryPoolCreateInfo* pCreateInfo) :
+ 	MVKGPUCounterQueryPool(device, pCreateInfo) {
+ 
++		if (mvkHBTsEncoderEnd()) { mvkHBTimestampRing(_device); }	// Highball: the ring takes its sample buffer first
++
+ 		initMTLCounterSampleBuffer(pCreateInfo, _device->getTimestampMTLCounterSet(), "VK_QUERY_TYPE_TIMESTAMP");
+ 
+-		if (_mtlCounterBuffer && mvkHBTsEncoderEnd()) {	// Highball
++		if (_mtlCounterBuffer && mvkHBTsEncoderEnd() && mvkHBTsRingReady()) {	// Highball
+ 			_hbQueryCount = pCreateInfo->queryCount;
+ 			_hbSlots.reset(new std::atomic<int32_t>[_hbQueryCount]);
+ 			_hbHostValues.reset(new std::atomic<uint64_t>[_hbQueryCount]);

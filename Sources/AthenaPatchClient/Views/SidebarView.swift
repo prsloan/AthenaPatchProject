@@ -5,7 +5,7 @@ import AthenaPatchInterface
 import SwiftUI
 
 struct SidebarView: View {
-    @ObservedObject var viewModel: AthenaClientViewModel
+    @Bindable var viewModel: AthenaClientViewModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -95,21 +95,7 @@ struct SidebarView: View {
 
     private var brandHeader: some View {
         HStack(spacing: 10) {
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [AthenaTheme.violet.opacity(0.35), AthenaTheme.surfaceElevated],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay(Circle().strokeBorder(AthenaTheme.gold.opacity(0.75), lineWidth: 1.25))
-                Image(systemName: "bird.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AthenaTheme.gold)
-            }
-            .frame(width: 34, height: 34)
+            AthenaOwlMarkView(size: 36, withSquircleBackdrop: true)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("Athena Patch")
@@ -122,11 +108,12 @@ struct SidebarView: View {
             Spacer()
             Button {
                 Task {
-                    viewModel.refreshReadiness()
+                    await viewModel.refreshReadiness()
                     await viewModel.refreshLibrary()
                 }
             } label: {
-                Image(systemName: "arrow.clockwise")
+                Label("Rescan library", systemImage: "arrow.clockwise")
+                    .labelStyle(.iconOnly)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AthenaTheme.muted)
             }
@@ -172,7 +159,7 @@ struct SidebarView: View {
     }
 
     private var hardwareFooter: some View {
-        let hw = viewModel.engine.hardware
+        let hw = viewModel.hardware
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Image(systemName: "cpu")

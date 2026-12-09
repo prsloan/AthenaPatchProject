@@ -14,7 +14,8 @@ ID_RE = re.compile(r"^[a-z0-9-]+$")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 TIERS = {"verified", "playable", "testing", "experimental"}
-STRATEGIES = {"declarative", "legacyScript", "notProtonPlugin"}
+STRATEGIES = {"declarative", "runnerStack", "legacyScript", "notProtonPlugin"}
+TARGET_SCOPES = {"gameDirectory", "notProtonRunner", "winePrefix"}
 CHIPS = {"m1", "m2", "m3", "m4", "m5", "unknown"}
 
 
@@ -73,8 +74,10 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
     if not isinstance(payloads, list):
         errors.append(f"{path.name}: payloads must be a list")
     else:
-        if strategy == "declarative" and len(payloads) == 0:
-            errors.append(f"{path.name}: declarative strategy must declare at least one payload")
+        if strategy in ("declarative", "runnerStack") and len(payloads) == 0:
+            errors.append(f"{path.name}: {strategy} strategy must declare at least one payload")
+        if strategy == "runnerStack" and app_id is None:
+            errors.append(f"{path.name}: runnerStack strategy requires a steamAppId")
         for idx, item in enumerate(payloads):
             if not isinstance(item, dict):
                 errors.append(f"{path.name}: payloads[{idx}] must be an object")
@@ -82,6 +85,9 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
             for req in ("source", "destination"):
                 if not isinstance(item.get(req), str) or not item[req].strip():
                     errors.append(f"{path.name}: payloads[{idx}].{req} must be non-empty string")
+            scope = item.get("targetScope")
+            if scope is not None and scope not in TARGET_SCOPES:
+                errors.append(f"{path.name}: payloads[{idx}].targetScope invalid ({scope!r})")
             fwd = item.get("forwardOriginalTo")
             if fwd is not None and (not isinstance(fwd, str) or not fwd.strip()):
                 errors.append(f"{path.name}: payloads[{idx}].forwardOriginalTo must be non-empty string or null")
@@ -95,6 +101,34 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
             errors.append(f"{path.name}: legacyScript strategy requires legacyInstaller")
         elif not (ROOT / "legacy" / "fixes" / legacy).is_file():
             errors.append(f"{path.name}: legacyInstaller legacy/fixes/{legacy} does not exist")
+
+    if strategy == "notProtonPlugin":
+        plugin = data.get("notProtonPlugin")
+        if not isinstance(plugin, dict):
+            errors.append(f"{path.name}: notProtonPlugin strategy requires notProtonPlugin object")
+        else:
+            fname = plugin.get("fileName")
+            if not isinstance(fname, str) or not fname.endswith(".conf") or "/" in fname or ".." in fname:
+                errors.append(f"{path.name}: notProtonPlugin.fileName must be a plain .conf filename")
+            pid = plugin.get("pluginId")
+            if not isinstance(pid, str) or not pid.startswith("NOTPROTON_") or not ENV_KEY_RE.match(pid):
+                errors.append(f"{path.name}: notProtonPlugin.pluginId must start with NOTPROTON_ and be a valid env key")
+            for req in ("label", "description"):
+                if not isinstance(plugin.get(req), str) or not plugin[req].strip():
+                    errors.append(f"{path.name}: notProtonPlugin.{req} must be non-empty string")
+            patches = plugin.get("patches", [])
+            if not isinstance(patches, list) or any(not isinstance(p, str) or not p.strip() for p in patches):
+                errors.append(f"{path.name}: notProtonPlugin.patches must be a list of non-empty strings")
+            if "env" in plugin:
+                validate_env_map(path, "notProtonPlugin.env", plugin.get("env"), errors)
+            has_effect = (
+                (isinstance(patches, list) and len(patches) > 0)
+                or (isinstance(plugin.get("env"), dict) and len(plugin["env"]) > 0)
+                or bool(plugin.get("overrides"))
+                or bool(plugin.get("injectAthenaEngine"))
+            )
+            if not has_effect:
+                errors.append(f"{path.name}: notProtonPlugin must declare at least one patch, env, override, or injectAthenaEngine")
 
     validate_env_map(path, "defaultEnv", data.get("defaultEnv", {}), errors)
 
@@ -113,7 +147,20 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
             if chips is not None:
                 if not isinstance(chips, list) or any(c not in CHIPS for c in chips):
                     errors.append(f"{path.name}: hardwareRules[{idx}].chipFamilies has invalid entry")
+            for mem_field in ("minMemoryGB", "maxMemoryGB"):
+                mv = rule.get(mem_field)
+                if mv is not None and (not isinstance(mv, int) or isinstance(mv, bool) or mv < 1):
+                    errors.append(f"{path.name}: hardwareRules[{idx}].{mem_field} must be positive integer or null")
             validate_env_map(path, f"hardwareRules[{idx}].env", rule.get("env"), errors)
+
+    compat = data.get("recommendedCompatTool")
+    if compat is not None:
+        if not isinstance(compat, dict):
+            errors.append(f"{path.name}: recommendedCompatTool must be an object or null")
+        else:
+            for req in ("pattern", "label", "reason"):
+                if not isinstance(compat.get(req), str) or not compat[req].strip():
+                    errors.append(f"{path.name}: recommendedCompatTool.{req} must be non-empty string")
 
     return errors
 

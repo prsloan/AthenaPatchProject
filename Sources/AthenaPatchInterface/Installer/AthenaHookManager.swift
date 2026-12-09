@@ -1,0 +1,276 @@
+// AthenaPatchInterface -- Manages Athena Patch's own NotProton plugin (`athena-engine.dylib` + `athena.conf`).
+// Coexists cleanly alongside any existing MacGameFix (`mgf-engine.dylib` / `mgf-shared.conf`) installation.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import Foundation
+
+public enum AthenaHookStatus: Equatable, Sendable {
+    case notProtonMissing
+    case sourceMissing(expectedPath: String)
+    case notInstalled(legacyMGFActive: Bool)
+    case updateAvailable(installedPrefix: String?, availablePrefix: String, confNeedsUpdate: Bool)
+    case upToDate(sha256Prefix: String)
+}
+
+public struct AthenaHookManager: Sendable {
+    public static let dylibName = "athena-engine.dylib"
+    public static let confName = "athena.conf"
+    public static let envToken = "NOTPROTON_ATHENA_ENGINE"
+
+    /// Early FEX / Wine / Windows PE DLL (DXVK, vkd3d-proton) variables read before `npload.so`
+    /// loads `athena-engine.dylib` on FEX runners (Windows PE DLLs read Wine's PEB snapshot of
+    /// `environ`, which is created before `npload.so` runs; Mach-O `libMoltenVK.dylib` reads POSIX
+    /// `getenv()` after `athena-engine.dylib` applies `2537590.env`).
+    /// Exported directly via NotProton's per-game `plugins/athena-<appId>.conf` (`env =` lines, max 16)
+    /// while `WINEDLLOVERRIDES` goes into `overrides =`.
+    public static let earlyFEXEnvKeys: [String] = [
+        "DXVK_RELAX_FEATURES",
+        "VKD3D_CONFIG",
+        "VKD3D_DISABLE_EXTENSIONS",
+        "VKD3D_FEATURE_LEVEL",
+        "VKD3D_SHADER_MODEL",
+        "HB_VKD3D_GS_FASTFAIL",
+        "FEX_DYNAMICL1CACHE",
+        "HB_FEX_MAPJIT",
+        "HB_FEX_SMC_DEFER_CALLRET",
+        "HB_FEX_SMC_HOT_MAXINST",
+        "HB_FEX_SMC_RETIRE",
+        "HB_FEX_SMC_SKIP_SAME",
+        "HB_FEX_VM_FASTPATH",
+        "HB_FAULT_FASTPATH",
+        "HB_LOCAL_TIMER",
+        "MTL_HUD_ENABLED",
+        "HB_FAULTSTAT",
+    ]
+
+    public static func profileConfToken(for appId: UInt32) -> String {
+        "NOTPROTON_ATHENA_\(appId)"
+    }
+
+    public static func profileConfFileName(for appId: UInt32) -> String {
+        "athena-\(appId).conf"
+    }
+
+    private let fs: FileSystemProtocol
+    private let home: URL
+    private let runtimeBuildDirectory: URL
+    private let fallbackCacheDirectory: URL?
+
+    public init(
+        runtimeBuildDirectory: URL,
+        fallbackCacheDirectory: URL? = nil,
+        home: URL = AthenaIdentity.homeDirectory(),
+        fs: FileSystemProtocol = LocalFileSystem()
+    ) {
+        self.runtimeBuildDirectory = runtimeBuildDirectory
+        self.fallbackCacheDirectory = fallbackCacheDirectory
+        self.home = home
+        self.fs = fs
+    }
+
+    public var notProtonDirectory: URL {
+        home.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+    }
+
+    public var pluginsDirectory: URL {
+        notProtonDirectory.appendingPathComponent("plugins", isDirectory: true)
+    }
+
+    public var installedDylibURL: URL {
+        pluginsDirectory.appendingPathComponent(Self.dylibName)
+    }
+
+    public var installedConfURL: URL {
+        pluginsDirectory.appendingPathComponent(Self.confName)
+    }
+
+    public var builtDylibURL: URL {
+        let primary = runtimeBuildDirectory.appendingPathComponent(Self.dylibName)
+        if fs.fileExists(at: primary) { return primary }
+        if let fallback = fallbackCacheDirectory {
+            let cached = fallback.appendingPathComponent(Self.dylibName)
+            if fs.fileExists(at: cached) { return cached }
+        }
+        let legacy = runtimeBuildDirectory.appendingPathComponent("mgf-engine.dylib")
+        if fs.fileExists(at: legacy) { return legacy }
+        return primary
+    }
+
+    /// Generates the canonical NotProton plugin descriptor for Athena Patch.
+    /// Scoped to `tools = notproton-*` so all NotProton runners (CrossOver 26.3, Preview FEX, Preview Rosetta)
+    /// can load per-game Athena `.env` profiles automatically.
+    public static func renderPluginConf() -> String {
+        """
+        # Managed by Athena Patch Interface. Do not edit manually; reinstall or update from Athena Patch.
+        [\(envToken)]
+        label = Athena Patch Runtime & Engine Fixes
+        group = Athena Patch / Runtime
+        description = Loads per-game Athena Patch .env profiles before D3DMetal starts and arms Apple Silicon Wine/Rosetta fixes.
+        improves = 2483190 Loads Athena Patch .env profile, fixes online sessions and timer thread spin.
+        on = 1
+        inject = 1
+        requires = Library/Application Support/notproton/plugins/\(dylibName)
+        tools = notproton-*
+
+        """
+    }
+
+    public func status() -> AthenaHookStatus {
+        let pluginHost = notProtonDirectory.appendingPathComponent("plugin-host.dylib")
+        guard fs.directoryExists(at: notProtonDirectory) && fs.fileExists(at: pluginHost) else {
+            return .notProtonMissing
+        }
+
+        let dylibInstalled = fs.fileExists(at: installedDylibURL)
+        let confMatches = isConfUpToDate()
+        let srcURL = builtDylibURL
+        let srcExists = fs.fileExists(at: srcURL)
+
+        if !dylibInstalled {
+            if !srcExists {
+                return .sourceMissing(expectedPath: srcURL.path)
+            }
+            let legacyPresent = fs.fileExists(at: pluginsDirectory.appendingPathComponent("mgf-engine.dylib"))
+            return .notInstalled(legacyMGFActive: legacyPresent)
+        }
+
+        let installedHash = try? fs.sha256Hex(at: installedDylibURL)
+        if srcExists, let builtHash = try? fs.sha256Hex(at: srcURL) {
+            let dylibMatches = installedHash?.lowercased() == builtHash.lowercased()
+            if dylibMatches && confMatches {
+                return .upToDate(sha256Prefix: String(builtHash.prefix(8)))
+            }
+            return .updateAvailable(
+                installedPrefix: installedHash.map { String($0.prefix(8)) },
+                availablePrefix: String(builtHash.prefix(8)),
+                confNeedsUpdate: !confMatches
+            )
+        }
+
+        if let installedHash, confMatches {
+            return .upToDate(sha256Prefix: String(installedHash.prefix(8)))
+        }
+        return .updateAvailable(
+            installedPrefix: installedHash.map { String($0.prefix(8)) },
+            availablePrefix: installedHash.map { String($0.prefix(8)) } ?? "unknown",
+            confNeedsUpdate: !confMatches
+        )
+    }
+
+    /// Atomically installs or updates `athena-engine.dylib` and `athena.conf` in NotProton's plugins folder.
+    /// Never modifies or deletes third-party plugins (such as MacGameFix's `mgf-engine.dylib` / `mgf-shared.conf`).
+    public func installOrUpdate() throws -> FixOperationResult {
+        let pluginHost = notProtonDirectory.appendingPathComponent("plugin-host.dylib")
+        guard fs.directoryExists(at: notProtonDirectory) && fs.fileExists(at: pluginHost) else {
+            return FixOperationResult(
+                succeeded: false,
+                message: "NotProton plugin-host.dylib was not found in \(notProtonDirectory.path). Install NotProton first."
+            )
+        }
+
+        let srcURL = builtDylibURL
+        guard fs.fileExists(at: srcURL) else {
+            return FixOperationResult(
+                succeeded: false,
+                message: "\(Self.dylibName) was not found at \(srcURL.path). Download the release payloads (`\(AthenaIdentity.cliName) fetch-payloads`) or build it with `bash scripts/build-engine.sh`."
+            )
+        }
+
+        try fs.createDirectory(at: pluginsDirectory)
+        try fs.copyItem(from: srcURL, to: installedDylibURL)
+
+        let confData = Data(Self.renderPluginConf().utf8)
+        try fs.writeDataAtomically(confData, to: installedConfURL)
+
+        let hashPrefix = (try? fs.sha256Hex(at: installedDylibURL)).map { String($0.prefix(8)) } ?? "ok"
+        return FixOperationResult(
+            succeeded: true,
+            message: "Installed \(Self.dylibName) (\(hashPrefix)) and registered \(Self.confName) in NotProton."
+        )
+    }
+
+    public func installedProfileConfURL(for appId: UInt32) -> URL {
+        pluginsDirectory.appendingPathComponent(Self.profileConfFileName(for: appId))
+    }
+
+    /// Renders a NotProton-schema-valid per-game plugin descriptor for `.runnerStack` (FEX) titles.
+    /// Because FEX's Wine drops `DYLD_INSERT_LIBRARIES` and loads plugin dylibs later via `npload.so`,
+    /// this descriptor passes `WINEDLLOVERRIDES` via `overrides =` and early FEX/Wine loader vars via
+    /// `env =` BEFORE Wine starts, while `inject = 1` loads `athena-engine.dylib` for the rest of `.env`.
+    public static func renderGameProfileConf(for manifest: GameManifest, profile: GameProfile) -> String {
+        let appId = manifest.steamAppId ?? profile.appId
+        let token = profileConfToken(for: appId)
+        var lines: [String] = [
+            "# Managed by Athena Patch Interface from profiles/\(appId).env. Do not edit manually.",
+            "[\(token)]",
+            "label = Athena Patch Profile (\(manifest.title))",
+            "group = Athena Patch / Game Profiles",
+            "description = Exports early FEX/Wine settings and DLL overrides before Wine starts, and injects athena-engine.dylib for live .env toggles.",
+            "apps = \(appId)",
+            "tools = notproton-fex-*",
+            "on = 1",
+            "inject = 1",
+            "requires = Library/Application Support/notproton/plugins/\(dylibName)",
+        ]
+
+        if let overrides = profile.values["WINEDLLOVERRIDES"], !overrides.isEmpty {
+            lines.append("overrides = \(overrides)")
+        }
+
+        // NotProton allows up to 16 `env =` lines per plugin section.
+        var emitted = 0
+        for key in earlyFEXEnvKeys where emitted < 16 {
+            if let value = profile.values[key], !value.isEmpty {
+                lines.append("env = \(key)=\(value)")
+                emitted += 1
+            }
+        }
+
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Writes or updates `plugins/athena-<appId>.conf` if NotProton is installed on this Mac.
+    /// No-op when NotProton is not installed so headless/test setups remain clean.
+    public func syncGameProfilePluginConf(for manifest: GameManifest, profile: GameProfile) throws {
+        guard let appId = manifest.steamAppId, manifest.strategy == .runnerStack else { return }
+        guard fs.directoryExists(at: notProtonDirectory) else { return }
+        try fs.createDirectory(at: pluginsDirectory)
+        let content = Self.renderGameProfileConf(for: manifest, profile: profile)
+        try fs.writeDataAtomically(Data(content.utf8), to: installedProfileConfURL(for: appId))
+    }
+
+    /// Removes `plugins/athena-<appId>.conf` when restoring a `.runnerStack` title to stock.
+    public func removeGameProfilePluginConf(for appId: UInt32) throws {
+        let url = installedProfileConfURL(for: appId)
+        if fs.fileExists(at: url) {
+            try fs.removeItem(at: url)
+        }
+    }
+
+    /// Removes only Athena Patch's own NotProton plugin files (`athena-engine.dylib` and `athena.conf`).
+    public func uninstall() throws -> FixOperationResult {
+        var removed: [String] = []
+        if fs.fileExists(at: installedDylibURL) {
+            try fs.removeItem(at: installedDylibURL)
+            removed.append(Self.dylibName)
+        }
+        if fs.fileExists(at: installedConfURL) {
+            try fs.removeItem(at: installedConfURL)
+            removed.append(Self.confName)
+        }
+        return FixOperationResult(
+            succeeded: true,
+            message: removed.isEmpty
+                ? "Athena Patch NotProton hook was not installed."
+                : "Removed \(removed.joined(separator: ", ")) from NotProton plugins."
+        )
+    }
+
+    private func isConfUpToDate() -> Bool {
+        guard let data = try? fs.readData(at: installedConfURL),
+              let existing = String(data: data, encoding: .utf8) else {
+            return false
+        }
+        return existing == Self.renderPluginConf()
+    }
+}

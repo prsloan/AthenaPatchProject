@@ -1,0 +1,43 @@
+From 120923fabdebb82811b07526333e0b35261d269b Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 14:12:15 -0800
+Subject: [PATCH] ntdll: hb_remap_jit's fallback never maps over memory Wine
+ does not own
+
+Between the munmap and the MAP_JIT mmap another thread's allocation can take the hole. The fallback then used
+MAP_FIXED and replaced that allocation. It now uses anon_mmap_tryfixed, which fails if the range is taken, and
+stops the process with an hb-mapjit: line in that case: the view cannot be restored, and going on would give the
+emulator someone else's memory as its code buffer. tools/tests/mapjit-race.c in the lab: with six threads mapping
+and unmapping, the old fallback overwrote 1,966 foreign mappings in 8 s, the new one none.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ dlls/ntdll/unix/virtual.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 59c4d81..badd920 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -1692,8 +1692,16 @@ static int hb_remap_jit( struct file_view *view )
+     WARN( "MAP_JIT remap of %p-%p gave %p\n", base, (char *)base + size, ptr );
+     if (ptr != MAP_FAILED) munmap( ptr, size );
+     view->protect &= ~VPROT_HB_MAPJIT;
+-    if (mmap( base, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0 ) == MAP_FAILED)
+-        ERR( "could not map %p-%p back: %s\n", base, (char *)base + size, strerror(errno) );
++    /* Put the plain mapping back, but never over memory that is not ours: between the munmap above and here
++     * another thread's allocation (malloc, Metal) may have been placed in the hole. anon_mmap_tryfixed fails
++     * instead of replacing an existing mapping. If the hole is taken the view cannot be restored, and going on
++     * would hand the emulator someone else's memory as its code buffer, so stop here with a message. */
++    if (anon_mmap_tryfixed( base, size, PROT_READ | PROT_WRITE, 0 ) == MAP_FAILED)
++    {
++        fprintf( stderr, "hb-mapjit: %p-%p was taken by another mapping while it was remapped (%s); stopping\n",
++                 base, (char *)base + size, strerror(errno) );
++        abort();
++    }
+     return -1;
+ }
+ #endif
+-- 
+2.56.0
+

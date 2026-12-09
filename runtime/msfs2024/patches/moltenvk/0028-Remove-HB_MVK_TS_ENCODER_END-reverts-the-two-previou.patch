@@ -1,0 +1,558 @@
+From 573ba10e3ac9912d7d3ed0c6a7d255bd408c9cbc Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 13:37:51 -0800
+Subject: [PATCH 28/30] Remove HB_MVK_TS_ENCODER_END (reverts the two previous
+ commits): a dead end
+
+MSFS 2024 run 70: a counter sample at the end of every encoder drains each boundary; 37-40 fps against 59 without, GPU busy 52% against 69%. The two patches stay in the series as the record; this returns the source to the state of the hb-framestat commit.
+---
+ MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm  |  11 +-
+ MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm  |   6 -
+ MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h |  14 --
+ .../MoltenVK/Commands/MVKCommandBuffer.mm     |  82 +--------
+ MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.h   |  26 ---
+ MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm  | 156 +-----------------
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp    |   3 -
+ 7 files changed, 10 insertions(+), 288 deletions(-)
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+index 2a2e1c3..44b9340 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+@@ -117,8 +117,8 @@ struct HBBarrierStat {
+ 	std::atomic<uint64_t> subs{0}, subsMulti{0}, subsWaits{0}, subCmdBufs{0}, earlyCommits{0}, merged{0}, fenceBarriers{0}, hostLoops{0}, hostLoopRez{0}, imgLayoutChange{0}, sameUseCompute{0};
+ 	std::atomic<uint64_t> pairs[256];
+ 	std::atomic<uint64_t> lastPrint{0};
+-	std::atomic<uint64_t> presents{0}, lastPresent{0}, maxPresentGap{0}, timestamps{0}, tsKind[3];
+-	HBBarrierStat() { for (auto& p : pairs) p = 0; for (auto& k : tsKind) k = 0; }
++	std::atomic<uint64_t> presents{0}, lastPresent{0}, maxPresentGap{0}, timestamps{0};
++	HBBarrierStat() { for (auto& p : pairs) p = 0; }
+ };
+ HBBarrierStat& hbStat() { static HBBarrierStat s; return s; }
+ void hbBarrierStatMaybePrint() {
+@@ -133,10 +133,8 @@ void hbBarrierStatMaybePrint() {
+ 	for (int k = 0; k < 6 && top[k] >= 0; k++) { off += snprintf(pairStr + off, sizeof(pairStr) - off, " %x>%x:%llu", top[k] >> 4, top[k] & 15, (unsigned long long)pv[top[k]]); }
+ 	uint64_t presents = s.presents.exchange(0), maxGap = s.maxPresentGap.exchange(0), tsCount = s.timestamps.exchange(0);
+ 	double secs = (now - last) / 1e9;
+-	uint64_t tsMapped = s.tsKind[0].exchange(0), tsBlit = s.tsKind[1].exchange(0), tsForcedEnd = s.tsKind[2].exchange(0);
+-	fprintf(stderr, "hb-framestat: %.2fs presents %llu = %.1f fps, longest frame %.1f ms | timestamps %llu (encoder-end %llu, sample-blit %llu, copy-ended-encoder %llu)\n",
+-		secs, (unsigned long long)presents, presents / secs, maxGap / 1e6, (unsigned long long)tsCount,
+-		(unsigned long long)tsMapped, (unsigned long long)tsBlit, (unsigned long long)tsForcedEnd);
++	fprintf(stderr, "hb-framestat: %.2fs presents %llu = %.1f fps, longest frame %.1f ms | timestamps %llu\n",
++		secs, (unsigned long long)presents, presents / secs, maxGap / 1e6, (unsigned long long)tsCount);
+ 	fprintf(stderr, "hb-barrierstat: cmds %llu (mem %llu buf %llu img %llu, to-GENERAL %llu) inRender %llu rpRestart %llu | outside: endCompute %llu (same-use %llu) endBlit %llu noEnc %llu fenceBarriers %llu merged %llu | hostLoops %llu (rez %llu) | submits %llu (cmdbufs %llu, multi %llu, waits %llu) earlyCommits %llu | src>dst (V1 F2 C4 X8):%s\n",
+ 		(unsigned long long)s.cmds.exchange(0), (unsigned long long)s.mem.exchange(0), (unsigned long long)s.buf.exchange(0), (unsigned long long)s.img.exchange(0),
+ 		(unsigned long long)s.imgLayoutChange.exchange(0), (unsigned long long)s.inRender.exchange(0), (unsigned long long)s.rpRestart.exchange(0),
+@@ -160,7 +158,6 @@ void mvkHighballPresentStat() {
+ 	}
+ }
+ void mvkHighballTimestampStat() { hbStat().timestamps++; }
+-void mvkHighballTsStat(int kind) { if (kind >= 0 && kind < 3) hbStat().tsKind[kind]++; }
+ void mvkHighballBarrierStatHostLoop(size_t resourceCount) { hbStat().hostLoops++; hbStat().hostLoopRez += resourceCount; }
+ 
+ template <size_t N>
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm b/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm
+index 9074fb6..5932f26 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdTransfer.mm
+@@ -651,7 +651,6 @@ void MVKCmdBlitImage<N>::encode(MVKCommandEncoder* cmdEncoder, MVKCommandUse com
+                     mtlStencilAttDesc.slice = mvkIBR.region.dstSubresource.baseArrayLayer + layIdx;
+                 }
+                 id<MTLRenderCommandEncoder> mtlRendEnc = [cmdEncoder->_mtlCmdBuffer renderCommandEncoderWithDescriptor: mtlRPD];
+-                cmdEncoder->hbNoteUnsampledEncoder();	// Highball: real work after the last sampled encoder end
+ 				cmdEncoder->_cmdBuffer->setMetalObjectLabel(mtlRendEnc, mvkMTLRenderCommandEncoderLabel(commandUse));
+ 
+ 				cmdEncoder->barrierWait(kMVKBarrierStageCopy, mtlRendEnc, MTLRenderStageFragment);
+@@ -949,7 +948,6 @@ void MVKCmdResolveImage<N>::encode(MVKCommandEncoder* cmdEncoder) {
+ 				rslvSlice.dstSubresource.layerCount;
+ 		}
+ 		id<MTLRenderCommandEncoder> mtlRendEnc = [cmdEncoder->_mtlCmdBuffer renderCommandEncoderWithDescriptor: mtlRPD];
+-		cmdEncoder->hbNoteUnsampledEncoder();	// Highball: real work after the last sampled encoder end
+ 		cmdEncoder->_cmdBuffer->setMetalObjectLabel(mtlRendEnc, mvkMTLRenderCommandEncoderLabel(kMVKCommandUseResolveImage));
+ 
+ 		[mtlRendEnc pushDebugGroup: @"vkCmdResolveImage"];
+@@ -1650,8 +1648,6 @@ void MVKCmdClearImage<N>::encode(MVKCommandEncoder* cmdEncoder) {
+                                                      : layerCnt);
+ 
+                 id<MTLRenderCommandEncoder> mtlRendEnc = [cmdEncoder->_mtlCmdBuffer renderCommandEncoderWithDescriptor: mtlRPDesc];
+-
+-                cmdEncoder->hbNoteUnsampledEncoder();	// Highball: real work after the last sampled encoder end
+ 				cmdEncoder->_cmdBuffer->setMetalObjectLabel(mtlRendEnc, mtlRendEncName);
+ 
+ 				cmdEncoder->barrierWait(kMVKBarrierStageCopy, mtlRendEnc, MTLRenderStageFragment);
+@@ -1671,8 +1667,6 @@ void MVKCmdClearImage<N>::encode(MVKCommandEncoder* cmdEncoder) {
+                     }
+ 
+                     id<MTLRenderCommandEncoder> mtlRendEnc = [cmdEncoder->_mtlCmdBuffer renderCommandEncoderWithDescriptor: mtlRPDesc];
+-
+-                    cmdEncoder->hbNoteUnsampledEncoder();	// Highball: real work after the last sampled encoder end
+ 					cmdEncoder->_cmdBuffer->setMetalObjectLabel(mtlRendEnc, mtlRendEncName);
+ 
+ 					cmdEncoder->barrierWait(kMVKBarrierStageCopy, mtlRendEnc, MTLRenderStageFragment);
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+index 9ab80fb..5329e84 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+@@ -522,20 +522,6 @@ public:
+ 	/** Highball compute barrier merge: returns true if the barrier was folded into the open dispatch compute encoder. */
+ 	bool hbTryMergeComputeBarrier(uint64_t sourceStageMask, uint64_t destStageMask);
+ 
+-	/** Highball HB_MVK_TS_ENCODER_END (see MVKQueryPool.h): ring slot sampled at the end of the open encoder, and of the
+-	 * last ended one (-1 when not sampled, or when an unsampled encoder ran since). */
+-	int32_t _hbOpenEncoderSlot = -1;
+-	int32_t _hbLastEndedSlot = -1;
+-	bool _hbBlitWaitedTsFence = false;
+-	bool hbTsEncoderEnd();
+-	int32_t hbBeginSampledEncoder();
+-	void hbEndSampledEncoder() { _hbLastEndedSlot = _hbOpenEncoderSlot; _hbOpenEncoderSlot = -1; }
+-	void hbNoteUnsampledEncoder() { _hbLastEndedSlot = -1; }
+-	bool hbHasPendingStageTimestamp(MVKQueryPool* pool, uint32_t firstQuery, uint32_t queryCount);
+-	id<MTLBlitCommandEncoder> hbGetTsBlitEncoder(MVKCommandUse cmdUse);
+-	struct HBMappedTimestamp { MVKTimestampQueryPool* pool; uint32_t query; int32_t slot; };
+-	MVKSmallVector<HBMappedTimestamp, 16>* _hbMappedTimestamps = nullptr;
+-
+ protected:
+     void addActivatedQueries(MVKQueryPool* pQueryPool, uint32_t query, uint32_t queryCount);
+     void finishQueries();
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index d1ef735..d9ae6df 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -852,14 +852,6 @@ void MVKCommandEncoder::beginMetalRenderPass(MVKCommandUse cmdUse) {
+ 		[mtlRPDesc setSamplePositions: sampPosns.data() count: sampPosns.size()];
+ 	}
+ 
+-	if (hbBeginSampledEncoder() >= 0) {	// Highball HB_MVK_TS_ENCODER_END
+-		auto* sbAtt = mtlRPDesc.sampleBufferAttachments[0];
+-		sbAtt.sampleBuffer = mvkHBTimestampRing(_device);
+-		sbAtt.startOfVertexSampleIndex = MTLCounterDontSample;
+-		sbAtt.endOfVertexSampleIndex = MTLCounterDontSample;
+-		sbAtt.startOfFragmentSampleIndex = MTLCounterDontSample;
+-		sbAtt.endOfFragmentSampleIndex = _hbOpenEncoderSlot;
+-	}
+     _mtlRenderEncoder = [_mtlCmdBuffer renderCommandEncoderWithDescriptor: mtlRPDesc];
+ 	retainIfImmediatelyEncoding(_mtlRenderEncoder);
+ 	_cmdBuffer->setMetalObjectLabel(_mtlRenderEncoder, getMTLRenderCommandEncoderName(cmdUse));
+@@ -1074,7 +1066,6 @@ void MVKCommandEncoder::endMetalRenderEncoding() {
+ 	if (_cmdBuffer->_hasStageCounterTimestampCommand) { [_mtlRenderEncoder updateFence: getStageCountersMTLFence() afterStages: MTLRenderStageFragment]; }
+ 	encodeBarrierUpdates();
+ 	endMetalEncoding(_mtlRenderEncoder);
+-	hbEndSampledEncoder();	// Highball
+ 
+ 	getSubpass()->resolveUnresolvableAttachments(this, _attachments.contents());
+ 	endCurrentMetalEncoding();
+@@ -1087,11 +1078,11 @@ void MVKCommandEncoder::endCurrentMetalEncoding() {
+ 	encodeBarrierUpdates();
+ 
+ 	if (_mtlComputeEncoder && _cmdBuffer->_hasStageCounterTimestampCommand) { [_mtlComputeEncoder updateFence: getStageCountersMTLFence()]; }
+-	if (_mtlComputeEncoder) { endMetalEncoding(_mtlComputeEncoder); hbEndSampledEncoder(); }	// Highball
++	endMetalEncoding(_mtlComputeEncoder);
+ 	_mtlComputeEncoderUse = kMVKCommandUseNone;
+ 
+ 	if (_mtlBlitEncoder && _cmdBuffer->_hasStageCounterTimestampCommand) { [_mtlBlitEncoder updateFence: getStageCountersMTLFence()]; }
+-	if (_mtlBlitEncoder) { endMetalEncoding(_mtlBlitEncoder); hbEndSampledEncoder(); }	// Highball
++	endMetalEncoding(_mtlBlitEncoder);
+     _mtlBlitEncoderUse = kMVKCommandUseNone;
+ 
+ 	// Highball compute barrier merge: the merged barriers now take effect for the encoders that follow, after the
+@@ -1158,17 +1149,7 @@ id<MTLComputeCommandEncoder> MVKCommandEncoder::getMTLComputeEncoder(MVKCommandU
+ 	if (!_mtlComputeEncoder || shouldStartNewEncoder(_mtlComputeEncoderUse, cmdUse)) {
+ 		needWaits = true;
+ 		endCurrentMetalEncoding();
+-		if (hbBeginSampledEncoder() >= 0) {	// Highball HB_MVK_TS_ENCODER_END
+-			MTLComputePassDescriptor* cpDesc = [MTLComputePassDescriptor computePassDescriptor];
+-			cpDesc.dispatchType = getDispatchType(cmdUse);
+-			auto* sbAtt = cpDesc.sampleBufferAttachments[0];
+-			sbAtt.sampleBuffer = mvkHBTimestampRing(_device);
+-			sbAtt.startOfEncoderSampleIndex = MTLCounterDontSample;
+-			sbAtt.endOfEncoderSampleIndex = _hbOpenEncoderSlot;
+-			_mtlComputeEncoder = [_mtlCmdBuffer computeCommandEncoderWithDescriptor: cpDesc];
+-		} else {
+-			_mtlComputeEncoder = [_mtlCmdBuffer computeCommandEncoderWithDispatchType:getDispatchType(cmdUse)];
+-		}
++		_mtlComputeEncoder = [_mtlCmdBuffer computeCommandEncoderWithDispatchType:getDispatchType(cmdUse)];
+ 		retainIfImmediatelyEncoding(_mtlComputeEncoder);
+ 		beginMetalComputeEncoding(cmdUse);
+ 	}
+@@ -1188,17 +1169,7 @@ id<MTLBlitCommandEncoder> MVKCommandEncoder::getMTLBlitEncoder(MVKCommandUse cmd
+ 	if ( !_mtlBlitEncoder ) {
+ 		needWaits = true;
+ 		endCurrentMetalEncoding();
+-		_hbBlitWaitedTsFence = false;
+-		if (hbBeginSampledEncoder() >= 0) {	// Highball HB_MVK_TS_ENCODER_END
+-			MTLBlitPassDescriptor* bpDesc = [MTLBlitPassDescriptor blitPassDescriptor];
+-			auto* sbAtt = bpDesc.sampleBufferAttachments[0];
+-			sbAtt.sampleBuffer = mvkHBTimestampRing(_device);
+-			sbAtt.startOfEncoderSampleIndex = MTLCounterDontSample;
+-			sbAtt.endOfEncoderSampleIndex = _hbOpenEncoderSlot;
+-			_mtlBlitEncoder = [_mtlCmdBuffer blitCommandEncoderWithDescriptor: bpDesc];
+-		} else {
+-			_mtlBlitEncoder = [_mtlCmdBuffer blitCommandEncoder];
+-		}
++		_mtlBlitEncoder = [_mtlCmdBuffer blitCommandEncoder];
+ 		retainIfImmediatelyEncoding(_mtlBlitEncoder);
+ 	}
+     if (_mtlBlitEncoderUse != cmdUse) {
+@@ -1323,18 +1294,6 @@ void MVKCommandEncoder::markTimestamp(MVKTimestampQueryPool* pQueryPool, uint32_
+ 		MVKCounterSamplingFlags sampPts = getMetalFeatures().counterSamplingPoints;
+ 		for (uint32_t qOfst = 0; qOfst < queryCount; qOfst++) {
+ 			if (mvkIsAnyFlagEnabled(sampPts, MVK_COUNTER_SAMPLING_AT_PIPELINE_STAGE)) {
+-				if (hbTsEncoderEnd()) {	// Highball: take the sample of the open encoder's end, or of the one that just ended
+-					bool anyOpen = _mtlRenderEncoder || _mtlComputeEncoder || _mtlBlitEncoder;
+-					int32_t slot = anyOpen ? _hbOpenEncoderSlot : _hbLastEndedSlot;
+-					pQueryPool->hbSetSlot(query + qOfst, slot);
+-					if (slot >= 0) {
+-						if ( !_hbMappedTimestamps ) { _hbMappedTimestamps = new MVKSmallVector<HBMappedTimestamp, 16>(); }
+-						_hbMappedTimestamps->push_back({ pQueryPool, query + qOfst, slot });
+-						mvkHighballTsStat(0);
+-						continue;
+-					}
+-					mvkHighballTsStat(1);
+-				}
+ 				_timestampStageCounterQueries.push_back({ pQueryPool, query + qOfst });
+ 			} else {
+ 				encodeGPUCounterSample(pQueryPool, query + qOfst, sampPts);
+@@ -1353,32 +1312,6 @@ void MVKCommandEncoder::markTimestamp(MVKTimestampQueryPool* pQueryPool, uint32_
+ // by deferring all timestamps to the end of any batch of Metal encoding, and add a lightweight Metal encoder
+ // that does minimal work (it won't timestamp if completely empty), and timestamps that work into all of the
+ // Vulkan timestamp queries that have been executed during the execution of the previous Metal encoder.
+-bool MVKCommandEncoder::hbTsEncoderEnd() {
+-	return mvkHBTsEncoderEnd() && mvkHBTsRingReady() && _cmdBuffer->_hasStageCounterTimestampCommand;
+-}
+-
+-int32_t MVKCommandEncoder::hbBeginSampledEncoder() {
+-	_hbOpenEncoderSlot = hbTsEncoderEnd() ? mvkHBNextTimestampSlot(_device) : -1;
+-	return _hbOpenEncoderSlot;
+-}
+-
+-bool MVKCommandEncoder::hbHasPendingStageTimestamp(MVKQueryPool* pool, uint32_t firstQuery, uint32_t queryCount) {
+-	for (auto& tsQry : _timestampStageCounterQueries) {
+-		if (tsQry.queryPool == pool && tsQry.query >= firstQuery && tsQry.query < firstQuery + queryCount) { return true; }
+-	}
+-	return false;
+-}
+-
+-id<MTLBlitCommandEncoder> MVKCommandEncoder::hbGetTsBlitEncoder(MVKCommandUse cmdUse) {
+-	bool fresh = !_mtlBlitEncoder;
+-	id<MTLBlitCommandEncoder> mtlEnc = getMTLBlitEncoder(cmdUse);
+-	if (fresh) {
+-		[mtlEnc waitForFence: getStageCountersMTLFence()];
+-		_hbBlitWaitedTsFence = true;
+-	}
+-	return mtlEnc;
+-}
+-
+ void MVKCommandEncoder::encodeTimestampStageCounterSamples() {
+ 	size_t qCnt = _timestampStageCounterQueries.size();
+ 	uint32_t qIdx = 0;
+@@ -1444,13 +1377,7 @@ void MVKCommandEncoder::finishQueries() {
+     if ( !_pActivatedQueries ) { return; }
+ 
+     MVKActivatedQueries* pAQs = _pActivatedQueries;
+-	auto* pHBMapped = _hbMappedTimestamps;	// Highball: ring samples become host values before the queries are available
+-	_hbMappedTimestamps = nullptr;
+     [_mtlCmdBuffer addCompletedHandler: ^(id<MTLCommandBuffer> mtlCmdBuff) {
+-		if (pHBMapped) {
+-			for (auto& m : *pHBMapped) { m.pool->hbCaptureHostValue(m.query, m.slot); }
+-			delete pHBMapped;
+-		}
+         for (auto& qryPair : *pAQs) {
+             qryPair.first->finishQueries(qryPair.second.contents());
+         }
+@@ -1482,7 +1409,6 @@ MVKCommandEncoder::~MVKCommandEncoder() {
+ 	[_mtlRenderEncoder release];
+ 	[_mtlComputeEncoder release];
+ 	[_mtlBlitEncoder release];
+-	delete _hbMappedTimestamps;	// Highball: only left when finishQueries never ran
+ 	// _stageCountersMTLFence is released after Metal command buffer completion
+ }
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.h b/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.h
+index f188efb..c42aa11 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.h
+@@ -212,12 +212,6 @@ class MVKTimestampQueryPool : public MVKGPUCounterQueryPool {
+ public:
+ 	void endQuery(uint32_t query, MVKCommandEncoder* cmdEncoder) override;
+ 	void finishQueries(MVKArrayRef<const uint32_t> queries) override;
+-	void resetResults(uint32_t firstQuery, uint32_t queryCount, MVKCommandEncoder* cmdEncoder) override;
+-
+-	/** Highball HB_MVK_TS_ENCODER_END: the query's value is the sample in this slot of the timestamp ring (-1: in the pool's own buffer). */
+-	void hbSetSlot(uint32_t query, int32_t slot);
+-	/** Highball: on command-buffer completion, keeps the value of a query whose slot is still the given one, for host reads. */
+-	void hbCaptureHostValue(uint32_t query, int32_t slot);
+ 
+ #pragma mark Construction
+ 
+@@ -232,28 +226,8 @@ protected:
+ 								 MVKBuffer* destBuffer, VkDeviceSize destOffset, VkDeviceSize stride) override;
+ 
+ 	MVKSmallVector<uint64_t> _timestamps;
+-
+-	// Highball HB_MVK_TS_ENCODER_END
+-	void hbPrepareCopy(MVKCommandEncoder* cmdEncoder, uint32_t firstQuery, uint32_t queryCount);
+-	void hbResolveInto(id<MTLBlitCommandEncoder> mtlBlitEnc, uint32_t firstQuery, uint32_t queryCount, id<MTLBuffer> dst, NSUInteger dstOffset);
+-	std::unique_ptr<std::atomic<int32_t>[]> _hbSlots;
+-	std::unique_ptr<std::atomic<uint64_t>[]> _hbHostValues;
+-	std::unique_ptr<std::atomic<bool>[]> _hbHostValid;
+-	uint32_t _hbQueryCount = 0;
+ };
+ 
+-/**
+- * Highball: HB_MVK_TS_ENCODER_END=1. On GPUs that only sample counters at encoder boundaries, MoltenVK gives each
+- * vkCmdWriteTimestamp a blit encoder of its own, which waits on a fence for the encoder before it and samples at its
+- * start. With this switch, every Metal encoder of a command buffer that writes timestamps samples at its own end into
+- * a device-wide ring, and a timestamp takes the slot of the encoder that is open, or else of the one that just ended:
+- * the same moment as before, without the extra encoder and wait. Copies resolve from the ring after a fence wait.
+- */
+-bool mvkHBTsEncoderEnd();
+-bool mvkHBTsRingReady();
+-id<MTLCounterSampleBuffer> mvkHBTimestampRing(MVKDevice* device);
+-int32_t mvkHBNextTimestampSlot(MVKDevice* device);
+-
+ 
+ #pragma mark -
+ #pragma mark MVKPipelineStatisticsQueryPool
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm b/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm
+index 2209266..eaf3509 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm
+@@ -24,66 +24,9 @@
+ #include "MVKOSExtensions.h"
+ #include "MVKFoundation.h"
+ #include <sys/mman.h>
+-#include <atomic>
+-#include <cstdlib>
+ 
+ using namespace std;
+ 
+-void mvkHighballTsStat(int kind);
+-bool mvkHighballBarrierStat();
+-
+-#pragma mark Highball timestamp ring
+-
+-bool mvkHBTsEncoderEnd() {
+-	static int enabled = -1;
+-	if (enabled < 0) {
+-		const char* env = getenv("HB_MVK_TS_ENCODER_END");
+-		enabled = (env && env[0] == '1') ? 1 : 0;
+-	}
+-	return enabled == 1;
+-}
+-
+-static id<MTLCounterSampleBuffer> sHBTsRing = nil;
+-static uint32_t sHBTsRingSize = 0;
+-static std::atomic<uint32_t> sHBTsRingNext{0};
+-static std::once_flag sHBTsRingOnce;
+-
+-id<MTLCounterSampleBuffer> mvkHBTimestampRing(MVKDevice* device) {
+-	std::call_once(sHBTsRingOnce, [device]() {
+-		id<MTLCounterSet> cs = device->getTimestampMTLCounterSet();
+-		if ( !cs ) { return; }
+-		@autoreleasepool {
+-			// Metal allows at most 32 KB (4096 timestamps) in one sample buffer, and 32 sample buffers in a process: the
+-			// ring is made when the first timestamp pool is, before that pool's own buffer.
+-			NSString* lastErr = nil;
+-			for (uint32_t n = 4096; n >= 512 && !sHBTsRing; n /= 2) {
+-				MTLCounterSampleBufferDescriptor* d = [[[MTLCounterSampleBufferDescriptor alloc] init] autorelease];
+-				d.counterSet = cs;
+-				d.storageMode = MTLStorageModeShared;
+-				d.sampleCount = n;
+-				d.label = @"Highball timestamp ring";
+-				NSError* err = nil;
+-				id<MTLCounterSampleBuffer> buf = [device->getPhysicalDevice()->getMTLDevice() newCounterSampleBufferWithDescriptor: d error: &err];	// retained
+-				if (buf && !err) { sHBTsRing = buf; sHBTsRingSize = n; }
+-				else { [buf release]; lastErr = err.localizedDescription; }
+-			}
+-			fprintf(stderr, "hb-tsring: %u samples%s%s\n", sHBTsRingSize, sHBTsRing ? "" : " (none: HB_MVK_TS_ENCODER_END is off) ",
+-					sHBTsRing ? "" : (lastErr ? lastErr.UTF8String : ""));
+-		}
+-	});
+-	return sHBTsRing;
+-}
+-
+-bool mvkHBTsRingReady() { return sHBTsRing != nil; }
+-
+-static std::atomic<int32_t> sHBLiveCounterBuffers{0};
+-static std::atomic<int32_t> sHBCounterBufferLines{0};
+-
+-int32_t mvkHBNextTimestampSlot(MVKDevice* device) {
+-	if ( !mvkHBTimestampRing(device) ) { return -1; }
+-	return (int32_t)(sHBTsRingNext.fetch_add(1) % sHBTsRingSize);
+-}
+-
+ 
+ #pragma mark MVKQueryPool
+ 
+@@ -378,13 +321,6 @@ void MVKGPUCounterQueryPool::initMTLCounterSampleBuffer(const VkQueryPoolCreateI
+ 
+ 		NSError* err = nil;
+ 		_mtlCounterBuffer = [getMTLDevice() newCounterSampleBufferWithDescriptor: tsDesc error: &err];
+-		if (mvkHBTsEncoderEnd() || mvkHighballBarrierStat()) {	// Highball: how many of the process's 32 sample buffers pools hold
+-			int32_t live = _mtlCounterBuffer ? ++sHBLiveCounterBuffers : sHBLiveCounterBuffers.load();
+-			if (sHBCounterBufferLines++ < 200) {
+-				fprintf(stderr, "hb-tspool: %s pool, %u queries: %s, live pool buffers %d\n", queryTypeName, pCreateInfo->queryCount,
+-						_mtlCounterBuffer ? "counter buffer" : "NO counter buffer (emulated)", live);
+-			}
+-		}
+ 		if (err) {
+ 			reportError(VK_ERROR_OUT_OF_DEVICE_MEMORY,
+ 						"Could not create MTLCounterSampleBuffer of size %llu, for %d queries, in query pool of type %s. Reverting to emulated behavior. (Error code %li): %s",
+@@ -394,7 +330,6 @@ void MVKGPUCounterQueryPool::initMTLCounterSampleBuffer(const VkQueryPoolCreateI
+ };
+ 
+ MVKGPUCounterQueryPool::~MVKGPUCounterQueryPool() {
+-	if (_mtlCounterBuffer) { sHBLiveCounterBuffers--; }	// Highball
+ 	[_mtlCounterBuffer release];
+ }
+ 
+@@ -407,62 +342,6 @@ void MVKTimestampQueryPool::endQuery(uint32_t query, MVKCommandEncoder* cmdEncod
+ 	MVKQueryPool::endQuery(query, cmdEncoder);
+ }
+ 
+-void MVKTimestampQueryPool::resetResults(uint32_t firstQuery, uint32_t queryCount, MVKCommandEncoder* cmdEncoder) {
+-	MVKQueryPool::resetResults(firstQuery, queryCount, cmdEncoder);
+-	if (_hbSlots) {
+-		for (uint32_t q = firstQuery; q < firstQuery + queryCount && q < _hbQueryCount; q++) { _hbSlots[q] = -1; _hbHostValid[q] = false; }
+-	}
+-}
+-
+-void MVKTimestampQueryPool::hbSetSlot(uint32_t query, int32_t slot) {
+-	if ( !_hbSlots || query >= _hbQueryCount ) { return; }
+-	_hbSlots[query] = slot;
+-	_hbHostValid[query] = false;
+-}
+-
+-void MVKTimestampQueryPool::hbCaptureHostValue(uint32_t query, int32_t slot) {
+-	if ( !_hbSlots || query >= _hbQueryCount || _hbSlots[query] != slot ) { return; }
+-	id<MTLCounterSampleBuffer> ring = mvkHBTimestampRing(_device);
+-	@autoreleasepool {
+-		NSData* d = [ring resolveCounterRange: NSMakeRange(slot, 1)];
+-		if (d.length >= sizeof(uint64_t)) {
+-			_hbHostValues[query] = ((const uint64_t*)d.bytes)[0];
+-			_hbHostValid[query] = true;
+-		}
+-	}
+-}
+-
+-// A copy must not resolve a sample that is not taken yet: the open encoder's own end sample, or a timestamp still
+-// waiting for its blit encoder. Then end the open encoder first. The copy's blit encoder waits for the encoders that
+-// took the samples (they update the stage-counters fence when they end) before it resolves.
+-void MVKTimestampQueryPool::hbPrepareCopy(MVKCommandEncoder* cmdEncoder, uint32_t firstQuery, uint32_t queryCount) {
+-	bool mustEnd = cmdEncoder->hbHasPendingStageTimestamp(this, firstQuery, queryCount);
+-	for (uint32_t q = firstQuery; !mustEnd && q < firstQuery + queryCount && q < _hbQueryCount; q++) {
+-		int32_t slot = _hbSlots[q];
+-		if (slot >= 0 && slot == cmdEncoder->_hbOpenEncoderSlot) { mustEnd = true; }
+-	}
+-	if (mustEnd) { mvkHighballTsStat(2); cmdEncoder->endCurrentMetalEncoding(); }
+-	if (cmdEncoder->hbHasBlitEncoder() && !cmdEncoder->_hbBlitWaitedTsFence) { cmdEncoder->endCurrentMetalEncoding(); }
+-}
+-
+-void MVKTimestampQueryPool::hbResolveInto(id<MTLBlitCommandEncoder> mtlBlitEnc, uint32_t firstQuery, uint32_t queryCount, id<MTLBuffer> dst, NSUInteger dstOffset) {
+-	id<MTLCounterSampleBuffer> ring = mvkHBTimestampRing(_device);
+-	uint32_t i = 0;
+-	while (i < queryCount) {
+-		uint32_t q = firstQuery + i;
+-		int32_t slot = (q < _hbQueryCount) ? _hbSlots[q].load() : -1;
+-		if (slot >= 0 && ring) {
+-			[mtlBlitEnc resolveCounters: ring inRange: NSMakeRange(slot, 1) destinationBuffer: dst destinationOffset: dstOffset + i * sizeof(uint64_t)];
+-			i++;
+-		} else {
+-			uint32_t j = i + 1;
+-			while (j < queryCount && (firstQuery + j >= _hbQueryCount || _hbSlots[firstQuery + j] < 0 || !ring)) { j++; }
+-			[mtlBlitEnc resolveCounters: _mtlCounterBuffer inRange: NSMakeRange(q, j - i) destinationBuffer: dst destinationOffset: dstOffset + i * sizeof(uint64_t)];
+-			i = j;
+-		}
+-	}
+-}
+-
+ // If not using MTLCounterSampleBuffer, update timestamp values, then mark queries as available
+ void MVKTimestampQueryPool::finishQueries(MVKArrayRef<const uint32_t> queries) {
+ 	if ( !_mtlCounterBuffer ) {
+@@ -474,19 +353,7 @@ void MVKTimestampQueryPool::finishQueries(MVKArrayRef<const uint32_t> queries) {
+ 
+ NSData* MVKTimestampQueryPool::getQuerySourceData(uint32_t firstQuery, uint32_t queryCount) {
+ 	if (_mtlCounterBuffer) {
+-		NSData* d = [_mtlCounterBuffer resolveCounterRange: NSMakeRange(firstQuery, queryCount)];
+-		if (_hbSlots && d.length >= queryCount * sizeof(uint64_t)) {	// Highball: values sampled in the timestamp ring
+-			NSMutableData* md = nil;
+-			for (uint32_t i = 0; i < queryCount; i++) {
+-				uint32_t q = firstQuery + i;
+-				if (q < _hbQueryCount && _hbHostValid[q]) {
+-					if ( !md ) { md = [NSMutableData dataWithData: d]; }
+-					((uint64_t*)md.mutableBytes)[i] = _hbHostValues[q];
+-				}
+-			}
+-			if (md) { return md; }
+-		}
+-		return d;
++		return [_mtlCounterBuffer resolveCounterRange: NSMakeRange(firstQuery, queryCount)];
+ 	} else {
+ 		return [NSData dataWithBytesNoCopy: (void*)&_timestamps[firstQuery]
+ 									length: queryCount * kMVKQuerySlotSizeInBytes
+@@ -500,11 +367,7 @@ void MVKTimestampQueryPool::encodeDirectCopyResults(MVKCommandEncoder* cmdEncode
+ 													MVKBuffer* destBuffer,
+ 													VkDeviceSize destOffset,
+ 													VkDeviceSize stride) {
+-	if (_mtlCounterBuffer && _hbSlots && cmdEncoder->hbTsEncoderEnd()) {	// Highball
+-		hbPrepareCopy(cmdEncoder, firstQuery, queryCount);
+-		id<MTLBlitCommandEncoder> mtlBlitCmdEnc = cmdEncoder->hbGetTsBlitEncoder(kMVKCommandUseCopyQueryPoolResults);
+-		hbResolveInto(mtlBlitCmdEnc, firstQuery, queryCount, destBuffer->getMTLBuffer(), destBuffer->getMTLBufferOffset() + destOffset);
+-	} else if (_mtlCounterBuffer) {
++	if (_mtlCounterBuffer) {
+ 		id<MTLBlitCommandEncoder> mtlBlitCmdEnc = cmdEncoder->getMTLBlitEncoder(kMVKCommandUseCopyQueryPoolResults);
+ 		[mtlBlitCmdEnc resolveCounters: _mtlCounterBuffer
+ 							   inRange: NSMakeRange(firstQuery,  queryCount)
+@@ -529,16 +392,11 @@ id<MTLComputeCommandEncoder> MVKTimestampQueryPool::encodeComputeCopyResults(MVK
+ 		// We first need to resolve from the MTLCounterSampleBuffer into a temp buffer using a
+ 		// MTLBlitCommandEncoder, before creating the compute encoder and set that temp buffer into it.
+ 		const MVKMTLBufferAllocation* tempBuff = cmdEncoder->getTempMTLBuffer(queryCount * _queryElementCount * sizeof(uint64_t));
+-		if (_hbSlots && cmdEncoder->hbTsEncoderEnd()) {	// Highball
+-			hbPrepareCopy(cmdEncoder, firstQuery, queryCount);
+-			hbResolveInto(cmdEncoder->hbGetTsBlitEncoder(kMVKCommandUseCopyQueryPoolResults), firstQuery, queryCount, tempBuff->_mtlBuffer, tempBuff->_offset);
+-		} else {
+ 		id<MTLBlitCommandEncoder> mtlBlitCmdEnc = cmdEncoder->getMTLBlitEncoder(kMVKCommandUseCopyQueryPoolResults);
+ 		[mtlBlitCmdEnc resolveCounters: _mtlCounterBuffer
+ 							   inRange: NSMakeRange(firstQuery,  queryCount)
+ 					 destinationBuffer: tempBuff->_mtlBuffer
+ 					 destinationOffset: tempBuff->_offset];
+-		}
+ 
+ 		id<MTLComputeCommandEncoder> mtlCmdEnc = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseCopyQueryPoolResults);
+ 		cmdEncoder->getMtlCompute().bindBuffer(mtlCmdEnc, tempBuff->_mtlBuffer, tempBuff->_offset, index);
+@@ -557,18 +415,8 @@ id<MTLComputeCommandEncoder> MVKTimestampQueryPool::encodeComputeCopyResults(MVK
+ MVKTimestampQueryPool::MVKTimestampQueryPool(MVKDevice* device, const VkQueryPoolCreateInfo* pCreateInfo) :
+ 	MVKGPUCounterQueryPool(device, pCreateInfo) {
+ 
+-		if (mvkHBTsEncoderEnd()) { mvkHBTimestampRing(_device); }	// Highball: the ring takes its sample buffer first
+-
+ 		initMTLCounterSampleBuffer(pCreateInfo, _device->getTimestampMTLCounterSet(), "VK_QUERY_TYPE_TIMESTAMP");
+ 
+-		if (_mtlCounterBuffer && mvkHBTsEncoderEnd() && mvkHBTsRingReady()) {	// Highball
+-			_hbQueryCount = pCreateInfo->queryCount;
+-			_hbSlots.reset(new std::atomic<int32_t>[_hbQueryCount]);
+-			_hbHostValues.reset(new std::atomic<uint64_t>[_hbQueryCount]);
+-			_hbHostValid.reset(new std::atomic<bool>[_hbQueryCount]);
+-			for (uint32_t q = 0; q < _hbQueryCount; q++) { _hbSlots[q] = -1; _hbHostValues[q] = 0; _hbHostValid[q] = false; }
+-		}
+-
+ 		// If we don't use a MTLCounterSampleBuffer, allocate memory to hold the timestamps.
+ 		if ( !_mtlCounterBuffer ) { _timestamps.resize(pCreateInfo->queryCount, 0); }
+ }
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+index d136116..36cbf20 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+@@ -86,9 +86,6 @@ void mvkHighballBarrierStatHostLoop(size_t resourceCount);
+ /** Highball: with HB_MVK_BARRIERSTAT=1, an hb-framestat: line a second (presents, fps, longest frame, timestamp queries). */
+ void mvkHighballPresentStat();
+ void mvkHighballTimestampStat();
+-/** Highball HB_MVK_TS_ENCODER_END counters: 0 = timestamp mapped to an encoder-end sample, 1 = fell back to a
+- * sample blit, 2 = query copy had to end the open encoder. */
+-void mvkHighballTsStat(int kind);
+ 
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType, bool isMultisample, MVKBaseObject* mvkObj);
+ #define mvkMTLTextureTypeFromVkImageViewType(vkImageViewType, isMultisample) mvkMTLTextureTypeFromVkImageViewTypeObj(vkImageViewType, isMultisample, this)
+-- 
+2.56.0
+

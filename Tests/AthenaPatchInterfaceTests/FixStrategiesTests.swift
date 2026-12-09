@@ -10,6 +10,8 @@ private struct MockProcessRunner: ProcessRunning {
     func run(executable: String, arguments: [String], environment: [String: String]) async -> ProcessResult {
         handler(executable, arguments, environment)
     }
+
+    func launchDetached(executable: String, arguments: [String], environment: [String: String], currentDirectory: URL?) throws {}
 }
 
 final class FixStrategiesTests: XCTestCase {
@@ -119,7 +121,7 @@ final class FixStrategiesTests: XCTestCase {
         XCTAssertTrue(missingRes.message.contains("Missing runtime payload"))
     }
 
-    func testLegacyScriptStrategyDelegatesStatusInstallAndRestore() async {
+    func testLegacyScriptStrategyDelegatesStatusInstallAndRestore() async throws {
         let runner = MockProcessRunner { executable, args, env in
             XCTAssertEqual(executable, "/bin/bash")
             XCTAssertEqual(env["MGVF_FRONTEND"], "app")
@@ -133,6 +135,7 @@ final class FixStrategiesTests: XCTestCase {
             return ProcessResult(exitCode: 0, output: "Installed successfully")
         }
 
+        try Data("#!/bin/bash\n".utf8).write(to: tmpDir.appendingPathComponent("install-fh5-fix.sh"))
         let strategy = LegacyScriptStrategy(scriptsDirectory: tmpDir, runner: runner)
         let manifest = GameManifest(
             id: "legacy-title",
@@ -160,6 +163,39 @@ final class FixStrategiesTests: XCTestCase {
 
         let res = await strategy.restore(manifest: manifest, installation: install)
         XCTAssertTrue(res.succeeded)
+    }
+
+    func testLegacyScriptStrategyExplainsAMissingScriptWithoutRunningAnything() async {
+        let runner = MockProcessRunner { _, _, _ in
+            XCTFail("nothing may be executed when the installer script is absent")
+            return ProcessResult(exitCode: 127, output: "")
+        }
+        // A packaged build has no legacy/fixes directory at all.
+        let strategy = LegacyScriptStrategy(
+            scriptsDirectory: tmpDir.appendingPathComponent("not-shipped", isDirectory: true),
+            runner: runner
+        )
+        let manifest = GameManifest(
+            id: "legacy-title",
+            title: "Legacy Title",
+            steamAppId: 1551360,
+            executable: "Game.exe",
+            supportTier: .playable,
+            graphicsBackend: "D3DMetal",
+            summary: "Legacy",
+            strategy: .legacyScript,
+            legacyInstaller: "install-fh5-fix.sh"
+        )
+        let install = InstalledGame(steamAppId: 1551360, name: "Legacy Title", installDirectory: gameDir)
+
+        guard case .error(let message) = await strategy.status(for: manifest, installation: install) else {
+            return XCTFail("expected an explanatory error status")
+        }
+        XCTAssertTrue(message.contains("not included in this build"), message)
+
+        let ins = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertFalse(ins.succeeded)
+        XCTAssertTrue(ins.message.contains("install-fh5-fix.sh"), ins.message)
     }
 
     func testForwarderProxyLifecycleUpgradeAndStockProtection() async throws {
@@ -234,5 +270,82 @@ final class FixStrategiesTests: XCTestCase {
         XCTAssertTrue(freshInstall.succeeded, freshInstall.message)
         XCTAssertEqual(try Data(contentsOf: liveURL), newAthenaProxy)
         XCTAssertEqual(try Data(contentsOf: realURL), stockBytes)
+    }
+
+    func testNotProtonPluginStrategyLifecycleAndIsolation() async throws {
+        let fakeHome = tmpDir.appendingPathComponent("home", isDirectory: true)
+        let npDir = fakeHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        let pluginsDir = npDir.appendingPathComponent("plugins", isDirectory: true)
+        let strategy = NotProtonPluginStrategy(home: fakeHome)
+
+        let pluginConfig = NotProtonPluginConfig(
+            fileName: "athena-4150720.conf",
+            pluginId: "NOTPROTON_ATHENA_4150720",
+            label: "Unreal Engine videos (PUKEY GODDESS SHOT TRICK)",
+            group: "Athena Patch / Game Fixes",
+            description: "Fixes black-screen videos in Unreal Engine games.",
+            neededFor: "Videos play as a black screen with sound only.",
+            patches: [
+                "winegstreamer.dll/x86_64: 31 d2 e8 ?? ?? ?? ?? 85 c0 75=eb",
+            ]
+        )
+        let manifest = GameManifest(
+            id: "pukey-goddess-shot-trick",
+            title: "PUKEY GODDESS SHOT TRICK",
+            steamAppId: 4150720,
+            executable: "PUKEY_GODDESS_SHOT_TRICK.exe",
+            supportTier: .testing,
+            graphicsBackend: "D3DMetal (Unreal Engine 5.8 · D3D12)",
+            summary: "Unreal Engine video fix",
+            strategy: .notProtonPlugin,
+            notProtonPlugin: pluginConfig
+        )
+        try manifest.validate()
+        let install = InstalledGame(steamAppId: 4150720, name: manifest.title, installDirectory: gameDir)
+
+        // 1. Missing NotProton plugin-host.dylib reports error cleanly
+        let missingStatus = await strategy.status(for: manifest, installation: install)
+        if case .error = missingStatus {
+            // Expected
+        } else {
+            XCTFail("Expected .error when NotProton is missing, got \(missingStatus)")
+        }
+
+        // 2. Provision fake NotProton with a pre-existing third-party plugin
+        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+        try Data("macho-host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
+        let thirdPartyConf = pluginsDir.appendingPathComponent("40-unreal-video.conf")
+        try Data("[NOTPROTON_UNREAL_VIDEO]\nlabel = Third party\n".utf8).write(to: thirdPartyConf)
+
+        let beforeStatus = await strategy.status(for: manifest, installation: install)
+        XCTAssertEqual(beforeStatus, .notInstalled)
+
+        // 3. Install writes athena-4150720.conf with expected directives
+        let installRes = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertTrue(installRes.succeeded, installRes.message)
+        let installedStatus = await strategy.status(for: manifest, installation: install)
+        XCTAssertEqual(installedStatus, .installed)
+
+        let confText = try String(contentsOf: strategy.installedConfURL(for: pluginConfig), encoding: .utf8)
+        XCTAssertTrue(confText.contains("[NOTPROTON_ATHENA_4150720]"))
+        XCTAssertTrue(confText.contains("apps = 4150720"))
+        XCTAssertTrue(confText.contains("needed_for = 4150720 Videos play as a black screen with sound only."))
+        XCTAssertTrue(confText.contains("patch = winegstreamer.dll/x86_64: 31 d2 e8 ?? ?? ?? ?? 85 c0 75=eb"))
+
+        // 4. Outdated conf reports .partiallyInstalled
+        try Data("[NOTPROTON_ATHENA_4150720]\nlabel = stale\n".utf8).write(to: strategy.installedConfURL(for: pluginConfig))
+        let staleStatus = await strategy.status(for: manifest, installation: install)
+        if case .partiallyInstalled = staleStatus {
+            // Expected
+        } else {
+            XCTFail("Expected .partiallyInstalled for drifted conf, got \(staleStatus)")
+        }
+
+        // 5. Restore removes only Athena's conf and preserves third-party 40-unreal-video.conf
+        let restoreRes = await strategy.restore(manifest: manifest, installation: install)
+        XCTAssertTrue(restoreRes.succeeded, restoreRes.message)
+        let afterRestore = await strategy.status(for: manifest, installation: install)
+        XCTAssertEqual(afterRestore, .notInstalled)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: thirdPartyConf.path))
     }
 }

@@ -133,7 +133,7 @@ static void sp_push_event(DWORD kind, UINT64 now_qpc, UINT64 duration_us)
     ev->recent_rosetta_us = (UINT64)sp_recent_rosetta_us;
     ev->recent_sched_us = (UINT64)sp_recent_sched_us;
     ev->recent_cached_us = (UINT64)sp_recent_cached_us;
-#if defined(__x86_64__) && !defined(__arm64ec__)
+#if MGF_FH6_PROFILE && defined(__x86_64__) && !defined(__arm64ec__)
     ev->interp_calls = __mgf_guarded_interp_stats[GI_STAT_CALLS];
     ev->interp_bailouts = __mgf_guarded_interp_stats[GI_STAT_BAILOUTS];
 #else
@@ -360,7 +360,7 @@ static DWORD WINAPI stall_probe_thread(LPVOID unused)
             LONG64 g_200 = InterlockedExchange64(&sp_win_gaps_200ms, 0);
             LONG64 max_g = InterlockedExchange64(&sp_win_max_gap_us, 0);
             LONG64 max_c = InterlockedExchange64(&sp_win_max_call_us, 0);
-#if defined(__x86_64__) && !defined(__arm64ec__)
+#if MGF_FH6_PROFILE && defined(__x86_64__) && !defined(__arm64ec__)
             LONG64 cur_ic = __mgf_guarded_interp_stats[GI_STAT_CALLS];
             LONG64 cur_ib = __mgf_guarded_interp_stats[GI_STAT_BAILOUTS];
 #else

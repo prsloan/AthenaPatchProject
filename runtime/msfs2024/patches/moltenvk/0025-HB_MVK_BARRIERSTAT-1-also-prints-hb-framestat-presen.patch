@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 20:21:18 -0800
+Subject: [PATCH] HB_MVK_BARRIERSTAT=1 also prints hb-framestat: presents, fps
+ and longest frame a second, and timestamp queries written
+
+Single HUD screenshots could not separate two runs (66 and 67); this gives the mean fps of a whole leg from the log. Built into libMoltenVK bd50a306.
+---
+ MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm   | 16 ++++++++++++++++
+ MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm |  1 +
+ MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm       |  1 +
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp     |  3 +++
+ 4 files changed, 21 insertions(+)
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+index 0360f38..44b9340 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+@@ -117,6 +117,7 @@ struct HBBarrierStat {
+ 	std::atomic<uint64_t> subs{0}, subsMulti{0}, subsWaits{0}, subCmdBufs{0}, earlyCommits{0}, merged{0}, fenceBarriers{0}, hostLoops{0}, hostLoopRez{0}, imgLayoutChange{0}, sameUseCompute{0};
+ 	std::atomic<uint64_t> pairs[256];
+ 	std::atomic<uint64_t> lastPrint{0};
++	std::atomic<uint64_t> presents{0}, lastPresent{0}, maxPresentGap{0}, timestamps{0};
+ 	HBBarrierStat() { for (auto& p : pairs) p = 0; }
+ };
+ HBBarrierStat& hbStat() { static HBBarrierStat s; return s; }
+@@ -130,6 +131,10 @@ void hbBarrierStatMaybePrint() {
+ 	for (int k = 0; k < 6; k++) { int b = -1; for (int i = 0; i < 256; i++) { bool used = false; for (int j = 0; j < k; j++) used |= top[j] == i; if (!used && pv[i] && (b < 0 || pv[i] > pv[b])) b = i; } top[k] = b; }
+ 	char pairStr[256] = ""; size_t off = 0;
+ 	for (int k = 0; k < 6 && top[k] >= 0; k++) { off += snprintf(pairStr + off, sizeof(pairStr) - off, " %x>%x:%llu", top[k] >> 4, top[k] & 15, (unsigned long long)pv[top[k]]); }
++	uint64_t presents = s.presents.exchange(0), maxGap = s.maxPresentGap.exchange(0), tsCount = s.timestamps.exchange(0);
++	double secs = (now - last) / 1e9;
++	fprintf(stderr, "hb-framestat: %.2fs presents %llu = %.1f fps, longest frame %.1f ms | timestamps %llu\n",
++		secs, (unsigned long long)presents, presents / secs, maxGap / 1e6, (unsigned long long)tsCount);
+ 	fprintf(stderr, "hb-barrierstat: cmds %llu (mem %llu buf %llu img %llu, to-GENERAL %llu) inRender %llu rpRestart %llu | outside: endCompute %llu (same-use %llu) endBlit %llu noEnc %llu fenceBarriers %llu merged %llu | hostLoops %llu (rez %llu) | submits %llu (cmdbufs %llu, multi %llu, waits %llu) earlyCommits %llu | src>dst (V1 F2 C4 X8):%s\n",
+ 		(unsigned long long)s.cmds.exchange(0), (unsigned long long)s.mem.exchange(0), (unsigned long long)s.buf.exchange(0), (unsigned long long)s.img.exchange(0),
+ 		(unsigned long long)s.imgLayoutChange.exchange(0), (unsigned long long)s.inRender.exchange(0), (unsigned long long)s.rpRestart.exchange(0),
+@@ -142,6 +147,17 @@ void hbBarrierStatMaybePrint() {
+ void mvkHighballSubmitStat(size_t cmdBufferCount, bool hasWaits, uint32_t earlyCommits) {
+ 	auto& s = hbStat(); s.subs++; s.subCmdBufs += cmdBufferCount; if (cmdBufferCount > 1) s.subsMulti++; if (hasWaits) s.subsWaits++; s.earlyCommits += earlyCommits;
+ }
++// Highball frame statistics, printed with the barrier statistics: one call per presented frame, one per timestamp query.
++void mvkHighballPresentStat() {
++	auto& s = hbStat();
++	uint64_t now = mvkGetElapsedNanoseconds(), prev = s.lastPresent.exchange(now);
++	s.presents++;
++	if (prev) {
++		uint64_t gap = now - prev, cur = s.maxPresentGap.load();
++		while (gap > cur && !s.maxPresentGap.compare_exchange_weak(cur, gap)) {}
++	}
++}
++void mvkHighballTimestampStat() { hbStat().timestamps++; }
+ void mvkHighballBarrierStatHostLoop(size_t resourceCount) { hbStat().hostLoops++; hbStat().hostLoopRez += resourceCount; }
+ 
+ template <size_t N>
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index 9c92bc7..d9ae6df 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -1283,6 +1283,7 @@ void MVKCommandEncoder::endOcclusionQuery(MVKOcclusionQueryPool* pQueryPool, uin
+ }
+ 
+ void MVKCommandEncoder::markTimestamp(MVKTimestampQueryPool* pQueryPool, uint32_t query) {
++	if (mvkHighballBarrierStat()) { mvkHighballTimestampStat(); }	// Highball
+     uint32_t queryCount = 1;
+     if (isInRenderPass() && getSubpass()->isMultiview()) {
+         queryCount = getSubpass()->getViewCountInMetalPass(_multiviewPassIndex);
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+index 7a59c6a..35ed2c4 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+@@ -742,6 +742,7 @@ VkResult MVKQueuePresentSurfaceSubmission::execute() {
+ 	for (int i = 0; i < _presentInfo.size(); i++ ) {
+ 		setConfigurationResult(_presentInfo[i].presentableImage->presentCAMetalDrawable(mtlCmdBuff, _presentInfo[i]));
+ 	}
++	if (mvkHighballBarrierStat()) { mvkHighballPresentStat(); }	// Highball
+ 
+ 	if (_queue->_queueFamily->getIndex() == getMVKConfig().defaultGPUCaptureScopeQueueFamilyIndex &&
+ 		_queue->_index == getMVKConfig().defaultGPUCaptureScopeQueueIndex) {
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+index 52b9fef..36cbf20 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+@@ -83,6 +83,9 @@ bool mvkHighballComputeBarrierMerge();
+ uint32_t mvkHighballEarlyCommit();
+ void mvkHighballSubmitStat(size_t cmdBufferCount, bool hasWaits, uint32_t earlyCommits);
+ void mvkHighballBarrierStatHostLoop(size_t resourceCount);
++/** Highball: with HB_MVK_BARRIERSTAT=1, an hb-framestat: line a second (presents, fps, longest frame, timestamp queries). */
++void mvkHighballPresentStat();
++void mvkHighballTimestampStat();
+ 
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType, bool isMultisample, MVKBaseObject* mvkObj);
+ #define mvkMTLTextureTypeFromVkImageViewType(vkImageViewType, isMultisample) mvkMTLTextureTypeFromVkImageViewTypeObj(vkImageViewType, isMultisample, this)

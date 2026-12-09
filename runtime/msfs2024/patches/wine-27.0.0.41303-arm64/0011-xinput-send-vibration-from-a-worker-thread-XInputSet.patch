@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 19:06:03 -0800
+Subject: [PATCH 11/11] xinput: send vibration from a worker thread;
+ XInputSetState no longer waits for the device
+
+In Wine each HID output report is a wineserver round trip plus a write to the device, done on the calling thread with xinput_cs held. MSFS 2024 changes rumble about 81 times a second in flight from its frame-limiting thread, which waited 62 ms a second for it (run 64, mean 0.77 ms, worst 32.5 ms). On Windows XInputSetState does not wait for the device.
+
+XInputSetState now stores the new motor speeds and wakes a wine_xinput_output thread, which sends the latest value; values that arrive while a report is in flight are coalesced. Enable and disable still send on the caller's thread, so a disabled or closed controller is left with its motors stopped. output_cs, taken only with xinput_cs held, keeps the device and its buffers alive while the worker sends. HB_XINPUT_SYNC=1 restores the old behaviour.
+---
+ dlls/xinput1_3/main.c | 131 ++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 113 insertions(+), 18 deletions(-)
+
+diff --git a/dlls/xinput1_3/main.c b/dlls/xinput1_3/main.c
+index 5b8b749..db7cefb 100644
+--- a/dlls/xinput1_3/main.c
++++ b/dlls/xinput1_3/main.c
+@@ -59,6 +59,7 @@ struct xinput_controller
+     WCHAR device_path[MAX_PATH];
+     HANDLE read_event;
+     BOOL enabled;
++    BOOL output_pending;
+ 
+     struct
+     {
+@@ -92,6 +93,23 @@ static CRITICAL_SECTION_DEBUG xinput_cs_debug =
+       0, 0, { (DWORD_PTR)(__FILE__ ": xinput_cs") }
+ };
+ 
++/* Vibration goes to the device from a worker thread, so XInputSetState returns without waiting for it, as on
++ * Windows. In Wine each HID output report is a wineserver round trip plus a write to the device, and a game that
++ * changes rumble every frame would otherwise wait for that on its own thread. Only the latest value is sent.
++ * output_cs is held while a report is built and sent; it is taken with xinput_cs held, never the other way round,
++ * so a device is not closed nor its buffers freed while the worker sends. HB_XINPUT_SYNC=1 sends on the caller's
++ * thread as before. */
++static CRITICAL_SECTION_DEBUG output_cs_debug;
++static CRITICAL_SECTION output_cs = { &output_cs_debug, -1, 0, 0, 0, 0 };
++static CRITICAL_SECTION_DEBUG output_cs_debug =
++{
++    0, 0, &output_cs,
++    { &output_cs_debug.ProcessLocksList, &output_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": output_cs") }
++};
++static CONDITION_VARIABLE output_cv = CONDITION_VARIABLE_INIT;
++static BOOL output_async;
++
+ static struct xinput_controller controllers[XUSER_MAX_COUNT];
+ static HMODULE xinput_instance;
+ static HANDLE start_event;
+@@ -284,46 +302,104 @@ static BOOL controller_check_caps(struct xinput_controller *controller, HANDLE d
+     return TRUE;
+ }
+ 
+-static DWORD HID_set_state(struct xinput_controller *controller, XINPUT_VIBRATION *state)
++/* fill the output report with the current vibration, xinput_cs and output_cs must be held */
++static void build_vibration_report(struct xinput_controller *controller)
+ {
+     ULONG report_len = controller->hid.caps.OutputReportByteLength;
+     PHIDP_PREPARSED_DATA preparsed = controller->hid.preparsed;
+     char *report_buf = controller->hid.output_report_buf;
+-    BOOL ret, update_rumble, update_buzz;
+     USHORT collection;
+     NTSTATUS status;
+     BYTE report_id;
+ 
+-    if (!(controller->caps.Flags & XINPUT_CAPS_FFB_SUPPORTED)) return ERROR_SUCCESS;
+-
+-    update_rumble = (controller->vibration.wLeftMotorSpeed != state->wLeftMotorSpeed);
+-    controller->vibration.wLeftMotorSpeed = state->wLeftMotorSpeed;
+-    update_buzz = (controller->vibration.wRightMotorSpeed != state->wRightMotorSpeed);
+-    controller->vibration.wRightMotorSpeed = state->wRightMotorSpeed;
+-
+-    if (!controller->enabled) return ERROR_SUCCESS;
+-    if (!update_rumble && !update_buzz) return ERROR_SUCCESS;
+-
+     report_id = controller->hid.haptics_report;
+     status = HidP_InitializeReportForID(HidP_Output, report_id, preparsed, report_buf, report_len);
+     if (status != HIDP_STATUS_SUCCESS) WARN("HidP_InitializeReportForID returned %#lx\n", status);
+ 
+     collection = controller->hid.haptics_rumble_caps.LinkCollection;
+     status = HidP_SetUsageValue(HidP_Output, HID_USAGE_PAGE_HAPTICS, collection, HID_USAGE_HAPTICS_INTENSITY,
+-                                state->wLeftMotorSpeed, preparsed, report_buf, report_len);
++                                controller->vibration.wLeftMotorSpeed, preparsed, report_buf, report_len);
+     if (status != HIDP_STATUS_SUCCESS) WARN("HidP_SetUsageValue INTENSITY returned %#lx\n", status);
+ 
+     collection = controller->hid.haptics_buzz_caps.LinkCollection;
+     status = HidP_SetUsageValue(HidP_Output, HID_USAGE_PAGE_HAPTICS, collection, HID_USAGE_HAPTICS_INTENSITY,
+-                                state->wRightMotorSpeed, preparsed, report_buf, report_len);
++                                controller->vibration.wRightMotorSpeed, preparsed, report_buf, report_len);
+     if (status != HIDP_STATUS_SUCCESS) WARN("HidP_SetUsageValue INTENSITY returned %#lx\n", status);
++}
+ 
+-    ret = HidD_SetOutputReport(controller->device, report_buf, report_len);
++/* xinput_cs must be held; wait: send on this thread (enable / disable), otherwise leave it to the output thread */
++static DWORD HID_set_state(struct xinput_controller *controller, XINPUT_VIBRATION *state, BOOL wait)
++{
++    BOOL ret, update_rumble, update_buzz;
++
++    if (!(controller->caps.Flags & XINPUT_CAPS_FFB_SUPPORTED)) return ERROR_SUCCESS;
++
++    update_rumble = (controller->vibration.wLeftMotorSpeed != state->wLeftMotorSpeed);
++    controller->vibration.wLeftMotorSpeed = state->wLeftMotorSpeed;
++    update_buzz = (controller->vibration.wRightMotorSpeed != state->wRightMotorSpeed);
++    controller->vibration.wRightMotorSpeed = state->wRightMotorSpeed;
++
++    if (!controller->enabled) return ERROR_SUCCESS;
++    if (!update_rumble && !update_buzz) return ERROR_SUCCESS;
++
++    if (output_async && !wait)
++    {
++        controller->output_pending = TRUE;
++        WakeConditionVariable(&output_cv);
++        return ERROR_SUCCESS;
++    }
++
++    EnterCriticalSection(&output_cs);
++    controller->output_pending = FALSE;
++    build_vibration_report(controller);
++    ret = HidD_SetOutputReport(controller->device, controller->hid.output_report_buf,
++                               controller->hid.caps.OutputReportByteLength);
+     if (!ret) WARN("HidD_SetOutputReport failed with error %lu\n", GetLastError());
++    LeaveCriticalSection(&output_cs);
+ 
+     return ERROR_SUCCESS;
+ }
+ 
++static DWORD WINAPI output_thread_proc(void *param)
++{
++    struct xinput_controller *controller;
++    HANDLE device;
++    char *report_buf;
++    ULONG report_len;
++    int i;
++
++    SetThreadDescription(GetCurrentThread(), L"wine_xinput_output");
++
++    EnterCriticalSection(&xinput_cs);
++    for (;;)
++    {
++        for (i = 0; i < XUSER_MAX_COUNT; i++) if (controllers[i].output_pending) break;
++        if (i == XUSER_MAX_COUNT)
++        {
++            SleepConditionVariableCS(&output_cv, &xinput_cs, INFINITE);
++            continue;
++        }
++
++        controller = controllers + i;
++        controller->output_pending = FALSE;
++        if (!controller->device || !controller->enabled) continue;
++
++        EnterCriticalSection(&output_cs);
++        build_vibration_report(controller);
++        device = controller->device;
++        report_buf = controller->hid.output_report_buf;
++        report_len = controller->hid.caps.OutputReportByteLength;
++        LeaveCriticalSection(&xinput_cs);
++
++        if (!HidD_SetOutputReport(device, report_buf, report_len))
++            WARN("HidD_SetOutputReport failed with error %lu\n", GetLastError());
++
++        LeaveCriticalSection(&output_cs);
++        EnterCriticalSection(&xinput_cs);
++    }
++    return 0;
++}
++
+ static void controller_destroy(struct xinput_controller *controller, BOOL already_removed);
+ 
+ /* enable an opened controller, xinput_cs must be held */
+@@ -335,7 +411,7 @@ static BOOL controller_enable(struct xinput_controller *controller)
+     BOOL ret;
+ 
+     if (controller->enabled) return TRUE;
+-    if (controller->caps.Flags & XINPUT_CAPS_FFB_SUPPORTED) HID_set_state(controller, &state);
++    if (controller->caps.Flags & XINPUT_CAPS_FFB_SUPPORTED) HID_set_state(controller, &state, TRUE);
+ 
+     memset(&controller->hid.read_ovl, 0, sizeof(controller->hid.read_ovl));
+     controller->hid.read_ovl.hEvent = controller->read_event;
+@@ -353,7 +429,7 @@ static void controller_disable(struct xinput_controller *controller)
+     XINPUT_VIBRATION state = {0};
+ 
+     if (!controller->enabled) return;
+-    if (controller->caps.Flags & XINPUT_CAPS_FFB_SUPPORTED) HID_set_state(controller, &state);
++    if (controller->caps.Flags & XINPUT_CAPS_FFB_SUPPORTED) HID_set_state(controller, &state, TRUE);
+     controller->enabled = FALSE;
+ 
+     if (CancelIoEx(controller->device, &controller->hid.read_ovl))
+@@ -378,6 +454,7 @@ static BOOL controller_init(struct xinput_controller *controller, PHIDP_PREPARSE
+     if (!(controller->hid.output_report_buf = calloc(1, controller->hid.caps.OutputReportByteLength))) goto failed;
+ 
+     memset(&controller->vibration, 0, sizeof(controller->vibration));
++    controller->output_pending = FALSE;
+     lstrcpynW(controller->device_path, device_path, MAX_PATH);
+     controller->enabled = FALSE;
+ 
+@@ -582,7 +659,9 @@ static void controller_destroy(struct xinput_controller *controller, BOOL alread
+     {
+         if (already_removed) controller->enabled = FALSE;
+         else controller_disable(controller);
++        controller->output_pending = FALSE;
+ 
++        EnterCriticalSection(&output_cs);
+         CloseHandle(controller->device);
+         controller->device = NULL;
+ 
+@@ -591,6 +670,7 @@ static void controller_destroy(struct xinput_controller *controller, BOOL alread
+         free(controller->hid.feature_report_buf);
+         HidD_FreePreparsedData(controller->hid.preparsed);
+         memset(&controller->hid, 0, sizeof(controller->hid));
++        LeaveCriticalSection(&output_cs);
+     }
+ }
+ 
+@@ -816,6 +896,21 @@ static BOOL WINAPI start_update_thread_once( INIT_ONCE *once, void *param, void
+     if (!thread) ERR("failed to create update thread, error %lu\n", GetLastError());
+     CloseHandle(thread);
+ 
++    {
++        char sync[4];
++        DWORD len = GetEnvironmentVariableA("HB_XINPUT_SYNC", sync, sizeof(sync));
++        if (len && len < sizeof(sync) && sync[0] == '1') TRACE("HB_XINPUT_SYNC=1: vibration sent on the caller's thread\n");
++        else if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (void*)output_thread_proc, &module))
++            WARN("Failed to increase module's reference count, error: %lu\n", GetLastError());
++        else if (!(thread = CreateThread(NULL, 0, output_thread_proc, NULL, 0, NULL)))
++            ERR("failed to create output thread, error %lu\n", GetLastError());
++        else
++        {
++            CloseHandle(thread);
++            output_async = TRUE;
++        }
++    }
++
+     WaitForSingleObject(start_event, INFINITE);
+     return TRUE;
+ }
+@@ -877,7 +972,7 @@ DWORD WINAPI DECLSPEC_HOTPATCH XInputSetState(DWORD index, XINPUT_VIBRATION *vib
+     if (!controllers[index].device)
+         ret = ERROR_DEVICE_NOT_CONNECTED;
+     else
+-        ret = HID_set_state(&controllers[index], vibration);
++        ret = HID_set_state(&controllers[index], vibration, FALSE);
+     LeaveCriticalSection(&xinput_cs);
+ 
+     return ret;

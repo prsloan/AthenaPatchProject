@@ -4,7 +4,7 @@
 import Foundation
 
 /// Loads declarative `games/*.json` manifests from disk.
-public struct GameCatalog: Sendable {
+public struct GameCatalog: Equatable, Sendable {
     public let manifests: [GameManifest]
 
     public init(manifests: [GameManifest]) {
@@ -27,8 +27,71 @@ public struct GameCatalog: Sendable {
         return GameCatalog(manifests: loaded)
     }
 
+    /// Loads every manifest that decodes and validates, and reports the ones that do not.
+    ///
+    /// Use this for interactive frontends, where one bad file should cost the user that one game
+    /// rather than the whole library. `load(from:fs:)` stays strict for the CLI, CI, and tests.
+    public static func loadSkippingInvalid(
+        from directory: URL,
+        fs: FileSystemReading = LocalFileSystem()
+    ) -> CatalogLoadResult {
+        guard fs.directoryExists(at: directory) else {
+            return CatalogLoadResult(
+                catalog: GameCatalog(manifests: []),
+                issues: [CatalogLoadIssue(fileName: directory.path, reason: "Manifest directory does not exist.")]
+            )
+        }
+        let files: [URL]
+        do {
+            files = try fs.contentsOfDirectory(at: directory)
+                .filter { $0.pathExtension == "json" }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        } catch {
+            return CatalogLoadResult(
+                catalog: GameCatalog(manifests: []),
+                issues: [CatalogLoadIssue(fileName: directory.path, reason: error.localizedDescription)]
+            )
+        }
+        let decoder = JSONDecoder()
+        var loaded: [GameManifest] = []
+        var issues: [CatalogLoadIssue] = []
+        for file in files {
+            do {
+                let manifest = try decoder.decode(GameManifest.self, from: try fs.readData(at: file))
+                try manifest.validate()
+                loaded.append(manifest)
+            } catch {
+                issues.append(CatalogLoadIssue(fileName: file.lastPathComponent, reason: error.localizedDescription))
+            }
+        }
+        return CatalogLoadResult(catalog: GameCatalog(manifests: loaded), issues: issues)
+    }
+
     public func manifest(forAppId appId: UInt32) -> GameManifest? {
         manifests.first { $0.steamAppId == appId }
+    }
+}
+
+/// One manifest (or the manifest directory itself) that could not be loaded.
+public struct CatalogLoadIssue: Equatable, Sendable {
+    /// The manifest's file name, or the directory path when the directory itself was unreadable.
+    public let fileName: String
+    public let reason: String
+
+    public init(fileName: String, reason: String) {
+        self.fileName = fileName
+        self.reason = reason
+    }
+}
+
+/// Outcome of `GameCatalog.loadSkippingInvalid`: the usable catalog plus everything that was skipped.
+public struct CatalogLoadResult: Equatable, Sendable {
+    public let catalog: GameCatalog
+    public let issues: [CatalogLoadIssue]
+
+    public init(catalog: GameCatalog, issues: [CatalogLoadIssue]) {
+        self.catalog = catalog
+        self.issues = issues
     }
 }
 
