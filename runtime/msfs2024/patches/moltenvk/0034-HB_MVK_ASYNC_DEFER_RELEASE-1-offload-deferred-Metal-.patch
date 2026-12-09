@@ -1,0 +1,186 @@
+From 77d51039a1cdc7d8892cabf4c1f227d1b093a8a7 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 17:32:54 -0800
+Subject: [PATCH 34/36] HB_MVK_ASYNC_DEFER_RELEASE=1: offload deferred Metal
+ [obj release] to a serial GCD queue
+
+MVKDevice::flushDeferredReleases() (called inside vkQueuePresentKHR and
+deferRelease) was calling [obj release] synchronously while holding
+_deferredReleaseLock, burning ~10% of vkd3d_queue CPU time (~90% of
+vkQueuePresentKHR) inside AGXG17XFamilyTexture/IOGPUMetalResource dealloc and
+stalling ACE: Render Thread on vkDestroyImageView.
+
+Extract expired objects out of _deferredReleases under _deferredReleaseLock
+(keeping synchronous MTLResidencySet removeAllocation/commit), release the
+lock, and when HB_MVK_ASYNC_DEFER_RELEASE=1 dispatch [obj release] to a
+per-device serial QOS_CLASS_USER_INITIATED GCD queue (P-core scheduling avoids
+E-core _os_unfair_lock priority inversion against render threads; dropped GCD
+samples from 227 to 11 in Run 85). ~MVKDevice() drains the queue synchronously
+before releasing _residencySet. Off by default; enable with
+HB_MVK_ASYNC_DEFER_RELEASE=1.
+---
+ MoltenVK/MoltenVK/GPUObjects/MVKDevice.h   |  5 +-
+ MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm  | 57 ++++++++++++++++++----
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp |  4 ++
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm  |  9 ++++
+ 4 files changed, 65 insertions(+), 10 deletions(-)
+
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+index 22f78ba7..f010a64f 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+@@ -31,6 +31,7 @@
+ #include <string>
+ #include <mutex>
+ #include <deque>
++#include <vector>
+ #include <os/lock.h>
+ #include <dispatch/dispatch.h>
+ 
+@@ -1124,7 +1125,9 @@ protected:
+ 	struct MVKDeferredRelease { uint64_t time; id obj; bool resident; };
+ 	std::deque<MVKDeferredRelease> _deferredReleases;
+ 	std::mutex _deferredReleaseLock;
+-	void flushDeferredReleases(uint64_t now, bool all);
++	dispatch_queue_t _deferredReleaseQueue = nullptr;
++	void flushDeferredReleasesLocked(uint64_t now, bool all, std::vector<id>& toRelease);
++	void releaseDeferredObjects(std::vector<id>&& toRelease, bool sync);
+ 	std::mutex _sem4Lock;
+     std::mutex _perfLock;
+ 	std::mutex _vizLock;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 940a6b95..e69102cf 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -5224,6 +5224,11 @@ MVKDevice::MVKDevice(MVKPhysicalDevice* physicalDevice, const VkDeviceCreateInfo
+ 		}
+ 	}
+ 
++	if (mvkHighballAsyncDeferRelease()) {
++		dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
++		_deferredReleaseQueue = dispatch_queue_create("com.moltenvk.deferred-release", attr);
++	}
++
+ 	hbInitImplicitPipelineCache();
+ 
+ 	MVKLogInfo("Created VkDevice to run on GPU %s with the following %d Vulkan extensions enabled:%s",
+@@ -5468,21 +5473,45 @@ void MVKDevice::enableExtensions(const VkDeviceCreateInfo* pCreateInfo) {
+ // Highball deferred-release (gin-19 experiment): see MVKDevice::deferRelease() in MVKDevice.h.
+ __attribute__((used)) static const char* const kHighballDeferredRelease = "HIGHBALL deferred-release";
+ 
++static void mvkReleaseDeferredBatch(void* ctx) {
++	auto* batch = static_cast<std::vector<id>*>(ctx);
++	for (id obj : *batch) { [obj release]; }
++	delete batch;
++}
++
++void MVKDevice::releaseDeferredObjects(std::vector<id>&& toRelease, bool sync) {
++	if (toRelease.empty()) { return; }
++	if (!sync && _deferredReleaseQueue) {
++		auto* batch = new std::vector<id>(std::move(toRelease));
++		dispatch_async_f(_deferredReleaseQueue, batch, mvkReleaseDeferredBatch);
++	} else {
++		for (id obj : toRelease) { [obj release]; }
++	}
++}
++
+ void MVKDevice::deferRelease(id obj, bool resident) {
+ 	if (!obj) { return; }
+ 	uint64_t now = mvkGetTimestamp();
+-	lock_guard<mutex> lock(_deferredReleaseLock);
+-	_deferredReleases.push_back({now, [obj retain], resident});
+-	flushDeferredReleases(now, false);
++	std::vector<id> toRelease;
++	{
++		lock_guard<mutex> lock(_deferredReleaseLock);
++		_deferredReleases.push_back({now, [obj retain], resident});
++		flushDeferredReleasesLocked(now, false, toRelease);
++	}
++	releaseDeferredObjects(std::move(toRelease), false);
+ }
+ 
+ void MVKDevice::flushDeferredReleases() {
+-	lock_guard<mutex> lock(_deferredReleaseLock);
+-	if ( !_deferredReleases.empty() ) { flushDeferredReleases(mvkGetTimestamp(), false); }
++	std::vector<id> toRelease;
++	{
++		lock_guard<mutex> lock(_deferredReleaseLock);
++		if ( !_deferredReleases.empty() ) { flushDeferredReleasesLocked(mvkGetTimestamp(), false, toRelease); }
++	}
++	releaseDeferredObjects(std::move(toRelease), false);
+ }
+ 
+ // Called with _deferredReleaseLock held.
+-void MVKDevice::flushDeferredReleases(uint64_t now, bool all) {
++void MVKDevice::flushDeferredReleasesLocked(uint64_t now, bool all, std::vector<id>& toRelease) {
+ 	static const double kDeferredReleaseMs = 3000.0;
+ 	size_t n = 0;
+ 	while (n < _deferredReleases.size() &&
+@@ -5502,7 +5531,8 @@ void MVKDevice::flushDeferredReleases(uint64_t now, bool all) {
+ 		}
+ 	}
+ #endif
+-	for (size_t i = 0; i < n; i++) { [_deferredReleases[i].obj release]; }
++	toRelease.reserve(n);
++	for (size_t i = 0; i < n; i++) { toRelease.push_back(_deferredReleases[i].obj); }
+ 	_deferredReleases.erase(_deferredReleases.begin(), _deferredReleases.begin() + n);
+ }
+ 
+@@ -5613,8 +5643,17 @@ MVKDevice::~MVKDevice() {
+ 	for (auto &fences: _barrierFences) for (auto fence: fences) [fence release];
+ 
+ 	{
+-		lock_guard<mutex> lock(_deferredReleaseLock);
+-		flushDeferredReleases(0, true);
++		std::vector<id> toRelease;
++		{
++			lock_guard<mutex> lock(_deferredReleaseLock);
++			flushDeferredReleasesLocked(0, true, toRelease);
++		}
++		if (_deferredReleaseQueue) {
++			dispatch_sync(_deferredReleaseQueue, ^{});
++			dispatch_release(_deferredReleaseQueue);
++			_deferredReleaseQueue = nullptr;
++		}
++		releaseDeferredObjects(std::move(toRelease), true);
+ 	}
+ 
+ #if MVK_XCODE_16
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+index 81e2ef04..7e049076 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+@@ -92,6 +92,10 @@ void mvkHighballTimestampStat();
+  * so re-calling useResources:ReadWrite for all ~450 BDA buffers on every render/compute encoder is redundant. Off unless set. */
+ bool mvkHighballSkipBdaUseResource();
+ 
++/** Highball: HB_MVK_ASYNC_DEFER_RELEASE=1 releases expired deferred Metal objects on a serial QOS_CLASS_USER_INITIATED
++ * GCD queue instead of synchronously inside vkQueuePresentKHR / deferRelease, keeping AGX/IOGPU dealloc off vkd3d_queue. Off unless set. */
++bool mvkHighballAsyncDeferRelease();
++
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType, bool isMultisample, MVKBaseObject* mvkObj);
+ #define mvkMTLTextureTypeFromVkImageViewType(vkImageViewType, isMultisample) mvkMTLTextureTypeFromVkImageViewTypeObj(vkImageViewType, isMultisample, this)
+ 
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+index 2b470f42..e9574dc0 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+@@ -272,6 +272,15 @@ bool mvkHighballSkipBdaUseResource() {
+ 	return enabled == 1;
+ }
+ 
++bool mvkHighballAsyncDeferRelease() {
++	static int enabled = -1;
++	if (enabled < 0) {
++		const char* env = getenv("HB_MVK_ASYNC_DEFER_RELEASE");
++		enabled = (env && env[0] == '1') ? 1 : 0;
++	}
++	return enabled == 1;
++}
++
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType,
+ 													   bool isMultisample,
+ 													   MVKBaseObject* mvkObj) {
+-- 
+2.56.0
+

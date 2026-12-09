@@ -8,6 +8,7 @@
   "graphicsBackend": "D3DMetal 4 (D3D12)",
   "crashEngine": "ForzaTech",
   "crashReportSubpath": "drive_c/users/steamuser/AppData/Local/ForzaHorizon6",
+  "uiExtensionId": "forzatech",
   "recommendedCompatTool": {
     "pattern": "notproton-fex-rosetta-*",
     "label": "NotProton CrossOver Preview (Rosetta)",

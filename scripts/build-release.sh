@@ -34,6 +34,11 @@ bash "$ROOT/scripts/build-engine.sh" "$OUT/athena-engine.dylib"
 bash "$ROOT/scripts/build-fh6-d3d12.sh" "$OUT/d3d12-fh6.dll"
 bash "$ROOT/scripts/build-fh5-d3d12.sh" "$OUT/d3d12-fh5.dll"
 bash "$ROOT/scripts/build-buckshot-proxy.sh" "$OUT/steam_api64-buckshot.dll"
+if [[ -d "$ROOT/runtime/build/msfs2024" ]]; then
+    echo "Packaging staged MSFS 2024 runner stack -> $OUT/msfs2024-fex-stack.tar.gz"
+    (cd "$ROOT/runtime/build/msfs2024" && shasum -a 256 -c --quiet "$ROOT/runtime/msfs2024/stack-checksums.sha256")
+    tar -czf "$OUT/msfs2024-fex-stack.tar.gz" -C "$ROOT/runtime/build" msfs2024
+fi
 
 echo "=== [2/5] Building release Swift products (athena-patch + AthenaPatchClient) ==="
 cd "$ROOT"
@@ -96,6 +101,8 @@ import datetime, hashlib, json, pathlib, sys
 out = pathlib.Path(sys.argv[1])
 version, tag, repo = sys.argv[2], sys.argv[3], sys.argv[4]
 payload_names = ["athena-engine.dylib", "d3d12-fh6.dll", "d3d12-fh5.dll", "steam_api64-buckshot.dll"]
+if (out / "msfs2024-fex-stack.tar.gz").is_file():
+    payload_names.append("msfs2024-fex-stack.tar.gz")
 
 artifacts = {}
 for name in payload_names:

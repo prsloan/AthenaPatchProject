@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:16:25 -0800
+Subject: [PATCH 24/24] COMPUTE_BARRIER_MERGE: mark each waited fence stage
+ dirty so the merged encoder never waits on a slot it later updates itself
+
+MSFS 2024 run 62 hung on a black screen with HB_MVK_NO_GPU_TIMESTAMPS=1: the emulated query copy reused the merged compute encoder and updated the Copy fence slot it was waiting on. Run 62b with this fix: clean.
+---
+ MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index ac8c809..9c92bc7 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -1108,6 +1108,9 @@ bool MVKCommandEncoder::hbTryMergeComputeBarrier(uint64_t sourceStageMask, uint6
+ 	for (int i = 0; i < kMVKBarrierStageCount; ++i) {
+ 		if (i == kMVKBarrierStageCompute || !mvkIsAnyFlagEnabled(sourceStageMask, 1ull << i)) { continue; }
+ 		[_mtlComputeEncoder waitForFence: _device->getFence((MVKBarrierStage)i, fenceSlots.update[i])];
++		// This encoder may itself update stage i later (e.g. a query copy reusing it): that update must go to a fresh
++		// slot, never the one just waited on, or the encoder waits on its own signal forever.
++		mvkEnableFlags(fenceSlots.updateDirtyBits, 1 << i);
+ 	}
+ 	// Compute-to-compute ordering inside this encoder comes from its serial dispatch type.
+ 	_hbPendingBarrierSrc |= sourceStageMask;

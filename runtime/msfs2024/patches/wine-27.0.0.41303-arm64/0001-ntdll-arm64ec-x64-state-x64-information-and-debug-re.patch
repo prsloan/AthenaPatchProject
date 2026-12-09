@@ -1,0 +1,855 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:18:05 -0800
+Subject: [PATCH 01/11] ntdll arm64ec: x64 state, x64 information and debug
+ registers through the emulator (Highball 0027 0028 0029 0042 0043, ported to
+ CrossOver 41303)
+
+Highball engine patches-arm64 0027 0028 0029 0042 0043, applied in that order to MacGameFix's arm64 ntdll tree. Gives the game's protection x86 debug registers (execute breakpoints) on FEX, together with Highball's FEX patch 0017. server/thread.c carries the server half of 0029; the wineserver was not rebuilt or installed.
+---
+ dlls/ntdll/signal_arm64ec.c    | 241 +++++++++++++++++++++++++++++----
+ dlls/ntdll/unix/signal_arm64.c | 121 ++++++++++++++++-
+ dlls/ntdll/unwind.h            | 130 ++++++++++++++++++
+ server/thread.c                |   6 +
+ 4 files changed, 469 insertions(+), 29 deletions(-)
+
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index 45b2426..0c86e8d 100644
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -56,11 +56,44 @@ static void     (WINAPI *pResetToConsistentState)(EXCEPTION_RECORD*,CONTEXT*,ARM
+ static NTSTATUS (WINAPI *pThreadInit)(void);
+ static void     (WINAPI *pThreadTerm)(HANDLE,LONG);
+ static void     (WINAPI *pUpdateProcessorInformation)(SYSTEM_CPU_INFORMATION*);
++/* emulator extensions: the calling thread's x87 state, which native code cannot read, and the MXCSR control bits,
++ * whose exception masks the emulator keeps (native code runs with the trap enables off) */
++static void     (WINAPI *pGetX87State)(XMM_SAVE_AREA32*);
++static void     (WINAPI *pKeepX64DebugRegisters)(CONTEXT*);
++static BOOL     (WINAPI *pGetX64Mxcsr)(UINT*);
++static BOOL     (WINAPI *pSetX64Mxcsr)(UINT);
++static ULONG    (WINAPI *pGuestProtection)(void*,ULONG);
+ 
+ static BOOLEAN emulated_processor_features[PROCESSOR_FEATURE_MAX];
+ static BYTE KiUserExceptionDispatcher_orig[16]; /* to detect patching */
+ extern void KiUserExceptionDispatcher_thunk(void) asm("EXP+#KiUserExceptionDispatcher");
+ 
++/* an x64 context with room for the AVX state (CONTEXT_EX + XSAVE header + YMM) */
++union ARM64EC_NT_XCONTEXT
++{
++    ARM64EC_NT_CONTEXT context;
++    BYTE buffer[0x800];
++};
++
++/* initialize an x64 context buffer (16-byte aligned, 0x800 bytes) with a CONTEXT_EX when the system has AVX */
++static ARM64EC_NT_CONTEXT *init_x64_xcontext( void *buffer )
++{
++    ARM64EC_NT_CONTEXT *ctx = buffer;
++    CONTEXT_EX *xctx;
++
++    if (!RtlGetEnabledExtendedFeatures( 1 << XSTATE_AVX ) ||
++        RtlInitializeExtendedContext( buffer, CONTEXT_AMD64_FULL | CONTEXT_AMD64_XSTATE, &xctx ))
++        ctx->ContextFlags = 0;
++    return ctx;
++}
++
++/* convert a native context into an x64 context made by init_x64_xcontext */
++static void context_arm_to_x64_ex( ARM64EC_NT_CONTEXT *ctx, const ARM64_NT_CONTEXT *arm_ctx )
++{
++    if ((ctx->ContextFlags & CONTEXT_AMD64_XSTATE) == CONTEXT_AMD64_XSTATE) context_arm_to_x64_xstate( ctx, arm_ctx );
++    else context_arm_to_x64( ctx, arm_ctx );
++}
++
+ static inline CHPE_V2_CPU_AREA_INFO *get_arm64ec_cpu_area(void)
+ {
+     return NtCurrentTeb()->ChpeV2CpuAreaInfo;
+@@ -88,10 +121,11 @@ static inline void leave_syscall_callback(void)
+ 
+     cpu_area->InSyscallCallback = 0;
+ 
+-    if (!cpu_area->InSimulation && cpu_area->SuspendDoorbell && *cpu_area->SuspendDoorbell)
++    /* a suspend rings ~0; the Unix side also rings the doorbell for the emulator alone (x64 debug registers) */
++    if (!cpu_area->InSimulation && cpu_area->SuspendDoorbell && *cpu_area->SuspendDoorbell == ~0u)
+     {
+         RtlCaptureContext( &ctx );
+-        if (*cpu_area->SuspendDoorbell) NtContinue( &ctx, FALSE );
++        if (*cpu_area->SuspendDoorbell == ~0u) NtContinue( &ctx, FALSE );
+     }
+ }
+ 
+@@ -214,6 +248,11 @@ NTSTATUS arm64ec_process_init( HMODULE module )
+     GET_PTR( ThreadInit );
+     GET_PTR( ThreadTerm );
+     GET_PTR( UpdateProcessorInformation );
++    GET_PTR( GetX87State );
++    GET_PTR( KeepX64DebugRegisters );
++    GET_PTR( GetX64Mxcsr );
++    GET_PTR( SetX64Mxcsr );
++    GET_PTR( GuestProtection );
+ #undef GET_PTR
+ 
+     RtlGetCurrentPeb()->ChpeV2ProcessInfo = info;
+@@ -524,7 +563,7 @@ DEFINE_SYSCALL(NtQuerySystemTime, (LARGE_INTEGER *time))
+ DEFINE_SYSCALL(NtQueryTimer, (HANDLE handle, TIMER_INFORMATION_CLASS class, void *info, ULONG len, ULONG *ret_len))
+ DEFINE_SYSCALL(NtQueryTimerResolution, (ULONG *min_res, ULONG *max_res, ULONG *current_res))
+ DEFINE_SYSCALL(NtQueryValueKey, (HANDLE handle, const UNICODE_STRING *name, KEY_VALUE_INFORMATION_CLASS info_class, void *info, DWORD length, DWORD *result_len))
+-DEFINE_SYSCALL(NtQueryVirtualMemory, (HANDLE process, LPCVOID addr, MEMORY_INFORMATION_CLASS info_class, PVOID buffer, SIZE_T len, SIZE_T *res_len))
++DEFINE_WRAPPED_SYSCALL(NtQueryVirtualMemory, (HANDLE process, LPCVOID addr, MEMORY_INFORMATION_CLASS info_class, PVOID buffer, SIZE_T len, SIZE_T *res_len))
+ DEFINE_SYSCALL(NtQueryVolumeInformationFile, (HANDLE handle, IO_STATUS_BLOCK *io, void *buffer, ULONG length, FS_INFORMATION_CLASS info_class))
+ DEFINE_SYSCALL(NtQueueApcThread, (HANDLE handle, PNTAPCFUNC func, ULONG_PTR arg1, ULONG_PTR arg2, ULONG_PTR arg3))
+ DEFINE_SYSCALL(NtQueueApcThreadEx, (HANDLE handle, HANDLE reserve_handle, PNTAPCFUNC func, ULONG_PTR arg1, ULONG_PTR arg2, ULONG_PTR arg3))
+@@ -665,11 +704,41 @@ NTSTATUS SYSCALL_API NtAllocateVirtualMemoryEx( HANDLE process, PVOID *ret, SIZE
+     return status;
+ }
+ 
++/* The x64 debug registers of an emulated thread are the emulator's while it runs x64 code: it takes them from the
++ * context it is entered with and reports them in the contexts it builds, and the Unix side keeps them while the
++ * thread is elsewhere. A context that sets them carries what x86-64 Windows keeps of them, as the emulator says;
++ * with an emulator that does not implement them they are ignored and read 0, as on Windows on Arm. */
++static void x64_debug_registers_to_arm( ARM64_NT_CONTEXT *arm_ctx, const CONTEXT *context )
++{
++    CONTEXT kept;
++
++    if ((arm_ctx->ContextFlags & CONTEXT_ARM64_DEBUG_REGISTERS) != CONTEXT_ARM64_DEBUG_REGISTERS) return;
++    if (!pKeepX64DebugRegisters)
++    {
++        arm_ctx->ContextFlags &= ~(CONTEXT_ARM64_DEBUG_REGISTERS & ~CONTEXT_ARM64);
++        return;
++    }
++    kept.Dr0 = context->Dr0;
++    kept.Dr1 = context->Dr1;
++    kept.Dr2 = context->Dr2;
++    kept.Dr3 = context->Dr3;
++    kept.Dr6 = context->Dr6;
++    kept.Dr7 = context->Dr7;
++    pKeepX64DebugRegisters( &kept );
++    arm_ctx->Bvr[0] = kept.Dr0;
++    arm_ctx->Bvr[1] = kept.Dr1;
++    arm_ctx->Bvr[2] = kept.Dr2;
++    arm_ctx->Bvr[3] = kept.Dr3;
++    arm_ctx->Bvr[4] = kept.Dr6;
++    arm_ctx->Bvr[5] = kept.Dr7;
++}
++
+ NTSTATUS SYSCALL_API NtContinue( CONTEXT *context, BOOLEAN alertable )
+ {
+     ARM64_NT_CONTEXT arm_ctx;
+ 
+-    context_x64_to_arm( &arm_ctx, (ARM64EC_NT_CONTEXT *)context );
++    context_x64_to_arm_xstate( &arm_ctx, (ARM64EC_NT_CONTEXT *)context );
++    x64_debug_registers_to_arm( &arm_ctx, context );
+     return syscall_NtContinue( &arm_ctx, alertable );
+ }
+ 
+@@ -677,7 +746,8 @@ NTSTATUS SYSCALL_API NtContinueEx( CONTEXT *context, KCONTINUE_ARGUMENT *args )
+ {
+     ARM64_NT_CONTEXT arm_ctx;
+ 
+-    context_x64_to_arm( &arm_ctx, (ARM64EC_NT_CONTEXT *)context );
++    context_x64_to_arm_xstate( &arm_ctx, (ARM64EC_NT_CONTEXT *)context );
++    x64_debug_registers_to_arm( &arm_ctx, context );
+     return syscall_NtContinueEx( &arm_ctx, args );
+ }
+ 
+@@ -718,13 +788,32 @@ NTSTATUS SYSCALL_API NtFreeVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_
+     return status;
+ }
+ 
++/* The x64 state does not follow the x64 context classes once mapped onto ARM64 registers (the x87 registers
++ * and the EFlags extension live in integer registers, Lr is a control register), so both directions work on
++ * the full native context and copy or merge the classes the caller asked for. */
+ NTSTATUS SYSCALL_API NtGetContextThread( HANDLE handle, CONTEXT *context )
+ {
+-    ARM64_NT_CONTEXT arm_ctx = { .ContextFlags = ctx_flags_x64_to_arm( context->ContextFlags ) };
+-    NTSTATUS status = syscall_NtGetContextThread( handle, &arm_ctx );
++    ARM64_NT_CONTEXT arm_ctx = { .ContextFlags = CONTEXT_ARM64_FULL | (context->ContextFlags & exception_flags_mask) };
++    union ARM64EC_NT_XCONTEXT full;
++    ARM64EC_NT_CONTEXT *x64;
++    DWORD flags = context->ContextFlags;
++    NTSTATUS status;
+ 
+-    if (!status) context_arm_to_x64( (ARM64EC_NT_CONTEXT *)context, &arm_ctx );
+-    return status;
++    if (pKeepX64DebugRegisters && (flags & CONTEXT_AMD64_DEBUG_REGISTERS) == CONTEXT_AMD64_DEBUG_REGISTERS)
++        arm_ctx.ContextFlags |= CONTEXT_ARM64_DEBUG_REGISTERS;
++    if ((status = syscall_NtGetContextThread( handle, &arm_ctx ))) return status;
++    x64 = init_x64_xcontext( &full );
++    context_arm_to_x64_ex( x64, &arm_ctx );
++    /* without the emulator's they read 0 */
++    x64->ContextFlags |= flags & CONTEXT_AMD64_DEBUG_REGISTERS;
++    /* the current thread is in native code here: its x87 state is the emulator's */
++    if (handle == GetCurrentThread() && pGetX87State) pGetX87State( &x64->AMD64_Context.FltSave );
++    if (!(x64->ContextFlags & CONTEXT_AMD64_XSTATE & ~CONTEXT_AMD64)) flags &= ~(CONTEXT_AMD64_XSTATE & ~CONTEXT_AMD64);
++    if ((status = RtlCopyContext( context, flags, &x64->AMD64_Context ))) return status;
++    if (flags & (CONTEXT_AMD64_CONTROL | CONTEXT_AMD64_FLOATING_POINT) & ~CONTEXT_AMD64)
++        context->MxCsr = x64->AMD64_MxCsr_copy;
++    context->ContextFlags = (context->ContextFlags & ~exception_flags_mask) | (x64->ContextFlags & exception_flags_mask);
++    return STATUS_SUCCESS;
+ }
+ 
+ static void notify_map_view_of_section( HANDLE handle, void *addr, SIZE_T size, ULONG alloc,
+@@ -788,6 +877,10 @@ NTSTATUS SYSCALL_API NtProtectVirtualMemory( HANDLE process, PVOID *addr_ptr, SI
+ 
+     status = syscall_NtProtectVirtualMemory( process, addr_ptr, size_ptr, new_prot, old_prot );
+ 
++    /* Highball: the emulator may have made the page read-execute to see writes into translated code; the program
++     * gets back the protection it set itself (asked before the notification below updates what the emulator knows) */
++    if (!status && is_current && old_prot && pGuestProtection) *old_prot = pGuestProtection( *addr_ptr, *old_prot );
++
+     if (!is_current) send_cross_process_notification( process, CrossProcessPostVirtualProtect,
+                                                       *addr_ptr, *size_ptr, 2, new_prot, status );
+     else if (pNotifyMemoryProtect) pNotifyMemoryProtect( *addr_ptr, *size_ptr, new_prot, TRUE, status );
+@@ -796,6 +889,27 @@ NTSTATUS SYSCALL_API NtProtectVirtualMemory( HANDLE process, PVOID *addr_ptr, SI
+     return status;
+ }
+ 
++/* Highball: a page the emulator made read-execute to see writes into translated code reads back with the protection
++ * the program set itself, as on Windows, where no such step exists */
++NTSTATUS SYSCALL_API NtQueryVirtualMemory( HANDLE process, LPCVOID addr, MEMORY_INFORMATION_CLASS info_class,
++                                           PVOID buffer, SIZE_T len, SIZE_T *res_len )
++{
++    NTSTATUS status;
++
++    if (!enter_syscall_callback())
++        return syscall_NtQueryVirtualMemory( process, addr, info_class, buffer, len, res_len );
++
++    status = syscall_NtQueryVirtualMemory( process, addr, info_class, buffer, len, res_len );
++    if (!status && info_class == MemoryBasicInformation && len >= sizeof(MEMORY_BASIC_INFORMATION) &&
++        pGuestProtection && RtlIsCurrentProcess( process ))
++    {
++        MEMORY_BASIC_INFORMATION *info = buffer;
++        if (info->State == MEM_COMMIT) info->Protect = pGuestProtection( info->BaseAddress, info->Protect );
++    }
++    leave_syscall_callback();
++    return status;
++}
++
+ NTSTATUS SYSCALL_API NtQuerySystemInformation( SYSTEM_INFORMATION_CLASS class, void *info, ULONG size, ULONG *ret_size )
+ {
+     NTSTATUS status = syscall_NtQuerySystemInformation( class, info, size, ret_size );
+@@ -808,7 +922,23 @@ NTSTATUS SYSCALL_API NtRaiseException( EXCEPTION_RECORD *rec, CONTEXT *context,
+ {
+     ARM64_NT_CONTEXT arm_ctx;
+ 
+-    context_x64_to_arm( &arm_ctx, (ARM64EC_NT_CONTEXT *)context );
++    context_x64_to_arm_xstate( &arm_ctx, (ARM64EC_NT_CONTEXT *)context );
++    /* a debugger reads and sets the thread's debug registers at the event through the context the server keeps for
++     * it, which only brings back what it carries; one captured by native code (RtlRaiseException) has none yet */
++    if (pKeepX64DebugRegisters && NtCurrentTeb()->Peb->BeingDebugged &&
++        (arm_ctx.ContextFlags & CONTEXT_ARM64_DEBUG_REGISTERS) != CONTEXT_ARM64_DEBUG_REGISTERS)
++    {
++        ARM64_NT_CONTEXT debug = { .ContextFlags = CONTEXT_ARM64_DEBUG_REGISTERS };
++
++        if (!syscall_NtGetContextThread( GetCurrentThread(), &debug ))
++        {
++            memcpy( arm_ctx.Bcr, debug.Bcr, sizeof(arm_ctx.Bcr) );
++            memcpy( arm_ctx.Bvr, debug.Bvr, sizeof(arm_ctx.Bvr) );
++            memcpy( arm_ctx.Wcr, debug.Wcr, sizeof(arm_ctx.Wcr) );
++            memcpy( arm_ctx.Wvr, debug.Wvr, sizeof(arm_ctx.Wvr) );
++            arm_ctx.ContextFlags |= CONTEXT_ARM64_DEBUG_REGISTERS;
++        }
++    }
+     return syscall_NtRaiseException( rec, &arm_ctx, first_chance );
+ }
+ 
+@@ -834,9 +964,33 @@ NTSTATUS SYSCALL_API NtReadFile( HANDLE handle, HANDLE event, PIO_APC_ROUTINE ap
+ 
+ NTSTATUS SYSCALL_API NtSetContextThread( HANDLE handle, const CONTEXT *context )
+ {
++    static const DWORD full = (CONTEXT_AMD64_CONTROL | CONTEXT_AMD64_INTEGER | CONTEXT_AMD64_FLOATING_POINT) & ~CONTEXT_AMD64;
++    static const DWORD debug = CONTEXT_AMD64_DEBUG_REGISTERS & ~CONTEXT_AMD64;
+     ARM64_NT_CONTEXT arm_ctx;
++    DWORD flags = context->ContextFlags;
+ 
+-    context_x64_to_arm( &arm_ctx, (ARM64EC_NT_CONTEXT *)context );
++    /* The current thread's state is the frame of this very call, which the classes given update as they are; the
++     * debug registers map as they are too */
++    if ((flags & full) != full && (flags & ~(CONTEXT_AMD64 | exception_flags_mask)) != debug &&
++        handle != GetCurrentThread())
++    {
++        /* merge the classes given into the thread's full current state, see NtGetContextThread */
++        ARM64_NT_CONTEXT cur_arm = { .ContextFlags = CONTEXT_ARM64_FULL };
++        union ARM64EC_NT_XCONTEXT cur;
++        ARM64EC_NT_CONTEXT *x64;
++        NTSTATUS status;
++
++        if ((status = syscall_NtGetContextThread( handle, &cur_arm ))) return status;
++        x64 = init_x64_xcontext( &cur );
++        context_arm_to_x64_ex( x64, &cur_arm );
++        if (!(x64->ContextFlags & CONTEXT_AMD64_XSTATE & ~CONTEXT_AMD64)) flags &= ~(CONTEXT_AMD64_XSTATE & ~CONTEXT_AMD64);
++        if ((status = RtlCopyContext( &x64->AMD64_Context, flags, (CONTEXT *)context ))) return status;
++        if (flags & (CONTEXT_AMD64_CONTROL | CONTEXT_AMD64_FLOATING_POINT) & ~CONTEXT_AMD64)
++            x64->AMD64_MxCsr_copy = context->MxCsr;
++        context_x64_to_arm_xstate( &arm_ctx, x64 );
++    }
++    else context_x64_to_arm_xstate( &arm_ctx, (ARM64EC_NT_CONTEXT *)context );
++    x64_debug_registers_to_arm( &arm_ctx, context );
+     return syscall_NtSetContextThread( handle, &arm_ctx );
+ }
+ 
+@@ -922,14 +1076,23 @@ static NTSTATUS WINAPI LdrpGetX64Information( ULONG type, void *output, void *ex
+     case 0:
+     {
+         UINT64 fpcr, fpsr;
++        UINT mxcsr, masks;
+ 
+         __asm__ __volatile__( "mrs %0, fpcr; mrs %1, fpsr" : "=r" (fpcr), "=r" (fpsr) );
+-        *(UINT *)output = fpcsr_to_mxcsr( fpcr, fpsr );
++        mxcsr = fpcsr_to_mxcsr( fpcr, fpsr );
++        /* the exception masks are the emulator's, the rest is in FPCR and FPSR */
++        if (pGetX64Mxcsr && pGetX64Mxcsr( &masks )) mxcsr = (mxcsr & ~0x1f80) | (masks & 0x1f80);
++        *(UINT *)output = mxcsr;
+         return STATUS_SUCCESS;
+     }
+     case 2:
+-        *(UINT *)output = 0x27f;  /* hard-coded x87 control word */
++    {
++        XMM_SAVE_AREA32 fx = { .ControlWord = 0x27f };  /* the x64 default without an emulator */
++
++        if (pGetX87State) pGetX87State( &fx );
++        *(UINT *)output = fx.ControlWord;
+         return STATUS_SUCCESS;
++    }
+     default:
+         FIXME( "not implemented type %lu\n", type );
+         return STATUS_INVALID_PARAMETER;
+@@ -946,6 +1109,8 @@ static NTSTATUS WINAPI LdrpSetX64Information( ULONG type, ULONG_PTR input, void
+     case 0:
+     {
+         UINT64 fpcsr = mxcsr_to_fpcsr( input );
++        /* the emulator keeps the exception masks and arms them for x64 code; native code must not trap */
++        if (pSetX64Mxcsr && pSetX64Mxcsr( input )) fpcsr &= ~(UINT64)0x9f00;
+         __asm__ __volatile__( "msr fpcr, %0; msr fpsr, %1" :: "r" (fpcsr), "r" (fpcsr >> 32) );
+         return STATUS_SUCCESS;
+     }
+@@ -1265,7 +1430,8 @@ NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *orig_context )
+  */
+ void dispatch_emulation( ARM64_NT_CONTEXT *arm_ctx )
+ {
+-    context_arm_to_x64( get_arm64ec_cpu_area()->ContextAmd64, arm_ctx );
++    /* the CPU area's inline buffer has room for the extended context below the emulator stack */
++    context_arm_to_x64_ex( init_x64_xcontext( get_arm64ec_cpu_area()->ContextAmd64 ), arm_ctx );
+     pBeginSimulation();
+ }
+ __ASM_GLOBAL_FUNC( "#KiUserEmulationDispatcher",
+@@ -1295,10 +1461,12 @@ static void dispatch_syscall( ARM64_NT_CONTEXT *context )
+ }
+ 
+ 
+-static void * __attribute__((used)) prepare_exception_arm64ec( EXCEPTION_RECORD *rec, ARM64EC_NT_CONTEXT *context, ARM64_NT_CONTEXT *arm_ctx )
++static void * __attribute__((used)) prepare_exception_arm64ec( EXCEPTION_RECORD *rec, union ARM64EC_NT_XCONTEXT *xcontext, ARM64_NT_CONTEXT *arm_ctx )
+ {
++    ARM64EC_NT_CONTEXT *context = &xcontext->context;
++
+     if (rec->ExceptionCode == STATUS_EMULATION_SYSCALL) dispatch_syscall( arm_ctx );
+-    context_arm_to_x64( context, arm_ctx );
++    context_arm_to_x64_ex( init_x64_xcontext( xcontext ), arm_ctx );
+     if (pResetToConsistentState) pResetToConsistentState( rec, &context->AMD64_Context, arm_ctx );
+     /* call x64 dispatcher if the thunk or the function pointer was modified */
+     if (pWow64PrepareForException || memcmp( KiUserExceptionDispatcher_thunk, KiUserExceptionDispatcher_orig,
+@@ -1314,12 +1482,12 @@ void __attribute__((naked)) KiUserExceptionDispatcher( EXCEPTION_RECORD *rec, CO
+ {
+     asm( ".seh_proc \"#KiUserExceptionDispatcher\"\n\t"
+          ".seh_context\n\t"
+-         "sub sp, sp, #0x4d0\n\t"       /* sizeof(ARM64EC_NT_CONTEXT) */
+-         ".seh_stackalloc 0x4d0\n\t"
++         "sub sp, sp, #0x800\n\t"       /* sizeof(union ARM64EC_NT_XCONTEXT) */
++         ".seh_stackalloc 0x800\n\t"
+          ".seh_endprologue\n\t"
+-         "add x0, sp, #0x3b0+0x4d0\n\t" /* rec */
++         "add x0, sp, #0x3b0+0x800\n\t" /* rec */
+          "mov x1, sp\n\t"               /* context */
+-         "add x2, sp, #0x4d0\n\t"       /* arm_ctx (context + 1) */
++         "add x2, sp, #0x800\n\t"       /* arm_ctx (above the context) */
+          "bl \"#prepare_exception_arm64ec\"\n\t"
+          "cbz x0, 1f\n\t"
+          /* bypass exit thunk to avoid messing up the stack */
+@@ -1327,7 +1495,7 @@ void __attribute__((naked)) KiUserExceptionDispatcher( EXCEPTION_RECORD *rec, CO
+          "ldr x16, [x16, #:lo12:__os_arm64x_dispatch_call_no_redirect]\n\t"
+          "mov x9, x0\n\t"
+          "blr x16\n"
+-         "1:\tadd x0, sp, #0x3b0+0x4d0\n\t" /* rec */
++         "1:\tadd x0, sp, #0x3b0+0x800\n\t" /* rec */
+          "mov x1, sp\n\t"                   /* context */
+          "bl #dispatch_exception\n\t"
+          "brk #1\n\t"
+@@ -1342,11 +1510,12 @@ static void __attribute__((used)) dispatch_apc( void (CALLBACK *func)(ULONG_PTR,
+                                                 ULONG_PTR arg1, ULONG_PTR arg2, ULONG_PTR arg3,
+                                                 BOOLEAN alertable, ARM64_NT_CONTEXT *arm_ctx )
+ {
+-    ARM64EC_NT_CONTEXT context;
++    union ARM64EC_NT_XCONTEXT xcontext;
++    ARM64EC_NT_CONTEXT *context = init_x64_xcontext( &xcontext );
+ 
+-    context_arm_to_x64( &context, arm_ctx );
+-    func( arg1, arg2, arg3, &context.AMD64_Context );
+-    NtContinue( &context.AMD64_Context, alertable );
++    context_arm_to_x64_ex( context, arm_ctx );
++    func( arg1, arg2, arg3, &context->AMD64_Context );
++    NtContinue( &context->AMD64_Context, alertable );
+ }
+ __ASM_GLOBAL_FUNC( "#KiUserApcDispatcher",
+                    ".seh_context\n\t"
+@@ -1395,6 +1564,11 @@ BOOLEAN WINAPI RtlIsEcCode( ULONG_PTR ptr )
+ {
+     const UINT64 *map = (const UINT64 *)NtCurrentTeb()->Peb->EcCodeBitMap;
+     ULONG_PTR page = ptr / page_size;
++
++    /* Highball: the map covers the user address space only (unix/virtual.c's address_space_limit). Above it no
++     * address is EC code, as on Windows; reading the map there faulted, and when the unwinder met a garbage return
++     * address that fault was dispatched through the same unwind and faulted again until the stack ran out. */
++    if (ptr >= 0x7fffffff0000) return FALSE;
+     return (map[page / 64] >> (page & 63)) & 1;
+ }
+ 
+@@ -1421,12 +1595,21 @@ static void __attribute__((used)) unwind_entry_thunk( CONTEXT *context )
+ /* capture context information; helper for RtlCaptureContext */
+ static void __attribute__((used)) capture_context( CONTEXT *context, UINT cpsr, UINT fpcr, UINT fpsr )
+ {
+-    context->ContextFlags = CONTEXT_AMD64_FULL;
++    /* what x64 Windows reports; the x87 state belongs to the emulator */
++    context->ContextFlags = CONTEXT_AMD64_FULL | CONTEXT_AMD64_SEGMENTS;
++    context->SegCs = 0x33;
++    context->SegDs = 0x2b;
++    context->SegEs = 0x2b;
++    context->SegFs = 0x53;
++    context->SegGs = 0x2b;
++    context->SegSs = 0x2b;
+     context->EFlags = cpsr_to_eflags( cpsr );
+     context->MxCsr = fpcsr_to_mxcsr( fpcr, fpsr );
+     context->FltSave.ControlWord = 0x27f;
+     context->FltSave.StatusWord = 0;
++    context->FltSave.TagWord = 0;
+     context->FltSave.MxCsr = context->MxCsr;
++    if (pGetX87State) pGetX87State( &context->FltSave );
+     unwind_entry_thunk( context );
+ }
+ 
+@@ -1485,6 +1668,12 @@ static int __attribute__((used)) do_setjmpex( _JUMP_BUFFER *buf, UINT fpcr, UINT
+ 
+     buf->MxCsr = fpcsr_to_mxcsr( fpcr, fpsr );
+     buf->FpCsr = 0x27f;
++    if (pGetX87State)
++    {
++        XMM_SAVE_AREA32 fx = { .ControlWord = 0x27f };
++        pGetX87State( &fx );
++        buf->FpCsr = fx.ControlWord;
++    }
+ 
+     context.Rbx = buf->Rbx;
+     context.Rsp = buf->Rsp;
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+index d44b0e7..c975d43 100644
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -69,7 +69,9 @@ WINE_DEFAULT_DEBUG_CHANNEL(seh);
+ 
+ struct arm64_thread_data
+ {
+-    BOOL suspend_pending;
++    BOOL    suspend_pending;
++    BOOL    x64_debug_pending;  /* x64_debug changed from elsewhere, the emulator has yet to get it */
++    ULONG64 x64_debug[5];       /* an ARM64EC thread's x64 Dr0-Dr3 and Dr7 */
+ };
+ 
+ C_ASSERT( sizeof(struct arm64_thread_data) <= sizeof(((struct teb_data *)0)->cpu_data) );
+@@ -79,6 +81,89 @@ static inline struct arm64_thread_data *arm64_thread_data( struct thread_data *d
+     return (struct arm64_thread_data *)get_teb_data(data)->cpu_data;
+ }
+ 
++/* An ARM64EC thread's x64 debug registers. The emulator implements them while the thread runs x64 code: it takes
++ * them from the context it is entered with and reports them in the contexts it builds. This side keeps them for the
++ * thread (x64_debug), so that the contexts it reports carry them, and takes the ones a context hands over (the
++ * thread's own SetThreadContext and NtContinue, another thread or process and a debugger through the server): those
++ * are pending until the emulator gets them with the next context it is entered with. A thread that goes back to x64
++ * code through native code instead gets there by the doorbell, which makes the emulator stop at its next block start
++ * and come back through a context. Contexts carry them in the breakpoint registers, tagged in Bcr[7] (see
++ * dlls/ntdll/unwind.h): Bvr[0-3] Dr0-Dr3, Bvr[4] Dr6, Bvr[5] Dr7. */
++#define ARM64EC_X64_DEBUG_TAG      0x52443436  /* "64DR" */
++#define ARM64EC_X64_DEBUG_DOORBELL 1           /* a suspend rings ~0 */
++
++static inline BOOL is_x64_debug_context( const CONTEXT *context )
++{
++    return (context->ContextFlags & CONTEXT_DEBUG_REGISTERS) == CONTEXT_DEBUG_REGISTERS &&
++           context->Bcr[7] == ARM64EC_X64_DEBUG_TAG;
++}
++
++/* They read back as x86-64 Windows reports them: as they were set (what the kernel keeps of them) until the thread
++ * runs with them, then as the processor gives them back, Dr7 with bit 10 set and Dr6 with the bits x86 reads as 1, as
++ * in the contexts the emulator builds. */
++static void x64_debug_to_context( struct thread_data *data, CONTEXT *context )
++{
++    struct arm64_thread_data *thread_data = arm64_thread_data( data );
++    const ULONG64 *dr = thread_data->x64_debug;
++
++    if (!is_arm64ec()) return;
++    context->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
++    memset( context->Bcr, 0, sizeof(context->Bcr) );
++    memset( context->Bvr, 0, sizeof(context->Bvr) );
++    memset( context->Wcr, 0, sizeof(context->Wcr) );
++    memset( context->Wvr, 0, sizeof(context->Wvr) );
++    memcpy( context->Bvr, dr, 4 * sizeof(dr[0]) );
++    context->Bvr[5] = dr[4];
++    if (!thread_data->x64_debug_pending && (dr[4] & 0x355))
++    {
++        context->Bvr[4] = 0xffff0ff0;
++        context->Bvr[5] |= 0x400;
++    }
++    context->Bcr[7] = ARM64EC_X64_DEBUG_TAG;
++}
++
++static void x64_debug_ring( struct thread_data *data )
++{
++    CHPE_V2_CPU_AREA_INFO *cpu_area = data->teb->ChpeV2CpuAreaInfo;
++
++    if (!arm64_thread_data( data )->x64_debug_pending || !cpu_area || !cpu_area->SuspendDoorbell) return;
++    InterlockedCompareExchange( (LONG *)cpu_area->SuspendDoorbell, ARM64EC_X64_DEBUG_DOORBELL, 0 );
++}
++
++/* x64 debug registers a context hands over: changed ones are pending for the emulator (Dr7 bit 10 only tells whether
++ * the thread ran with them) */
++static void x64_debug_from_context( struct thread_data *data, const CONTEXT *context )
++{
++    struct arm64_thread_data *thread_data = arm64_thread_data( data );
++
++    if (!is_x64_debug_context( context )) return;
++    if (!memcmp( thread_data->x64_debug, context->Bvr, 4 * sizeof(context->Bvr[0]) ) &&
++        !((thread_data->x64_debug[4] ^ context->Bvr[5]) & ~(ULONG64)0x400)) return;
++    memcpy( thread_data->x64_debug, context->Bvr, 4 * sizeof(context->Bvr[0]) );
++    thread_data->x64_debug[4] = context->Bvr[5];
++    thread_data->x64_debug_pending = TRUE;
++    x64_debug_ring( data );
++}
++
++/* before a context of the current thread is applied: the x64 debug registers were taken care of */
++static inline void x64_debug_strip( CONTEXT *context )
++{
++    if (is_x64_debug_context( context )) context->ContextFlags &= ~(CONTEXT_DEBUG_REGISTERS & ~CONTEXT_ARM64);
++}
++
++/* the context the emulator is entered with gets pending x64 debug registers */
++static void x64_debug_to_emulator( struct thread_data *data, CONTEXT *context )
++{
++    struct arm64_thread_data *thread_data = arm64_thread_data( data );
++    CHPE_V2_CPU_AREA_INFO *cpu_area = data->teb->ChpeV2CpuAreaInfo;
++
++    if (!thread_data->x64_debug_pending) return;
++    thread_data->x64_debug_pending = FALSE;
++    x64_debug_to_context( data, context );
++    if (cpu_area->SuspendDoorbell)
++        InterlockedCompareExchange( (LONG *)cpu_area->SuspendDoorbell, 0, ARM64EC_X64_DEBUG_DOORBELL );
++}
++
+ /***********************************************************************
+  * signal context platform-specific definitions
+  */
+@@ -392,6 +477,7 @@ static void restore_context( struct thread_data *data, const CONTEXT *context, u
+         data->teb->ChpeV2CpuAreaInfo->InSimulation = 1;
+         *user_context = *context;
+         user_context->ContextFlags = CONTEXT_FULL;
++        x64_debug_to_emulator( data, user_context );
+         SP_sig(sigcontext) = (ULONG_PTR)user_context;
+         PC_sig(sigcontext) = (ULONG_PTR)pKiUserEmulationDispatcher;
+     }
+@@ -421,13 +507,22 @@ NTSTATUS signal_set_full_context( CONTEXT *context )
+     CHPE_V2_CPU_AREA_INFO *cpu_area = data->teb->ChpeV2CpuAreaInfo;
+     NTSTATUS status;
+ 
++    /* x64 debug registers in a context the thread continues with: the emulator's own when it stopped in x64 code,
++     * a debugger's after a debug event; while some are pending the emulator has yet to get them, and reports
++     * older ones */
++    if (!arm64_data->x64_debug_pending) x64_debug_from_context( data, context );
++    x64_debug_strip( context );
++
+     if (arm64_data->suspend_pending && !cpu_area->InSyscallCallback && !cpu_area->InSimulation)
+     {
+         sigset_t old_set;
+         pthread_sigmask( SIG_BLOCK, &server_block_set, &old_set );
+         *cpu_area->SuspendDoorbell = 0;
+         arm64_data->suspend_pending = FALSE;
++        x64_debug_to_context( data, context );
+         wait_suspend( context );
++        x64_debug_from_context( data, context );
++        x64_debug_strip( context );
+         status = NtSetContextThread( GetCurrentThread(), context );
+         pthread_sigmask( SIG_SETMASK, &old_set, NULL );
+     }
+@@ -435,6 +530,7 @@ NTSTATUS signal_set_full_context( CONTEXT *context )
+ 
+     if (!status && (context->ContextFlags & CONTEXT_INTEGER) == CONTEXT_INTEGER)
+         frame->restore_flags |= CONTEXT_INTEGER;
++    x64_debug_ring( data );
+     return status;
+ }
+ 
+@@ -467,9 +563,11 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
+     struct syscall_frame *frame = get_syscall_frame( data );
+     NTSTATUS ret = STATUS_SUCCESS;
+     BOOL self = (handle == GetCurrentThread());
++    BOOL x64_debug = is_x64_debug_context( context );
+     DWORD flags = context->ContextFlags & ~CONTEXT_ARM64;
+ 
+     if (self && !frame) return STATUS_ACCESS_DENIED;
++    if (x64_debug) flags &= ~CONTEXT_DEBUG_REGISTERS;  /* the emulator's, see x64_debug_from_context */
+     if (self && (flags & CONTEXT_DEBUG_REGISTERS)) self = FALSE;
+ 
+     if (!self)
+@@ -477,6 +575,7 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
+         ret = set_thread_context( handle, context, &self, IMAGE_FILE_MACHINE_ARM64 );
+         if (ret || !self) return ret;
+     }
++    x64_debug_from_context( data, context );
+ 
+     if (flags & CONTEXT_INTEGER)
+     {
+@@ -556,7 +655,11 @@ NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
+         context->X[18] = frame->x[18];
+         context->ContextFlags |= CONTEXT_ARM64_X18;
+     }
+-    if (needed_flags & CONTEXT_DEBUG_REGISTERS) FIXME( "debug registers not supported\n" );
++    if (needed_flags & CONTEXT_DEBUG_REGISTERS)
++    {
++        if (is_arm64ec()) x64_debug_to_context( data, context );
++        else FIXME( "debug registers not supported\n" );
++    }
+     set_context_exception_reporting_flags( &context->ContextFlags, CONTEXT_SERVICE_ACTIVE );
+     return STATUS_SUCCESS;
+ }
+@@ -828,7 +931,11 @@ static void setup_raise_exception( struct thread_data *data, ucontext_t *sigcont
+ 
+     if (!chpe || !chpe->InSimulation)
+     {
+-        NTSTATUS status = send_debug_event( data, rec, context, TRUE );
++        NTSTATUS status;
++
++        x64_debug_to_context( data, context );
++        status = send_debug_event( data, rec, context, TRUE );
++        x64_debug_from_context( data, context );
+         if (status == DBG_CONTINUE || status == DBG_EXCEPTION_HANDLED)
+         {
+             restore_context( data, context, sigcontext );
+@@ -1546,15 +1653,20 @@ static void usr1_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+     else if (is_inside_syscall( data, SP_sig(sigcontext) ))
+     {
+         context.ContextFlags = CONTEXT_FULL | CONTEXT_ARM64_X18 | CONTEXT_EXCEPTION_REQUEST;
++        if (is_arm64ec()) context.ContextFlags |= CONTEXT_DEBUG_REGISTERS;
+         NtGetContextThread( GetCurrentThread(), &context );
+         wait_suspend( &context );
++        x64_debug_from_context( data, &context );
++        x64_debug_strip( &context );
+         NtSetContextThread( GetCurrentThread(), &context );
+     }
+     else
+     {
+         save_context( &context, sigcontext );
+         context.ContextFlags |= CONTEXT_EXCEPTION_REPORTING;
++        x64_debug_to_context( data, &context );
+         wait_suspend( &context );
++        x64_debug_from_context( data, &context );
+         restore_context( data, &context, sigcontext );
+         return;
+     }
+@@ -1588,6 +1700,7 @@ static void usr2_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+         data->teb->ChpeV2CpuAreaInfo->InSimulation = 1;
+         user_context->ContextFlags = CONTEXT_FULL;
+         NtGetContextThread( GetCurrentThread(), user_context );
++        x64_debug_to_emulator( data, user_context );
+         SP_sig(sigcontext) = (ULONG_PTR)user_context;
+         PC_sig(sigcontext) = (ULONG_PTR)pKiUserEmulationDispatcher;
+     }
+@@ -1746,7 +1859,9 @@ void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, TEB *teb )
+     if (data->suspend)
+     {
+         context.ContextFlags |= CONTEXT_EXCEPTION_REPORTING | CONTEXT_EXCEPTION_ACTIVE;
++        x64_debug_to_context( data, &context );
+         wait_suspend( &context );
++        x64_debug_from_context( data, &context );  /* rung once the emulator knows the thread */
+     }
+ 
+     ctx = (CONTEXT *)((ULONG_PTR)context.Sp & ~15) - 1;
+diff --git a/dlls/ntdll/unwind.h b/dlls/ntdll/unwind.h
+index 1852708..8b15904 100644
+--- a/dlls/ntdll/unwind.h
++++ b/dlls/ntdll/unwind.h
+@@ -31,6 +31,31 @@
+ static const ULONG exception_flags_mask = CONTEXT_EXCEPTION_ACTIVE |
+     CONTEXT_SERVICE_ACTIVE | CONTEXT_EXCEPTION_REQUEST | CONTEXT_EXCEPTION_REPORTING;
+ 
++/* x86-64 state that has no place in the ARM64EC register mapping (EFlags beyond NZCV and TF, the x87 control,
++ * status and tag words, the full MXCSR, the upper halves of the YMM registers) travels in registers ARM64EC code
++ * never uses, so it survives every native context path (signal frames, NtContinue, the wineserver):
++ *   X13     = FCW | FSW << 16 | abridged FTW << 32 | FOP << 40
++ *   X14     = MXCSR | EFlags << 32
++ *   X28     = ARM64EC_X64_STATE_MARKER | ARM64EC_X64_STATE_* flags
++ *   V16-V31 = YMM0-15 bits 128-255 (FEX's CONTEXT_ARM64_FEX_YMMSTATE flags them where context flags survive)
++ * The emulator packs and unpacks the same layout. An x64 context built from a native context that carries it
++ * gets ARM64EC_X64_STATE_TAG in FltSave's software-available bytes, which tells the emulator that the EFlags,
++ * x87 and MXCSR fields are the thread's real state. */
++#define CONTEXT_ARM64_FEX_YMMSTATE (CONTEXT_ARM64 | 0x00000040)
++#define ARM64EC_X64_STATE_MARKER   0x4842583600000000ull
++#define ARM64EC_X64_STATE_MASK     0xffffffff00000000ull
++#define ARM64EC_X64_STATE_X87      0x1
++#define ARM64EC_X64_STATE_YMM      0x2
++#define ARM64EC_X64_STATE_TAG      0x6574617473343678ull  /* "x64state" */
++#define ARM64EC_X64_STATE_TAG_POS  88                      /* in AMD64_XSAVE_FORMAT_Reserved4: FltSave bytes 504-511 */
++
++/* The x64 debug registers travel in the ARM64 context's breakpoint registers, which nothing uses on this host:
++ * Bvr[0-3] Dr0-Dr3, Bvr[4] Dr6, Bvr[5] Dr7, Bcr[7] the tag. The emulator owns them (it compiles a thread's
++ * breakpoints into its code) and packs them into every context it builds; a context an x64 program sets goes
++ * the other way. CONTEXT_ARM64_DEBUG_REGISTERS says the block is present, the tag that it holds x64 registers. */
++#define ARM64EC_X64_DEBUG_TAG      0x52443436                /* "64DR" */
++#define EFLAGS_FROM_CPSR           0x09c1                  /* CF ZF SF TF OF */
++
+ static inline ULONG ctx_flags_x64_to_arm( ULONG flags )
+ {
+     ULONG ret = CONTEXT_ARM64 | (flags & exception_flags_mask);
+@@ -39,6 +64,8 @@ static inline ULONG ctx_flags_x64_to_arm( ULONG flags )
+     if (flags & CONTEXT_AMD64_CONTROL) ret |= CONTEXT_ARM64_CONTROL;
+     if (flags & CONTEXT_AMD64_INTEGER) ret |= CONTEXT_ARM64_INTEGER;
+     if (flags & CONTEXT_AMD64_FLOATING_POINT) ret |= CONTEXT_ARM64_FLOATING_POINT;
++    if ((flags & 0x40) == 0x40) ret |= CONTEXT_ARM64_FEX_YMMSTATE;  /* CONTEXT_AMD64_XSTATE */
++    if (flags & CONTEXT_AMD64_DEBUG_REGISTERS) ret |= CONTEXT_ARM64_DEBUG_REGISTERS;
+     return ret;
+ }
+ 
+@@ -53,6 +80,24 @@ static inline ULONG ctx_flags_arm_to_x64( ULONG flags )
+     return ret;
+ }
+ 
++static inline BOOL arm64ec_x64_state( const ARM64_NT_CONTEXT *arm_ctx, ULONG64 flag )
++{
++    return (arm_ctx->X28 & ARM64EC_X64_STATE_MASK) == ARM64EC_X64_STATE_MARKER && (arm_ctx->X28 & flag);
++}
++
++/* the YMM upper halves of an x64 context with CONTEXT_AMD64_XSTATE, NULL if absent or in their initial state */
++static inline const M128A *arm64ec_ymm_high( const ARM64EC_NT_CONTEXT *ec_ctx )
++{
++    const CONTEXT_EX *xctx = (const CONTEXT_EX *)(ec_ctx + 1);
++    const XSTATE *xs;
++
++    if (xctx->XState.Length < sizeof(XSTATE)) return NULL;
++    xs = (const XSTATE *)((const char *)xctx + xctx->XState.Offset);
++    if (xs->CompactionMask) return NULL;  /* only the standard form is created for these contexts */
++    if (!(xs->Mask & (1 << XSTATE_AVX))) return NULL;
++    return (const M128A *)&xs->YmmContext;
++}
++
+ static inline UINT eflags_to_cpsr( UINT eflags )
+ {
+     UINT ret = 0;
+@@ -169,6 +214,37 @@ static inline void context_x64_to_arm( ARM64_NT_CONTEXT *arm_ctx, const ARM64EC_
+     fpcsr = mxcsr_to_fpcsr( ec_ctx->AMD64_MxCsr );
+     arm_ctx->Fpcr = fpcsr;
+     arm_ctx->Fpsr = fpcsr >> 32;
++
++    arm_ctx->X13 = ec_ctx->AMD64_ControlWord | (DWORD64)ec_ctx->AMD64_StatusWord << 16 |
++                   (DWORD64)ec_ctx->AMD64_TagWord << 32 | (DWORD64)(ec_ctx->AMD64_ErrorOpcode & 0x7ff) << 40;
++    arm_ctx->X14 = ec_ctx->AMD64_MxCsr | (DWORD64)ec_ctx->AMD64_EFlags << 32;
++    arm_ctx->X28 = ARM64EC_X64_STATE_MARKER | ARM64EC_X64_STATE_X87;
++
++    if ((ec_ctx->ContextFlags & CONTEXT_AMD64_DEBUG_REGISTERS) == CONTEXT_AMD64_DEBUG_REGISTERS)
++    {
++        arm_ctx->Bvr[0] = ec_ctx->AMD64_Dr0;
++        arm_ctx->Bvr[1] = ec_ctx->AMD64_Dr1;
++        arm_ctx->Bvr[2] = ec_ctx->AMD64_Dr2;
++        arm_ctx->Bvr[3] = ec_ctx->AMD64_Dr3;
++        arm_ctx->Bvr[4] = ec_ctx->AMD64_Dr6;
++        arm_ctx->Bvr[5] = ec_ctx->AMD64_Dr7;
++        arm_ctx->Bcr[7] = ARM64EC_X64_DEBUG_TAG;
++    }
++}
++
++/* same, also taking the YMM upper halves from the CONTEXT_EX of a context with CONTEXT_AMD64_XSTATE; only for
++ * contexts that come from the x64 API, where that flag guarantees a CONTEXT_EX */
++static inline void context_x64_to_arm_xstate( ARM64_NT_CONTEXT *arm_ctx, const ARM64EC_NT_CONTEXT *ec_ctx )
++{
++    context_x64_to_arm( arm_ctx, ec_ctx );
++    if ((ec_ctx->ContextFlags & CONTEXT_AMD64_XSTATE) == CONTEXT_AMD64_XSTATE)
++    {
++        const M128A *ymm = arm64ec_ymm_high( ec_ctx );
++        /* absent from the mask means the initial state, zeros, which context_x64_to_arm left */
++        if (ymm) memcpy( arm_ctx->V + 16, ymm, 16 * sizeof(*ymm) );
++        arm_ctx->ContextFlags |= CONTEXT_ARM64_FEX_YMMSTATE;
++        arm_ctx->X28 |= ARM64EC_X64_STATE_YMM;
++    }
+ }
+ 
+ static inline void context_arm_to_x64( ARM64EC_NT_CONTEXT *ec_ctx, const ARM64_NT_CONTEXT *arm_ctx )
+@@ -219,6 +295,60 @@ static inline void context_arm_to_x64( ARM64EC_NT_CONTEXT *ec_ctx, const ARM64_N
+     ec_ctx->X17_3 = arm_ctx->X17 >> 48;
+ 
+     memcpy( ec_ctx->V, arm_ctx->V, sizeof(ec_ctx->V) );
++
++    if (arm64ec_x64_state( arm_ctx, ARM64EC_X64_STATE_X87 ))
++    {
++        DWORD eflags = arm_ctx->X14 >> 32;
++
++        ec_ctx->AMD64_ControlWord = arm_ctx->X13;
++        ec_ctx->AMD64_StatusWord  = arm_ctx->X13 >> 16;
++        ec_ctx->AMD64_TagWord     = arm_ctx->X13 >> 32;
++        ec_ctx->AMD64_ErrorOpcode = (arm_ctx->X13 >> 40) & 0x7ff;
++        /* the MXCSR control bits from the extension (DAZ has no FPCR bit on every host), the status flags from FPSR,
++         * where they live: the flag of a trapping SSE exception is added there after the state was packed */
++        ec_ctx->AMD64_MxCsr = ec_ctx->AMD64_MxCsr_copy = ((DWORD)arm_ctx->X14 & ~0x3f) |
++                                                         (fpcsr_to_mxcsr( arm_ctx->Fpcr, arm_ctx->Fpsr ) & 0x3f);
++        /* NZCV and SS are authoritative for the flags they map, the rest comes from the extension */
++        ec_ctx->AMD64_EFlags = (eflags & ~EFLAGS_FROM_CPSR) | (ec_ctx->AMD64_EFlags & EFLAGS_FROM_CPSR) | 2;
++        *(ULONG64 *)&ec_ctx->AMD64_XSAVE_FORMAT_Reserved4[ARM64EC_X64_STATE_TAG_POS] = ARM64EC_X64_STATE_TAG;
++    }
++    else ec_ctx->AMD64_ControlWord = 0x27f;  /* the x64 default; the state of native code */
++
++    if ((arm_ctx->ContextFlags & CONTEXT_ARM64_DEBUG_REGISTERS) == CONTEXT_ARM64_DEBUG_REGISTERS)
++    {
++        ec_ctx->ContextFlags |= CONTEXT_AMD64_DEBUG_REGISTERS;
++        if (arm_ctx->Bcr[7] == ARM64EC_X64_DEBUG_TAG)
++        {
++            ec_ctx->AMD64_Dr0 = arm_ctx->Bvr[0];
++            ec_ctx->AMD64_Dr1 = arm_ctx->Bvr[1];
++            ec_ctx->AMD64_Dr2 = arm_ctx->Bvr[2];
++            ec_ctx->AMD64_Dr3 = arm_ctx->Bvr[3];
++            ec_ctx->AMD64_Dr6 = arm_ctx->Bvr[4];
++            ec_ctx->AMD64_Dr7 = arm_ctx->Bvr[5];
++        }
++    }
++}
++
++/* same, for an x64 context initialized with a CONTEXT_EX (RtlInitializeExtendedContext with
++ * CONTEXT_AMD64_XSTATE): also sets CONTEXT_AMD64_XSTATE and the YMM upper halves */
++static inline void context_arm_to_x64_xstate( ARM64EC_NT_CONTEXT *ec_ctx, const ARM64_NT_CONTEXT *arm_ctx )
++{
++    CONTEXT_EX *xctx = (CONTEXT_EX *)(ec_ctx + 1);
++    XSTATE *xs = (XSTATE *)((char *)xctx + xctx->XState.Offset);
++
++    context_arm_to_x64( ec_ctx, arm_ctx );
++    ec_ctx->ContextFlags |= CONTEXT_AMD64_XSTATE;
++    if ((arm_ctx->ContextFlags & CONTEXT_ARM64_FEX_YMMSTATE) == CONTEXT_ARM64_FEX_YMMSTATE ||
++        arm64ec_x64_state( arm_ctx, ARM64EC_X64_STATE_YMM ))
++    {
++        xs->Mask |= 1 << XSTATE_AVX;
++        memcpy( &xs->YmmContext, arm_ctx->V + 16, sizeof(xs->YmmContext) );
++    }
++    else
++    {
++        xs->Mask &= ~(1 << XSTATE_AVX);
++        memset( &xs->YmmContext, 0, sizeof(xs->YmmContext) );  /* the initial state, for whoever reads it */
++    }
+ }
+ 
+ #endif /* __aarch64__ || __arm64ec__ */
+diff --git a/server/thread.c b/server/thread.c
+index 88d264f..c779b1b 100644
+--- a/server/thread.c
++++ b/server/thread.c
+@@ -124,7 +124,13 @@ struct context
+ #define CTX_WOW     1  /* context if thread is inside WoW */
+ 
+ /* flags for registers that always need to be set from the server side */
++#if defined(__i386__) || defined(__x86_64__)
+ static const unsigned int system_flags = SERVER_CTX_DEBUG_REGISTERS;
++#else
++/* the server reaches no debug registers on other hosts (see get_thread_context): they travel with the context the
++ * thread reports, like the other registers (an ARM64EC thread's x64 debug registers, which its emulator keeps) */
++static const unsigned int system_flags = 0;
++#endif
+ 
+ static void context_dump( struct object *obj, int verbose );
+ static struct object *context_get_sync( struct object *obj );

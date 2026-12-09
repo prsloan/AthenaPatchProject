@@ -1,0 +1,45 @@
+From c824a2501a0b1fac7460faf44e5781a7b4b393e9 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 19:26:07 -0800
+Subject: [PATCH] Lower attachment-less render pass cap from 2^34 to 2^28
+ pixel-layers
+
+Highball 0011 capped attachment-less render passes (vkd3d-proton's 16384x16384x2048 D3D12 UAV-only passes) at width x height x layers <= 2^34 to avoid Apple GPU Internal Error 0000010d. At 16384x16384 that still leaves 64 layers, which causes Apple's AGX driver to grow its per-context internal tiling buffers from ~2.4 MiB to 7,552 MiB (2,176 + 3,072 + 2,304.03 MiB) and keep them wired until process exit. In Flight Simulator 2024, two overlapping contexts hold 14.75 GiB of unmapped graphics footprint (plus ~1.64 GiB of 512 KiB TVB heap blocks), none of it reported by MTLDevice.currentAllocatedSize.
+
+Tighten the cap to 2^28 and include defaultRasterSampleCount (MSAA shrinks AGX tile size). At 16384x16384x1 the AGX graphics allocation drops from 7,637 MB to 122 MB per context (~62x smaller), while smaller layered UAV passes (up to 512x512x512 or 1024x1024x256) remain untouched. Passes with any color, depth or stencil attachment are unchanged.
+---
+ MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index d9ae6df..31da276 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -829,16 +829,19 @@ void MVKCommandEncoder::beginMetalRenderPass(MVKCommandUse cmdUse) {
+ 
+ 	// A render pass without attachments, sized at the device maximums (vkd3d-proton renders D3D12 UAV-only draws in a
+ 	// 16384x16384 pass of 2048 layers), fails on Apple GPUs: the command buffer ends with "Internal Error
+-	// (0000010d:Internal Error)" without running. A Metal-only test fails from 256-512 layers at 16384x16384 on an
+-	// M1 Pro and at 2048 layers on an M4, and works with one layer, so width x height x layers is kept within 2^34 by
+-	// lowering the layer count. Only shaders that write a render target array index of that many layers need them.
++	// (0000010d:Internal Error)" without running. Highball 0011 capped width x height x layers at 2^34 (16384x16384x64),
++	// which runs but makes Apple's AGX driver permanently wire 7.375 GiB per in-flight render context (2,176 + 3,072 +
++	// 2,304 MiB, 14.75 GiB across two contexts in MSFS 2024, plus ~1.6 GiB of 512 KiB TVB heap blocks), invisible to
++	// MTLDevice.currentAllocatedSize. Keeping width x height x samples x layers within 2^28 (16384x16384x1) drops those
++	// AGX tiling buffers to ~122 MiB per context while preserving layered UAV passes up to 512x512x512.
+ 	if ( !mtlRPDesc.depthAttachment.texture && !mtlRPDesc.stencilAttachment.texture && mtlRPDesc.renderTargetArrayLength > 1 ) {
+ 		bool hasColor = false;
+ 		for (uint32_t caIdx = 0; caIdx < kMVKMaxColorAttachmentCount && !hasColor; caIdx++) {
+ 			hasColor = mtlRPDesc.colorAttachments[caIdx].texture != nil;
+ 		}
+-		const uint64_t maxPixelLayers = 1ull << 34;
+-		uint64_t pixels = (uint64_t)mtlRPDesc.renderTargetWidth * (uint64_t)mtlRPDesc.renderTargetHeight;
++		const uint64_t maxPixelLayers = 1ull << 28;
++		uint64_t samples = std::max<uint64_t>(1, mtlRPDesc.defaultRasterSampleCount);
++		uint64_t pixels = (uint64_t)mtlRPDesc.renderTargetWidth * (uint64_t)mtlRPDesc.renderTargetHeight * samples;
+ 		if ( !hasColor && pixels && pixels * mtlRPDesc.renderTargetArrayLength > maxPixelLayers ) {
+ 			mtlRPDesc.renderTargetArrayLength = (NSUInteger)std::max<uint64_t>(1, maxPixelLayers / pixels);
+ 		}
+-- 
+2.56.0
+

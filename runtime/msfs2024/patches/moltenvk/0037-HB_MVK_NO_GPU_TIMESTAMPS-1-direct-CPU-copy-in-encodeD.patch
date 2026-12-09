@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 20:45:00 -0800
+Subject: [PATCH 37/37] HB_MVK_NO_GPU_TIMESTAMPS=1: direct CPU copy in
+ encodeDirectCopyResults on unified memory
+
+Under HB_MVK_NO_GPU_TIMESTAMPS=1 (0020), MVKTimestampQueryPool has no
+MTLCounterSampleBuffer and fills _timestamps[] on the CPU. Previously,
+MVKTimestampQueryPool::encodeDirectCopyResults() still fell back to
+MVKQueryPool::encodeDirectCopyResults(), which allocated a temporary
+MTLBuffer, ended the active render/compute encoder, and spun up a
+MTLBlitCommandEncoder just to copy CPU-written timestamps into a shared
+destination buffer.
+
+On Apple Silicon unified memory, when destBuffer is MTLStorageModeShared,
+memcpy &_timestamps[firstQuery] straight into destBuffer.contents
+(bounds-checked; falls back to the blit path for Private buffers).
+Cuts encodeDirectCopyResults on vkd3d_queue from 19 samples (Run 92) to
+0-4 samples with zero encoder breaks. Preserves the hb5 pipeline cache
+UUID. Off by default; gated on HB_MVK_NO_GPU_TIMESTAMPS=1.
+---
+ MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm b/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm
+index eaf35098..eba33beb 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueryPool.mm
+@@ -374,6 +374,21 @@ void MVKTimestampQueryPool::encodeDirectCopyResults(MVKCommandEncoder* cmdEncode
+ 					 destinationBuffer: destBuffer->getMTLBuffer()
+ 					 destinationOffset: destBuffer->getMTLBufferOffset() + destOffset];
+ 	} else {
++		// Highball: under HB_MVK_NO_GPU_TIMESTAMPS=1, timestamps are CPU-stamped and on unified
++		// memory (MTLStorageModeShared) we can copy straight into destBuffer without breaking
++		// the active encoder to spin up a temp buffer + MTLBlitCommandEncoder.
++		if (mvkHighballNoGPUTimestamps()) {
++			id<MTLBuffer> mtlDest = destBuffer ? destBuffer->getMTLBuffer() : nil;
++			if (mtlDest && mtlDest.storageMode == MTLStorageModeShared) {
++				void* dst = mtlDest.contents;
++				size_t copySize = (size_t)queryCount * _queryElementCount * sizeof(uint64_t);
++				VkDeviceSize off = destBuffer->getMTLBufferOffset() + destOffset;
++				if (dst && firstQuery + queryCount <= _timestamps.size() && off + copySize <= mtlDest.length) {
++					memcpy((uint8_t*)dst + off, &_timestamps[firstQuery], copySize);
++					return;
++				}
++			}
++		}
+ 		MVKQueryPool::encodeDirectCopyResults(cmdEncoder, firstQuery, queryCount, destBuffer, destOffset, stride);
+ 	}
+ }
+-- 
+2.47.0

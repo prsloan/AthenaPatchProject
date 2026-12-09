@@ -123,6 +123,7 @@ public enum PayloadRepositoryError: Error, Equatable, Sendable, LocalizedError {
     case invalidDownloadURL(String)
     case artifactNotFound(String)
     case checksumMismatch(fileName: String, expected: String, actual: String)
+    case archiveExtractionFailed(fileName: String, detail: String)
 
     public var errorDescription: String? {
         switch self {
@@ -134,6 +135,8 @@ public enum PayloadRepositoryError: Error, Equatable, Sendable, LocalizedError {
             return "Payload '\(name)' was not listed in the release payloads-manifest.json."
         case .checksumMismatch(let name, let expected, let actual):
             return "SHA-256 verification failed for '\(name)': expected \(expected.prefix(12)), got \(actual.prefix(12)). Download rejected."
+        case .archiveExtractionFailed(let name, let detail):
+            return "Failed to extract verified payload archive '\(name)': \(detail)"
         }
     }
 }
@@ -145,19 +148,22 @@ public struct PayloadRepository: Sendable {
     public let indexURL: URL
     private let fs: FileSystemProtocol
     private let http: HTTPFetching
+    private let processRunner: ProcessRunning
 
     public init(
         localBuildDirectory: URL? = nil,
         cacheDirectory: URL = AthenaIdentity.payloadsDirectory(),
         indexURL: URL = PayloadRepository.defaultIndexURL(),
         fs: FileSystemProtocol = LocalFileSystem(),
-        http: HTTPFetching = URLSessionHTTPFetcher()
+        http: HTTPFetching = URLSessionHTTPFetcher(),
+        processRunner: ProcessRunning = SystemProcessRunner()
     ) {
         self.localBuildDirectory = localBuildDirectory
         self.cacheDirectory = cacheDirectory
         self.indexURL = indexURL
         self.fs = fs
         self.http = http
+        self.processRunner = processRunner
     }
 
     public static func defaultIndexURL(
@@ -215,6 +221,145 @@ public struct PayloadRepository: Sendable {
         return destination
     }
 
+    /// Downloads a `.tar.gz` payload bundle listed in `index`, verifies the archive SHA-256 BEFORE
+    /// extracting into an isolated staging directory, rejects path-traversal entries, verifies any
+    /// manifest-pinned per-file SHA-256 checksums, and atomically installs extracted files into `cacheDirectory`.
+    @discardableResult
+    public func downloadAndExtractArchive(
+        named archiveName: String,
+        expectedPayloads: [FilePayload] = [],
+        from index: PayloadIndex
+    ) async throws -> [PayloadSyncItem] {
+        guard let artifact = index.artifacts[archiveName] else {
+            throw PayloadRepositoryError.artifactNotFound(archiveName)
+        }
+        guard let url = URL(string: artifact.url) else {
+            throw PayloadRepositoryError.invalidDownloadURL(artifact.url)
+        }
+
+        let data = try await http.fetchData(from: url)
+        let actualHash = Self.sha256Hex(of: data).lowercased()
+        let expectedHash = artifact.sha256.lowercased()
+        guard actualHash == expectedHash else {
+            throw PayloadRepositoryError.checksumMismatch(
+                fileName: archiveName,
+                expected: expectedHash,
+                actual: actualHash
+            )
+        }
+
+        try fs.createDirectory(at: cacheDirectory)
+        let stagingDir = cacheDirectory.appendingPathComponent(".extract-\(UUID().uuidString)", isDirectory: true)
+        try fs.createDirectory(at: stagingDir)
+        defer { try? fs.removeItem(at: stagingDir) }
+
+        let archiveURL = stagingDir.appendingPathComponent(archiveName)
+        try fs.writeDataAtomically(data, to: archiveURL)
+
+        // Inspect archive entries first to block absolute paths or `..` traversal.
+        let listRes = await processRunner.run(
+            executable: "/usr/bin/tar",
+            arguments: ["-tzf", archiveURL.path],
+            environment: [:]
+        )
+        guard listRes.exitCode == 0 else {
+            throw PayloadRepositoryError.archiveExtractionFailed(fileName: archiveName, detail: listRes.output)
+        }
+        let entries = listRes.output
+            .split(whereSeparator: \.isNewline)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        for entry in entries {
+            if entry.hasPrefix("/") || entry.split(separator: "/").contains("..") {
+                throw PayloadRepositoryError.archiveExtractionFailed(
+                    fileName: archiveName,
+                    detail: "Unsafe archive path '\(entry)' rejected."
+                )
+            }
+        }
+
+        let unpackedDir = stagingDir.appendingPathComponent("unpacked", isDirectory: true)
+        try fs.createDirectory(at: unpackedDir)
+        let extractRes = await processRunner.run(
+            executable: "/usr/bin/tar",
+            arguments: ["-xzf", archiveURL.path, "-C", unpackedDir.path],
+            environment: [:]
+        )
+        guard extractRes.exitCode == 0 else {
+            throw PayloadRepositoryError.archiveExtractionFailed(fileName: archiveName, detail: extractRes.output)
+        }
+
+        // Verify expected payloads if provided.
+        let uniqueSources = Dictionary(grouping: expectedPayloads, by: \.source).compactMapValues(\.first)
+        if !uniqueSources.isEmpty {
+            var items: [PayloadSyncItem] = []
+            for source in uniqueSources.keys.sorted() {
+                let payload = uniqueSources[source]!
+                let extractedFile = unpackedDir.appendingPathComponent(source)
+                guard fs.fileExists(at: extractedFile) else {
+                    throw PayloadRepositoryError.archiveExtractionFailed(
+                        fileName: archiveName,
+                        detail: "Archive missing expected payload '\(source)'."
+                    )
+                }
+                let fileHash = try fs.sha256Hex(at: extractedFile).lowercased()
+                if let pinned = payload.sha256, pinned.lowercased() != fileHash {
+                    throw PayloadRepositoryError.checksumMismatch(
+                        fileName: source,
+                        expected: pinned.lowercased(),
+                        actual: fileHash
+                    )
+                }
+                let finalURL = cacheDirectory.appendingPathComponent(source)
+                try fs.copyItem(from: extractedFile, to: finalURL)
+                items.append(PayloadSyncItem(
+                    fileName: source,
+                    action: .downloaded,
+                    sha256Prefix: String(fileHash.prefix(8)),
+                    localPath: finalURL.path
+                ))
+            }
+            return items
+        }
+
+        return [PayloadSyncItem(
+            fileName: archiveName,
+            action: .downloaded,
+            sha256Prefix: String(actualHash.prefix(8)),
+            localPath: cacheDirectory.path
+        )]
+    }
+
+    /// Syncs all payloads required by `manifest`: prefers atomic `payloadArchive` download/extraction
+    /// when declared, otherwise falls back to individual payload downloads.
+    public func syncManifestPayloads(for manifest: GameManifest) async throws -> [PayloadSyncItem] {
+        if let archiveName = manifest.payloadArchive {
+            let index = try await fetchIndex()
+            guard index.artifacts[archiveName] != nil else {
+                return [PayloadSyncItem(fileName: archiveName, action: .missingFromIndex)]
+            }
+            // Check if every payload already exists in cache with matching pinned SHA-256.
+            let uniqueSources = Dictionary(grouping: manifest.payloads, by: \.source).compactMapValues(\.first)
+            let allPresent = !uniqueSources.isEmpty && uniqueSources.allSatisfy { source, payload in
+                let cached = cacheDirectory.appendingPathComponent(source)
+                guard fs.fileExists(at: cached) else { return false }
+                if let pinned = payload.sha256 {
+                    return (try? fs.sha256Hex(at: cached).lowercased()) == pinned.lowercased()
+                }
+                return true
+            }
+            if allPresent {
+                return uniqueSources.keys.sorted().map { source in
+                    let cached = cacheDirectory.appendingPathComponent(source)
+                    let hash = (try? fs.sha256Hex(at: cached)).map { String($0.prefix(8)) }
+                    return PayloadSyncItem(fileName: source, action: .alreadyUpToDate, sha256Prefix: hash, localPath: cached.path)
+                }
+            }
+            return try await downloadAndExtractArchive(named: archiveName, expectedPayloads: manifest.payloads, from: index)
+        }
+        return try await syncPayloads(names: manifest.payloads.map(\.source))
+    }
+
     /// Ensures every requested payload filename is present and up-to-date in `cacheDirectory`.
     public func syncPayloads(names: [String]) async throws -> [PayloadSyncItem] {
         let index = try await fetchIndex()
@@ -258,12 +403,16 @@ public struct PayloadRepository: Sendable {
         let index = try await fetchIndex()
         var updates: [AvailableUpdateItem] = []
 
-        // 1. Check installed games' declarative payloads
+        // 1. Check installed games' declarative & runner-stack payloads
         for entry in entries {
             guard let installation = entry.installation else { continue }
             for payload in entry.manifest.payloads {
                 guard let artifact = index.artifacts[payload.source] else { continue }
-                let dst = installation.installDirectory.appendingPathComponent(payload.destination)
+                guard let dst = RunnerStackStrategy.destinationURL(
+                    for: payload,
+                    manifest: entry.manifest,
+                    installation: installation
+                ) else { continue }
                 guard fs.fileExists(at: dst),
                       let installedHash = try? fs.sha256Hex(at: dst) else {
                     continue

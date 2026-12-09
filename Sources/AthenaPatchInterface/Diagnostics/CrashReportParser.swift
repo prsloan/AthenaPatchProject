@@ -32,7 +32,7 @@ public struct CrashDiagnosticEngine: Sendable {
     }
 
     public static func `default`() -> CrashDiagnosticEngine {
-        CrashDiagnosticEngine(diagnosers: [ForzaCrashDiagnoser()])
+        CrashDiagnosticEngine(diagnosers: [ForzaCrashDiagnoser(), AsoboCrashDiagnoser()])
     }
 
     public func diagnose(fileName: String, content: String) -> CrashDiagnosis? {
@@ -66,7 +66,8 @@ public struct CrashDiagnosticEngine: Sendable {
                 let xml = item.appendingPathComponent("CrashReport.xml")
                 return FileManager.default.fileExists(atPath: xml.path) ? xml : nil
             }
-            if item.lastPathComponent.lowercased().contains("crashreport") {
+            let lower = item.lastPathComponent.lowercased()
+            if lower.contains("crashreport") || lower.contains("asoboreport") {
                 return item
             }
             return nil

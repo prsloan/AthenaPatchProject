@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:16:25 -0800
+Subject: [PATCH 22/24] HB_MVK_SKIP_HOST_WALK=1 and
+ HB_MVK_COMPUTE_BARRIER_MERGE=1
+
+SKIP_HOST_WALK: on unified memory, a host memory barrier no longer walks every device resource under the device lock. COMPUTE_BARRIER_MERGE: a pipeline barrier between dispatches on a serial compute encoder keeps the encoder open; the encoder waits on the other source stages' fences and the barrier is recorded when the encoder ends. MSFS 2024 run 59: ~4.4k compute-encoder splits a second removed.
+---
+ MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm  | 19 ++++++++++---
+ MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h |  4 +++
+ .../MoltenVK/Commands/MVKCommandBuffer.mm     | 27 +++++++++++++++++++
+ MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm     |  2 ++
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp    |  9 +++++++
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm     | 18 +++++++++++++
+ 6 files changed, 75 insertions(+), 4 deletions(-)
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+index d4db70e..ac8258c 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+@@ -114,7 +114,7 @@ VkResult MVKCmdPipelineBarrier<N>::setContent(MVKCommandBuffer* cmdBuff,
+ namespace {
+ struct HBBarrierStat {
+ 	std::atomic<uint64_t> cmds{0}, mem{0}, buf{0}, img{0}, inRender{0}, rpRestart{0}, endCompute{0}, endBlit{0}, noEnc{0};
+-	std::atomic<uint64_t> fenceBarriers{0}, hostLoops{0}, hostLoopRez{0}, imgLayoutChange{0}, sameUseCompute{0};
++	std::atomic<uint64_t> merged{0}, fenceBarriers{0}, hostLoops{0}, hostLoopRez{0}, imgLayoutChange{0}, sameUseCompute{0};
+ 	std::atomic<uint64_t> pairs[256];
+ 	std::atomic<uint64_t> lastPrint{0};
+ 	HBBarrierStat() { for (auto& p : pairs) p = 0; }
+@@ -130,11 +130,11 @@ void hbBarrierStatMaybePrint() {
+ 	for (int k = 0; k < 6; k++) { int b = -1; for (int i = 0; i < 256; i++) { bool used = false; for (int j = 0; j < k; j++) used |= top[j] == i; if (!used && pv[i] && (b < 0 || pv[i] > pv[b])) b = i; } top[k] = b; }
+ 	char pairStr[256] = ""; size_t off = 0;
+ 	for (int k = 0; k < 6 && top[k] >= 0; k++) { off += snprintf(pairStr + off, sizeof(pairStr) - off, " %x>%x:%llu", top[k] >> 4, top[k] & 15, (unsigned long long)pv[top[k]]); }
+-	fprintf(stderr, "hb-barrierstat: cmds %llu (mem %llu buf %llu img %llu, to-GENERAL %llu) inRender %llu rpRestart %llu | outside: endCompute %llu (same-use %llu) endBlit %llu noEnc %llu fenceBarriers %llu | hostLoops %llu (rez %llu) | src>dst (V1 F2 C4 X8):%s\n",
++	fprintf(stderr, "hb-barrierstat: cmds %llu (mem %llu buf %llu img %llu, to-GENERAL %llu) inRender %llu rpRestart %llu | outside: endCompute %llu (same-use %llu) endBlit %llu noEnc %llu fenceBarriers %llu merged %llu | hostLoops %llu (rez %llu) | src>dst (V1 F2 C4 X8):%s\n",
+ 		(unsigned long long)s.cmds.exchange(0), (unsigned long long)s.mem.exchange(0), (unsigned long long)s.buf.exchange(0), (unsigned long long)s.img.exchange(0),
+ 		(unsigned long long)s.imgLayoutChange.exchange(0), (unsigned long long)s.inRender.exchange(0), (unsigned long long)s.rpRestart.exchange(0),
+ 		(unsigned long long)s.endCompute.exchange(0), (unsigned long long)s.sameUseCompute.exchange(0), (unsigned long long)s.endBlit.exchange(0),
+-		(unsigned long long)s.noEnc.exchange(0), (unsigned long long)s.fenceBarriers.exchange(0),
++		(unsigned long long)s.noEnc.exchange(0), (unsigned long long)s.fenceBarriers.exchange(0), (unsigned long long)s.merged.exchange(0),
+ 		(unsigned long long)s.hostLoops.exchange(0), (unsigned long long)s.hostLoopRez.exchange(0), pairStr);
+ }
+ }
+@@ -204,7 +204,18 @@ void MVKCmdPipelineBarrier<N>::encode(MVKCommandEncoder* cmdEncoder) {
+ 	}
+ #endif
+ 
+-	if (!cmdEncoder->_mtlRenderEncoder && cmdEncoder->isUsingMetalArgumentBuffers() && cmdEncoder->getDevice()->hasResidencySet()) {
++	bool hbMerged = false;	// Highball compute barrier merge
++	if (mvkHighballComputeBarrierMerge() && !cmdEncoder->_mtlRenderEncoder && cmdEncoder->hbHasComputeEncoder()) {
++		uint64_t srcMask = 0, dstMask = 0;
++		for (auto& b : _barriers) {
++			srcMask |= mvkBarrierStagesFromPipelineStageFlags(b.srcStageMask);
++			dstMask |= mvkBarrierStagesFromPipelineStageFlags(b.dstStageMask);
++		}
++		hbMerged = cmdEncoder->hbTryMergeComputeBarrier(srcMask, dstMask);
++		if (hbMerged && mvkHighballBarrierStat()) { hbStat().merged++; }
++	}
++
++	if (!hbMerged && !cmdEncoder->_mtlRenderEncoder && cmdEncoder->isUsingMetalArgumentBuffers() && cmdEncoder->getDevice()->hasResidencySet()) {
+ 		cmdEncoder->endCurrentMetalEncoding();
+ 
+ 		for (auto& b : _barriers) {
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+index 9500f3f..5329e84 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+@@ -519,6 +519,8 @@ public:
+ 	bool hbHasComputeEncoder() { return _mtlComputeEncoder != nil; }
+ 	bool hbHasBlitEncoder() { return _mtlBlitEncoder != nil; }
+ 	MVKCommandUse hbComputeEncoderUse() { return _mtlComputeEncoderUse; }
++	/** Highball compute barrier merge: returns true if the barrier was folded into the open dispatch compute encoder. */
++	bool hbTryMergeComputeBarrier(uint64_t sourceStageMask, uint64_t destStageMask);
+ 
+ protected:
+     void addActivatedQueries(MVKQueryPool* pQueryPool, uint32_t query, uint32_t queryCount);
+@@ -556,6 +558,8 @@ protected:
+ 	uint32_t _multiviewPassIndex;
+     uint32_t _flushCount;
+ 	MVKCommandUse _mtlComputeEncoderUse;
++	uint64_t _hbPendingBarrierSrc = 0;	// Highball compute barrier merge: applied by setBarrier() when the encoder ends
++	uint64_t _hbPendingBarrierDst = 0;
+ 	MVKCommandUse _mtlBlitEncoderUse;
+ 	bool _isRenderingEntireAttachment;
+ };
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index 94212e2..ac8c809 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -1085,9 +1085,36 @@ void MVKCommandEncoder::endCurrentMetalEncoding() {
+ 	endMetalEncoding(_mtlBlitEncoder);
+     _mtlBlitEncoderUse = kMVKCommandUseNone;
+ 
++	// Highball compute barrier merge: the merged barriers now take effect for the encoders that follow, after the
++	// compute encoder updated its fence above, so they wait for all of it.
++	if (_hbPendingBarrierSrc) {
++		setBarrier(_hbPendingBarrierSrc, _hbPendingBarrierDst);
++		_hbPendingBarrierSrc = _hbPendingBarrierDst = 0;
++	}
++
+ 	encodeTimestampStageCounterSamples();
+ }
+ 
++static MTLDispatchType getDispatchType(MVKCommandUse use);
++
++bool MVKCommandEncoder::hbTryMergeComputeBarrier(uint64_t sourceStageMask, uint64_t destStageMask) {
++	if ( !_mtlComputeEncoder || _mtlRenderEncoder || _mtlBlitEncoder ) { return false; }
++	if (_mtlComputeEncoderUse != kMVKCommandUseDispatch || getDispatchType(kMVKCommandUseDispatch) != MTLDispatchTypeSerial) { return false; }
++	if ( !isUsingMetalArgumentBuffers() || !getDevice()->hasResidencySet() ) { return false; }
++
++	// Work of the other source stages was all encoded before this encoder began. Metal evaluates a compute encoder's
++	// fence waits before its work starts, so this makes the whole encoder wait for it (stricter, never later).
++	auto& fenceSlots = _pEncodingContext->fenceSlots;
++	for (int i = 0; i < kMVKBarrierStageCount; ++i) {
++		if (i == kMVKBarrierStageCompute || !mvkIsAnyFlagEnabled(sourceStageMask, 1ull << i)) { continue; }
++		[_mtlComputeEncoder waitForFence: _device->getFence((MVKBarrierStage)i, fenceSlots.update[i])];
++	}
++	// Compute-to-compute ordering inside this encoder comes from its serial dispatch type.
++	_hbPendingBarrierSrc |= sourceStageMask;
++	_hbPendingBarrierDst |= destStageMask;
++	return true;
++}
++
+ static MTLDispatchType getDispatchType(MVKCommandUse use) {
+ 	switch (use) {
+ 		case kMVKCommandUseAccumOcclusionQuery:
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 7fb596e..0da5e77 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -4659,6 +4659,8 @@ void MVKDevice::applyMemoryBarrier(MVKPipelineBarrier& barrier,
+ 								   MVKCommandUse cmdUse) {
+ 	if (!mvkIsAnyFlagEnabled(barrier.dstStageMask, VK_PIPELINE_STAGE_HOST_BIT) ||
+ 		!mvkIsAnyFlagEnabled(barrier.dstAccessMask, VK_ACCESS_HOST_READ_BIT) ) { return; }
++	// Highball: on unified memory every resource's applyMemoryBarrier() is a no-op (needsHostReadSync() is false).
++	if (mvkHighballSkipHostWalk() && _physicalDevice->_hasUnifiedMemory) { return; }
+ 	lock_guard<mutex> lock(_rezLock);
+ 	if (mvkHighballBarrierStat()) { mvkHighballBarrierStatHostLoop(_resources.size()); }	// Highball
+ 	for (auto& rez : _resources) {
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+index e060ca6..c0ac582 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+@@ -67,6 +67,15 @@ bool mvkHighballUntracked();
+ 
+ /** Highball: HB_MVK_BARRIERSTAT=1 prints pipeline-barrier counts once a second ("hb-barrierstat:"). */
+ bool mvkHighballBarrierStat();
++
++/** Highball: HB_MVK_SKIP_HOST_WALK=1 skips the walk over every device resource for barriers to HOST_READ on unified-memory
++ * GPUs, where each resource's handler does nothing (needsHostReadSync is false). Off unless set. */
++bool mvkHighballSkipHostWalk();
++
++/** Highball: HB_MVK_COMPUTE_BARRIER_MERGE=1 keeps an open serial dispatch compute encoder across a pipeline barrier instead of
++ * ending it: the encoder waits on the latest fences of the barrier's other source stages, dispatches stay in serial order,
++ * and the barrier's fence bookkeeping is applied when the encoder ends. Off unless set. */
++bool mvkHighballComputeBarrierMerge();
+ void mvkHighballBarrierStatHostLoop(size_t resourceCount);
+ 
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType, bool isMultisample, MVKBaseObject* mvkObj);
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+index ccc720b..02de09b 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+@@ -218,6 +218,24 @@ bool mvkHighballUntracked() {
+ 	return enabled == 1;
+ }
+ 
++bool mvkHighballSkipHostWalk() {
++	static int enabled = -1;
++	if (enabled < 0) {
++		const char* env = getenv("HB_MVK_SKIP_HOST_WALK");
++		enabled = (env && env[0] == '1') ? 1 : 0;
++	}
++	return enabled == 1;
++}
++
++bool mvkHighballComputeBarrierMerge() {
++	static int enabled = -1;
++	if (enabled < 0) {
++		const char* env = getenv("HB_MVK_COMPUTE_BARRIER_MERGE");
++		enabled = (env && env[0] == '1') ? 1 : 0;
++	}
++	return enabled == 1;
++}
++
+ bool mvkHighballBarrierStat() {
+ 	static int enabled = -1;
+ 	if (enabled < 0) {

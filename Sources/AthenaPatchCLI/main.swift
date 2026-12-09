@@ -58,13 +58,22 @@ struct AthenaPatchCLI {
                     runtimeDirectory: runtimeDir,
                     fallbackRuntimeDirectory: cacheDir
                 ),
+                .runnerStack: RunnerStackStrategy(
+                    runtimeDirectory: runtimeDir,
+                    fallbackRuntimeDirectory: cacheDir
+                ),
                 .legacyScript: LegacyScriptStrategy(scriptsDirectory: legacyDir),
             ])
+            let hookManager = AthenaHookManager(
+                runtimeBuildDirectory: runtimeDir,
+                fallbackCacheDirectory: cacheDir
+            )
             let engine = AthenaEngine(
                 catalog: catalog,
                 discovery: SteamLibraryScanner(),
                 profileStore: ProfileStore(),
-                coordinator: coordinator
+                coordinator: coordinator,
+                hookManager: hookManager
             )
 
             switch command {
@@ -218,16 +227,18 @@ struct AthenaPatchCLI {
                 )
                 let positional = args.dropFirst().filter { !$0.hasPrefix("--") }
                 let targetGameId = positional.first
-                var names: [String] = [AthenaHookManager.dylibName]
                 let manifests = targetGameId.map { id in catalog.manifests.filter { $0.id == id } } ?? catalog.manifests
                 if let targetGameId, manifests.isEmpty {
                     fputs("error: unknown game id '\(targetGameId)'\n", stderr)
                     exit(1)
                 }
-                for m in manifests {
-                    names.append(contentsOf: m.payloads.map(\.source))
+                var synced: [PayloadSyncItem] = []
+                if targetGameId == nil {
+                    synced.append(contentsOf: try await payloadRepo.syncPayloads(names: [AthenaHookManager.dylibName]))
                 }
-                let synced = try await payloadRepo.syncPayloads(names: names)
+                for m in manifests where !m.payloads.isEmpty {
+                    synced.append(contentsOf: try await payloadRepo.syncManifestPayloads(for: m))
+                }
                 if wantsJSON {
                     try printJSON(synced)
                 } else {
@@ -324,7 +335,19 @@ struct AthenaPatchCLI {
                     exit(1)
                 }
                 let steamCfg = SteamConfigManager()
-                let res = try steamCfg.migrateLaunchOptions(for: appId, into: engine.profileStore)
+                var required: [String] = []
+                let perGameToken = AthenaHookManager.profileConfToken(for: appId)
+                if entry.manifest.defaultEnv[perGameToken] == "1" {
+                    required.append("\(perGameToken)=1")
+                }
+                let res = try steamCfg.migrateLaunchOptions(
+                    for: appId,
+                    into: engine.profileStore,
+                    requiredTokens: required
+                )
+                if let updatedProfile = try engine.profileStore.loadProfile(for: appId) {
+                    try hookManager.syncGameProfilePluginConf(for: entry.manifest, profile: updatedProfile)
+                }
                 print("Migrated \(res.importedKeys.count) var(s) into Athena .env: \(res.importedKeys.joined(separator: ", "))")
                 print("Trimmed Steam LaunchOptions -> \(res.trimmedLaunchOptions)")
 

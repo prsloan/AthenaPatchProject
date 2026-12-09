@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:17:02 -0800
+Subject: [PATCH] Negative cache for failed draw-time pipeline variants;
+ HB_VKD3D_GS_FASTFAIL=1 fails geometry-shader PSOs up front on a device
+ without geometry shaders
+
+MSFS 2024 on MoltenVK (no geometry shaders): thousands of distinct PSOs sharing GS 973aeb89b6c11d0c fail at creation, ~4,200 in one burst during world load. HB_VKD3D_GS_FASTFAIL=1 returns the same E_OUTOFMEMORY before compiling; without it, any GS pipeline that does compile is logged (first 50). Fast-fail stays off: one GS pipeline did compile once (run 53). The negative cache stops a failed draw-time variant from being rebuilt every draw.
+---
+ libs/vkd3d/state.c | 70 ++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 68 insertions(+), 2 deletions(-)
+
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+index c5ae9100..8e3c7c71 100644
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -5657,11 +5657,13 @@ static HRESULT d3d12_pipeline_state_init_graphics_spirv(struct d3d12_pipeline_st
+     return d3d12_pipeline_state_graphics_handle_meta(state, device);
+ }
+ 
++static void d3d12_pipeline_state_log_graphics_state(const struct d3d12_pipeline_state *state);
++
+ static HRESULT d3d12_pipeline_state_init_static_pipeline(struct d3d12_pipeline_state *state,
+         const struct d3d12_pipeline_state_desc *desc)
+ {
+     struct d3d12_graphics_pipeline_state *graphics = &state->graphics;
+-    bool can_compile_pipeline_early, has_gpl, create_library = false;
++    bool can_compile_pipeline_early, has_gpl, create_library = false, gs_without_feature = false;
+     VkGraphicsPipelineLibraryFlagsEXT library_flags = 0;
+     unsigned int i;
+ 
+@@ -5723,6 +5725,31 @@ static HRESULT d3d12_pipeline_state_init_static_pipeline(struct d3d12_pipeline_s
+     graphics->library_flags = 0;
+     graphics->library_create_flags = 0;
+ 
++    /* A device without geometry shaders (MoltenVK) cannot build a pipeline with a GS stage that links: the
++     * fragment shader reads what the GS writes. Such PSOs fail here anyway, after a full shader translation and
++     * Metal compile each; one game creates thousands while loading. HB_VKD3D_GS_FASTFAIL=1 fails them before
++     * compiling, with the same result. Without it, GS pipelines that do compile on such a device are logged, to
++     * check that none would be lost. */
++    if ((graphics->stage_flags & VK_SHADER_STAGE_GEOMETRY_BIT) &&
++            !state->device->device_info.features2.features.geometryShader &&
++            ((create_library && has_gpl) || can_compile_pipeline_early))
++    {
++        static int fastfail = -1;
++        if (fastfail < 0)
++        {
++            const char *env = getenv("HB_VKD3D_GS_FASTFAIL");
++            fastfail = env && env[0] == '1';
++        }
++        if (fastfail)
++        {
++            static unsigned int count;
++            if (!(vkd3d_atomic_uint32_increment(&count, vkd3d_memory_order_relaxed) & 1023))
++                INFO("Failing pipelines with a geometry shader on a device without geometry shaders (%u so far).\n", count);
++            return E_OUTOFMEMORY;
++        }
++        gs_without_feature = true;
++    }
++
+     if (create_library && has_gpl)
+     {
+         if (!(graphics->library = d3d12_pipeline_state_create_pipeline_variant(state, NULL, graphics->dsv_format,
+@@ -5735,6 +5762,16 @@ static HRESULT d3d12_pipeline_state_init_static_pipeline(struct d3d12_pipeline_s
+         if (!(graphics->pipeline = d3d12_pipeline_state_create_pipeline_variant(state, NULL, graphics->dsv_format,
+                 state->vk_pso_cache, 0, &graphics->pipeline_dynamic_states)))
+             return E_OUTOFMEMORY;
++
++        if (gs_without_feature)
++        {
++            static unsigned int count;
++            if (vkd3d_atomic_uint32_increment(&count, vkd3d_memory_order_relaxed) <= 50)
++            {
++                ERR("A pipeline with a geometry shader compiled on a device without geometry shaders:\n");
++                d3d12_pipeline_state_log_graphics_state(state);
++            }
++        }
+     }
+ 
+     graphics->dsv_plane_optimal_mask = d3d12_graphics_pipeline_state_get_plane_optimal_mask(graphics);
+@@ -6127,6 +6164,28 @@ static VkPipeline d3d12_pipeline_state_find_compiled_pipeline(struct d3d12_pipel
+     return vk_pipeline;
+ }
+ 
++/* A cache entry with a null pipeline records a variant that failed to compile. */
++static bool d3d12_pipeline_state_variant_failed(struct d3d12_pipeline_state *state,
++        const struct vkd3d_pipeline_key *key)
++{
++    const struct d3d12_graphics_pipeline_state *graphics = &state->graphics;
++    struct vkd3d_compiled_pipeline *current;
++    bool failed = false;
++
++    rwlock_lock_read(&state->lock);
++    LIST_FOR_EACH_ENTRY(current, &graphics->compiled_fallback_pipelines, struct vkd3d_compiled_pipeline, entry)
++    {
++        if (!memcmp(&current->key, key, sizeof(*key)))
++        {
++            failed = current->vk_pipeline == VK_NULL_HANDLE;
++            break;
++        }
++    }
++    rwlock_unlock_read(&state->lock);
++
++    return failed;
++}
++
+ static bool d3d12_pipeline_state_put_pipeline_to_cache(struct d3d12_pipeline_state *state,
+         const struct vkd3d_pipeline_key *key, VkPipeline vk_pipeline, uint32_t dynamic_state_flags)
+ {
+@@ -6711,6 +6770,12 @@ VkPipeline d3d12_pipeline_state_get_or_create_pipeline(struct d3d12_pipeline_sta
+         return vk_pipeline;
+     }
+ 
++    /* A variant that failed to compile fails again: the driver gets the same shaders and state. Without this,
++     * every draw with it recompiles and fails (MoltenVK, which has no geometry shaders, fails pipelines with a
++     * GS stage; one game retried one about 4,000 times in a minute while loading). */
++    if (d3d12_pipeline_state_variant_failed(state, &pipeline_key))
++        return VK_NULL_HANDLE;
++
+     FIXME("Compiling a fallback pipeline late!\n");
+ 
+     vk_pipeline = d3d12_pipeline_state_create_pipeline_variant(state,
+@@ -6718,7 +6783,8 @@ VkPipeline d3d12_pipeline_state_get_or_create_pipeline(struct d3d12_pipeline_sta
+ 
+     if (!vk_pipeline)
+     {
+-        ERR("Failed to create pipeline.\n");
++        ERR("Failed to create pipeline, not trying this variant again.\n");
++        d3d12_pipeline_state_put_pipeline_to_cache(state, &pipeline_key, VK_NULL_HANDLE, 0);
+         return VK_NULL_HANDLE;
+     }
+ 

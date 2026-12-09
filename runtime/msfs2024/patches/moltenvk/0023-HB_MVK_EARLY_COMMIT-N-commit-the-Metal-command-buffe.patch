@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:16:25 -0800
+Subject: [PATCH 23/24] HB_MVK_EARLY_COMMIT=N: commit the Metal command buffer
+ every N Vulkan command buffers of a submission without wait semaphores
+
+MSFS 2024 runs 60/61: no clear gain; off by default.
+---
+ MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm | 10 +++++++---
+ MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm     | 14 +++++++++++++-
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp   |  6 ++++++
+ MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm    |  9 +++++++++
+ 4 files changed, 35 insertions(+), 4 deletions(-)
+
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+index ac8258c..0360f38 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+@@ -114,7 +114,7 @@ VkResult MVKCmdPipelineBarrier<N>::setContent(MVKCommandBuffer* cmdBuff,
+ namespace {
+ struct HBBarrierStat {
+ 	std::atomic<uint64_t> cmds{0}, mem{0}, buf{0}, img{0}, inRender{0}, rpRestart{0}, endCompute{0}, endBlit{0}, noEnc{0};
+-	std::atomic<uint64_t> merged{0}, fenceBarriers{0}, hostLoops{0}, hostLoopRez{0}, imgLayoutChange{0}, sameUseCompute{0};
++	std::atomic<uint64_t> subs{0}, subsMulti{0}, subsWaits{0}, subCmdBufs{0}, earlyCommits{0}, merged{0}, fenceBarriers{0}, hostLoops{0}, hostLoopRez{0}, imgLayoutChange{0}, sameUseCompute{0};
+ 	std::atomic<uint64_t> pairs[256];
+ 	std::atomic<uint64_t> lastPrint{0};
+ 	HBBarrierStat() { for (auto& p : pairs) p = 0; }
+@@ -130,14 +130,18 @@ void hbBarrierStatMaybePrint() {
+ 	for (int k = 0; k < 6; k++) { int b = -1; for (int i = 0; i < 256; i++) { bool used = false; for (int j = 0; j < k; j++) used |= top[j] == i; if (!used && pv[i] && (b < 0 || pv[i] > pv[b])) b = i; } top[k] = b; }
+ 	char pairStr[256] = ""; size_t off = 0;
+ 	for (int k = 0; k < 6 && top[k] >= 0; k++) { off += snprintf(pairStr + off, sizeof(pairStr) - off, " %x>%x:%llu", top[k] >> 4, top[k] & 15, (unsigned long long)pv[top[k]]); }
+-	fprintf(stderr, "hb-barrierstat: cmds %llu (mem %llu buf %llu img %llu, to-GENERAL %llu) inRender %llu rpRestart %llu | outside: endCompute %llu (same-use %llu) endBlit %llu noEnc %llu fenceBarriers %llu merged %llu | hostLoops %llu (rez %llu) | src>dst (V1 F2 C4 X8):%s\n",
++	fprintf(stderr, "hb-barrierstat: cmds %llu (mem %llu buf %llu img %llu, to-GENERAL %llu) inRender %llu rpRestart %llu | outside: endCompute %llu (same-use %llu) endBlit %llu noEnc %llu fenceBarriers %llu merged %llu | hostLoops %llu (rez %llu) | submits %llu (cmdbufs %llu, multi %llu, waits %llu) earlyCommits %llu | src>dst (V1 F2 C4 X8):%s\n",
+ 		(unsigned long long)s.cmds.exchange(0), (unsigned long long)s.mem.exchange(0), (unsigned long long)s.buf.exchange(0), (unsigned long long)s.img.exchange(0),
+ 		(unsigned long long)s.imgLayoutChange.exchange(0), (unsigned long long)s.inRender.exchange(0), (unsigned long long)s.rpRestart.exchange(0),
+ 		(unsigned long long)s.endCompute.exchange(0), (unsigned long long)s.sameUseCompute.exchange(0), (unsigned long long)s.endBlit.exchange(0),
+ 		(unsigned long long)s.noEnc.exchange(0), (unsigned long long)s.fenceBarriers.exchange(0), (unsigned long long)s.merged.exchange(0),
+-		(unsigned long long)s.hostLoops.exchange(0), (unsigned long long)s.hostLoopRez.exchange(0), pairStr);
++		(unsigned long long)s.hostLoops.exchange(0), (unsigned long long)s.hostLoopRez.exchange(0),
++		(unsigned long long)s.subs.exchange(0), (unsigned long long)s.subCmdBufs.exchange(0), (unsigned long long)s.subsMulti.exchange(0), (unsigned long long)s.subsWaits.exchange(0), (unsigned long long)s.earlyCommits.exchange(0), pairStr);
+ }
+ }
++void mvkHighballSubmitStat(size_t cmdBufferCount, bool hasWaits, uint32_t earlyCommits) {
++	auto& s = hbStat(); s.subs++; s.subCmdBufs += cmdBufferCount; if (cmdBufferCount > 1) s.subsMulti++; if (hasWaits) s.subsWaits++; s.earlyCommits += earlyCommits;
++}
+ void mvkHighballBarrierStatHostLoop(size_t resourceCount) { hbStat().hostLoops++; hbStat().hostLoopRez += resourceCount; }
+ 
+ template <size_t N>
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+index 742e08a..7a59c6a 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKQueue.mm
+@@ -667,7 +667,19 @@ template <size_t N>
+ void MVKQueueFullCommandBufferSubmission<N>::submitCommandBuffers() {
+ 	uint64_t startTime = getPerformanceTimestamp();
+ 
+-	for (auto& cbInfo : _cmdBuffers) { cbInfo.commandBuffer->submit(this, &_encodingContext); }
++	// Highball early commit: see mvkHighballEarlyCommit().
++	uint32_t hbEvery = mvkHighballEarlyCommit(), hbSince = 0, hbCommits = 0;
++	size_t hbCount = _cmdBuffers.size(), hbIdx = 0;
++	bool hbEarly = hbEvery && hbCount > 1 && _waitSemaphores.empty();
++	for (auto& cbInfo : _cmdBuffers) {
++		cbInfo.commandBuffer->submit(this, &_encodingContext);
++		if (hbEarly && ++hbIdx < hbCount && ++hbSince >= hbEvery && _activeMTLCommandBuffer) {
++			commitActiveMTLCommandBuffer(false);
++			hbSince = 0;
++			hbCommits++;
++		}
++	}
++	if (mvkHighballBarrierStat()) { mvkHighballSubmitStat(hbCount, !_waitSemaphores.empty(), hbCommits); }
+ 
+ 	addPerformanceInterval(getPerformanceStats().queue.submitCommandBuffers, startTime);
+ }
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+index c0ac582..52b9fef 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+@@ -76,6 +76,12 @@ bool mvkHighballSkipHostWalk();
+  * ending it: the encoder waits on the latest fences of the barrier's other source stages, dispatches stay in serial order,
+  * and the barrier's fence bookkeeping is applied when the encoder ends. Off unless set. */
+ bool mvkHighballComputeBarrierMerge();
++
++/** Highball: HB_MVK_EARLY_COMMIT=N (0 or unset: off) commits the MTLCommandBuffer of a vkQueueSubmit after every N of its
++ * VkCommandBuffers and continues in a new one, so the GPU starts while the rest is encoded. Only for submissions without wait
++ * semaphores (a wait is encoded into the first MTLCommandBuffer only). Fence slots carry over in the submission's encoding context. */
++uint32_t mvkHighballEarlyCommit();
++void mvkHighballSubmitStat(size_t cmdBufferCount, bool hasWaits, uint32_t earlyCommits);
+ void mvkHighballBarrierStatHostLoop(size_t resourceCount);
+ 
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType, bool isMultisample, MVKBaseObject* mvkObj);
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+index 02de09b..5c5a823 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+@@ -236,6 +236,15 @@ bool mvkHighballComputeBarrierMerge() {
+ 	return enabled == 1;
+ }
+ 
++uint32_t mvkHighballEarlyCommit() {
++	static int64_t n = -1;
++	if (n < 0) {
++		const char* env = getenv("HB_MVK_EARLY_COMMIT");
++		n = env ? strtoul(env, nullptr, 10) : 0;
++	}
++	return (uint32_t)n;
++}
++
+ bool mvkHighballBarrierStat() {
+ 	static int enabled = -1;
+ 	if (enabled < 0) {

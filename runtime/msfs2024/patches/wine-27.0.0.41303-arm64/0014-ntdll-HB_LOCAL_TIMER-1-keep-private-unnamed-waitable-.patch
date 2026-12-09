@@ -1,0 +1,777 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <prsloan@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 20:45:00 -0800
+Subject: [PATCH 14/14] ntdll: HB_LOCAL_TIMER=1 keeps private unnamed waitable
+ timers process-local
+
+In MSFS 2024, four ACE engine threads spam ~285 NtCreateTimer / NtSetTimer /
+NtWaitForSingleObject / NtClose cycles per second through single-threaded
+wineserver (~50% of all wineserver IPC traffic in Run 92), backing up
+WinMain_Z NtUserPeekMessage and vkd3d_queue NtUserGetAncestor.
+
+When HB_LOCAL_TIMER=1, keep private unnamed non-inheritable waitable timers
+in a 512-slot generation-checked, waiter-refcounted process-local table in
+ntdll.so using pthread_cond_timedwait_relative_np. Lazily promote to a real
+wineserver timer (hb_local_timer_promote) if ever passed to
+WaitForMultipleObjects (count > 1), alertable waits, APC callbacks,
+NtDuplicateObject, NtQueryObject, or NtSignalAndWaitForSingleObject.
+Logs once-a-second hb-timerstat counters when HB_FAULTSTAT=1.
+
+Also includes CrossOver 27.0.0.41303's NtSetTimer expire floor clamp
+(>= -0x4000000000000000LL) so builds from the crossover-sources-20261111
+(41069) tarball do not underflow expire - monotonic_time in 41303's
+wineserver when wine_threadpool_timerqueue arms a MAXLONGLONG timer.
+
+Off by default; enable with HB_LOCAL_TIMER=1.
+---
+ dlls/ntdll/unix/file.c         |   7 +
+ dlls/ntdll/unix/server.c       |  10 +
+ dlls/ntdll/unix/sync.c         | 609 +++++++++++++++++++++++++++++++++++++++++
+ dlls/ntdll/unix/unix_private.h |   4 +
+ 4 files changed, 630 insertions(+)
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index 8b304fe..cc83510 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -7640,6 +7640,13 @@ NTSTATUS WINAPI NtQueryObject( HANDLE handle, OBJECT_INFORMATION_CLASS info_clas
+ 
+     if (used_len) *used_len = 0;
+ 
++    if (hb_is_local_timer( handle ))
++    {
++        HANDLE sh = hb_local_timer_promote( handle, FALSE );
++        if (!sh) return STATUS_INVALID_HANDLE;
++        handle = sh;
++    }
++
+     switch (info_class)
+     {
+     case ObjectBasicInformation:
+diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+index c113530..bc4df7c 100644
+--- a/dlls/ntdll/unix/server.c
++++ b/dlls/ntdll/unix/server.c
+@@ -1881,6 +1881,13 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE
+ 
+     if (dest) *dest = 0;
+ 
++    if (source_process == NtCurrentProcess() && hb_is_local_timer( source ))
++    {
++        HANDLE sh = hb_local_timer_promote( source, (options & DUPLICATE_CLOSE_SOURCE) != 0 );
++        if (!sh) return STATUS_INVALID_HANDLE;
++        source = sh;
++    }
++
+     if ((options & DUPLICATE_CLOSE_SOURCE) && source_process != NtCurrentProcess())
+     {
+         union apc_call call;
+@@ -1978,6 +1985,9 @@ NTSTATUS WINAPI NtClose( HANDLE handle )
+     if (HandleToLong( handle ) >= ~5 && HandleToLong( handle ) <= ~0)
+         return STATUS_SUCCESS;
+ 
++    if (hb_is_local_timer( handle ))
++        return hb_local_timer_close( handle );
++
+     /* hold fd_cache_mutex to prevent the fd from being added again between the
+      * call to remove_fd_from_cache and close_handle */
+     server_enter_uninterrupted_section( &fd_cache_mutex, &sigset );
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index 091160c..0ba98bd 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -57,6 +57,7 @@
+ #ifdef __APPLE__
+ # include <mach/mach_time.h>
+ #endif
++#include <pthread.h>
+ #ifdef HAVE_KQUEUE
+ # include <sys/event.h>
+ #endif
+@@ -2214,6 +2215,383 @@ NTSTATUS WINAPI NtMakeTemporaryObject( HANDLE handle )
+ }
+ 
+ 
++/* HB_LOCAL_TIMER=1: keep private unnamed waitable timers process-local in ntdll.so
++ * instead of round-tripping NtCreateTimer / NtSetTimer / NtWaitForSingleObject / NtClose
++ * through single-threaded wineserver. Lazily promotes to a real wineserver timer if ever
++ * passed to WaitForMultipleObjects (count > 1), alertable wait, APC callback, DuplicateObject,
++ * QueryObject, or SignalAndWait. */
++#define HB_LT_MAX 512
++#define HB_LT_WORDS (HB_LT_MAX / 64)
++#define HB_LT_TAG ((ULONG_PTR)0x7b000000U)
++#define HB_LT_MASK (~(ULONG_PTR)0xfffcU)
++
++struct hb_local_timer
++{
++    pthread_mutex_t lock;
++    pthread_cond_t  cond;
++    uint8_t         inited;
++    uint8_t         in_use;
++    uint8_t         manual;
++    uint8_t         armed;
++    uint8_t         signaled;
++    uint8_t         gen;        /* 1..31 */
++    ACCESS_MASK     access;
++    uint64_t        expire_ns;
++    uint64_t        period_ns;
++    HANDLE          server_handle;
++    uint32_t        waiters;
++};
++
++static pthread_mutex_t hb_lt_alloc_lock = PTHREAD_MUTEX_INITIALIZER;
++static uint64_t hb_lt_bitmap[HB_LT_WORDS];
++static struct hb_local_timer hb_lt_slots[HB_LT_MAX];
++
++static struct
++{
++    uint64_t create, set, wait, close, cancel, query, promote;
++    uint64_t last_print_ns;
++} hb_lt_stat;
++
++static BOOL hb_local_timer_enabled(void)
++{
++    static int enabled = -1;
++    if (enabled < 0)
++    {
++        const char *env = getenv( "HB_LOCAL_TIMER" );
++        enabled = (env && env[0] == '1') ? 1 : 0;
++    }
++    return enabled != 0;
++}
++
++static BOOL hb_lt_stat_enabled(void)
++{
++    static int enabled = -1;
++    if (enabled < 0)
++    {
++        const char *env = getenv( "HB_FAULTSTAT" );
++        enabled = (env && env[0] == '1') ? 1 : 0;
++    }
++    return enabled != 0;
++}
++
++static inline uint64_t hb_lt_now_ns(void)
++{
++    struct timespec ts;
++    clock_gettime( CLOCK_MONOTONIC, &ts );
++    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
++}
++
++static void hb_lt_stat_maybe_print(void)
++{
++    uint64_t now, prev;
++    if (!hb_lt_stat_enabled()) return;
++    now = hb_lt_now_ns();
++    prev = __atomic_load_n( &hb_lt_stat.last_print_ns, __ATOMIC_RELAXED );
++    if (now - prev < 1000000000ULL) return;
++    if (!__atomic_compare_exchange_n( &hb_lt_stat.last_print_ns, &prev, now, FALSE, __ATOMIC_RELAXED, __ATOMIC_RELAXED ))
++        return;
++    if (prev == 0) return;
++    fprintf( stderr, "hb-timerstat: create=%llu set=%llu wait=%llu close=%llu cancel=%llu query=%llu promote=%llu\n",
++             (unsigned long long)__atomic_exchange_n( &hb_lt_stat.create, 0, __ATOMIC_RELAXED ),
++             (unsigned long long)__atomic_exchange_n( &hb_lt_stat.set, 0, __ATOMIC_RELAXED ),
++             (unsigned long long)__atomic_exchange_n( &hb_lt_stat.wait, 0, __ATOMIC_RELAXED ),
++             (unsigned long long)__atomic_exchange_n( &hb_lt_stat.close, 0, __ATOMIC_RELAXED ),
++             (unsigned long long)__atomic_exchange_n( &hb_lt_stat.cancel, 0, __ATOMIC_RELAXED ),
++             (unsigned long long)__atomic_exchange_n( &hb_lt_stat.query, 0, __ATOMIC_RELAXED ),
++             (unsigned long long)__atomic_exchange_n( &hb_lt_stat.promote, 0, __ATOMIC_RELAXED ) );
++}
++
++BOOL hb_is_local_timer( HANDLE handle )
++{
++    ULONG_PTR v = (ULONG_PTR)handle;
++    return (v & HB_LT_MASK) == HB_LT_TAG && (v & 3) == 0;
++}
++
++static inline uint32_t hb_lt_slot_of( HANDLE handle )
++{
++    return (uint32_t)(((ULONG_PTR)handle >> 2) & 0x1ffU);
++}
++
++static inline uint8_t hb_lt_gen_of( HANDLE handle )
++{
++    return (uint8_t)(((ULONG_PTR)handle >> 11) & 0x1fU);
++}
++
++static void hb_lt_free_bit( uint32_t slot )
++{
++    pthread_mutex_lock( &hb_lt_alloc_lock );
++    hb_lt_bitmap[slot >> 6] &= ~(1ULL << (slot & 63));
++    pthread_mutex_unlock( &hb_lt_alloc_lock );
++}
++
++static void hb_lt_update_locked( struct hb_local_timer *t, uint64_t now_ns )
++{
++    if (t->armed && now_ns >= t->expire_ns)
++    {
++        t->signaled = 1;
++        if (t->period_ns > 0)
++        {
++            uint64_t skips = (now_ns - t->expire_ns) / t->period_ns + 1;
++            t->expire_ns += skips * t->period_ns;
++        }
++        else
++        {
++            t->armed = 0;
++        }
++    }
++}
++
++static HANDLE hb_lt_promote_locked( struct hb_local_timer *t )
++{
++    HANDLE sh = 0;
++    unsigned int ret;
++    uint64_t now_ns;
++    struct object_attributes *objattr = NULL;
++    data_size_t objattr_len = 0;
++
++    if (t->server_handle) return t->server_handle;
++
++    if ((ret = wine_server_alloc_object_attributes( NULL, &objattr, &objattr_len )))
++        return 0;
++
++    SERVER_START_REQ( create_timer )
++    {
++        req->access = t->access;
++        req->manual = t->manual;
++        wine_server_add_data( req, objattr, objattr_len );
++        ret = wine_server_call( req );
++        sh = wine_server_ptr_handle( reply->handle );
++    }
++    SERVER_END_REQ;
++    free( objattr );
++    if (ret != STATUS_SUCCESS || !sh) return 0;
++
++    now_ns = hb_lt_now_ns();
++    hb_lt_update_locked( t, now_ns );
++
++    if (t->signaled || t->armed)
++    {
++        int64_t exp_100ns = 0;
++        if (!t->signaled)
++        {
++            if (t->expire_ns == UINT64_MAX)
++                exp_100ns = MAXLONGLONG;
++            else if (t->expire_ns > now_ns)
++            {
++                uint64_t rem = (t->expire_ns - now_ns + 99) / 100;
++                exp_100ns = (rem > 0x4000000000000000ULL) ? -(int64_t)0x4000000000000000LL : -(int64_t)rem;
++            }
++        }
++        SERVER_START_REQ( set_timer )
++        {
++            req->handle   = wine_server_obj_handle( sh );
++            req->period   = (ULONG)(t->period_ns / 1000000ULL);
++            req->expire   = exp_100ns;
++            req->callback = 0;
++            req->arg      = 0;
++            wine_server_call( req );
++        }
++        SERVER_END_REQ;
++    }
++
++    t->server_handle = sh;
++    pthread_cond_broadcast( &t->cond );
++    __atomic_fetch_add( &hb_lt_stat.promote, 1, __ATOMIC_RELAXED );
++    return sh;
++}
++
++HANDLE hb_local_timer_promote( HANDLE handle, BOOL detach_local )
++{
++    uint32_t slot = hb_lt_slot_of( handle );
++    uint8_t gen = hb_lt_gen_of( handle );
++    struct hb_local_timer *t = &hb_lt_slots[slot];
++    HANDLE sh = 0;
++    BOOL free_bit = FALSE;
++
++    pthread_mutex_lock( &t->lock );
++    if (t->in_use && t->gen == gen)
++    {
++        sh = hb_lt_promote_locked( t );
++        if (sh && detach_local)
++        {
++            t->in_use = 0;
++            t->armed = 0;
++            t->signaled = 0;
++            t->server_handle = 0;
++            pthread_cond_broadcast( &t->cond );
++            free_bit = (t->waiters == 0);
++        }
++    }
++    pthread_mutex_unlock( &t->lock );
++    if (free_bit) hb_lt_free_bit( slot );
++    return sh;
++}
++
++NTSTATUS hb_local_timer_close( HANDLE handle )
++{
++    uint32_t slot = hb_lt_slot_of( handle );
++    uint8_t gen = hb_lt_gen_of( handle );
++    struct hb_local_timer *t = &hb_lt_slots[slot];
++    HANDLE sh = 0;
++    BOOL free_bit = FALSE;
++
++    pthread_mutex_lock( &t->lock );
++    if (!t->in_use || t->gen != gen)
++    {
++        pthread_mutex_unlock( &t->lock );
++        return STATUS_INVALID_HANDLE;
++    }
++    sh = t->server_handle;
++    t->in_use = 0;
++    t->armed = 0;
++    t->signaled = 0;
++    t->server_handle = 0;
++    pthread_cond_broadcast( &t->cond );
++    free_bit = (t->waiters == 0);
++    pthread_mutex_unlock( &t->lock );
++
++    if (free_bit) hb_lt_free_bit( slot );
++    __atomic_fetch_add( &hb_lt_stat.close, 1, __ATOMIC_RELAXED );
++    hb_lt_stat_maybe_print();
++    if (sh) return NtClose( sh );
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS hb_local_timer_wait( HANDLE handle, BOOLEAN alertable, const LARGE_INTEGER *timeout )
++{
++    uint32_t slot = hb_lt_slot_of( handle );
++    uint8_t gen = hb_lt_gen_of( handle );
++    struct hb_local_timer *t = &hb_lt_slots[slot];
++    BOOL has_timeout = FALSE;
++    uint64_t wait_end_ns = 0;
++    NTSTATUS status = STATUS_SUCCESS;
++    HANDLE promoted = 0;
++    BOOL free_bit = FALSE;
++
++    if (alertable)
++    {
++        promoted = hb_local_timer_promote( handle, FALSE );
++        if (!promoted) return STATUS_INVALID_HANDLE;
++        return NtWaitForSingleObject( promoted, alertable, timeout );
++    }
++
++    if (timeout)
++    {
++        has_timeout = TRUE;
++        if (timeout->QuadPart == 0)
++        {
++            wait_end_ns = 0;
++        }
++        else if (timeout->QuadPart < 0)
++        {
++            uint64_t now_ns = hb_lt_now_ns();
++            uint64_t ticks = (uint64_t)(-(timeout->QuadPart + 1)) + 1ULL;
++            wait_end_ns = (ticks > (UINT64_MAX - now_ns) / 100ULL) ? UINT64_MAX : (now_ns + ticks * 100ULL);
++        }
++        else
++        {
++            LARGE_INTEGER sys_now;
++            NtQuerySystemTime( &sys_now );
++            if (timeout->QuadPart <= sys_now.QuadPart)
++                wait_end_ns = 0;
++            else
++            {
++                uint64_t now_ns = hb_lt_now_ns();
++                uint64_t ticks = (uint64_t)(timeout->QuadPart - sys_now.QuadPart);
++                wait_end_ns = (ticks > (UINT64_MAX - now_ns) / 100ULL) ? UINT64_MAX : (now_ns + ticks * 100ULL);
++            }
++        }
++    }
++
++    __atomic_fetch_add( &hb_lt_stat.wait, 1, __ATOMIC_RELAXED );
++
++    pthread_mutex_lock( &t->lock );
++    if (!t->in_use || t->gen != gen)
++    {
++        pthread_mutex_unlock( &t->lock );
++        return STATUS_INVALID_HANDLE;
++    }
++    t->waiters++;
++
++    for (;;)
++    {
++        uint64_t now_ns, target_ns = 0;
++        BOOL has_target = FALSE;
++
++        if (!t->in_use || t->gen != gen)
++        {
++            status = STATUS_INVALID_HANDLE;
++            break;
++        }
++        if (t->server_handle)
++        {
++            promoted = t->server_handle;
++            break;
++        }
++
++        now_ns = hb_lt_now_ns();
++        hb_lt_update_locked( t, now_ns );
++
++        if (t->signaled)
++        {
++            if (!t->manual) t->signaled = 0;
++            status = STATUS_SUCCESS;
++            break;
++        }
++
++        if (has_timeout && now_ns >= wait_end_ns)
++        {
++            status = STATUS_TIMEOUT;
++            break;
++        }
++
++        if (t->armed)
++        {
++            target_ns = t->expire_ns;
++            has_target = TRUE;
++        }
++        if (has_timeout && (!has_target || wait_end_ns < target_ns))
++        {
++            target_ns = wait_end_ns;
++            has_target = TRUE;
++        }
++
++        if (!has_target)
++        {
++            pthread_cond_wait( &t->cond, &t->lock );
++        }
++        else
++        {
++            uint64_t rem_ns = (target_ns > now_ns) ? (target_ns - now_ns) : 0;
++            if (rem_ns > 0)
++            {
++                struct timespec rel;
++                if (rem_ns > 3600ULL * 1000000000ULL) rem_ns = 3600ULL * 1000000000ULL;
++                rel.tv_sec  = (time_t)(rem_ns / 1000000000ULL);
++                rel.tv_nsec = (long)(rem_ns % 1000000000ULL);
++#ifdef __APPLE__
++                pthread_cond_timedwait_relative_np( &t->cond, &t->lock, &rel );
++#else
++                struct timespec absts;
++                clock_gettime( CLOCK_REALTIME, &absts );
++                absts.tv_sec += rel.tv_sec;
++                absts.tv_nsec += rel.tv_nsec;
++                if (absts.tv_nsec >= 1000000000L) { absts.tv_sec++; absts.tv_nsec -= 1000000000L; }
++                pthread_cond_timedwait( &t->cond, &t->lock, &absts );
++#endif
++            }
++        }
++    }
++
++    t->waiters--;
++    free_bit = (!t->in_use && t->waiters == 0);
++    pthread_mutex_unlock( &t->lock );
++
++    if (free_bit) hb_lt_free_bit( slot );
++    if (promoted) return NtWaitForSingleObject( promoted, alertable, timeout );
++    return status;
++}
++
+ /**************************************************************************
+  *		NtCreateTimer (NTDLL.@)
+  */
+@@ -2229,6 +2607,57 @@ NTSTATUS WINAPI NtCreateTimer( HANDLE *handle, ACCESS_MASK access, const OBJECT_
+ 
+     *handle = 0;
+     if (type != NotificationTimer && type != SynchronizationTimer) return STATUS_INVALID_PARAMETER;
++
++    if (hb_local_timer_enabled() &&
++        (!attr || ((!attr->ObjectName || attr->ObjectName->Length == 0) &&
++                   !(attr->Attributes & OBJ_INHERIT) && !attr->RootDirectory)))
++    {
++        uint32_t slot = HB_LT_MAX;
++        int w;
++        pthread_mutex_lock( &hb_lt_alloc_lock );
++        for (w = 0; w < HB_LT_WORDS; w++)
++        {
++            uint64_t free_mask = ~hb_lt_bitmap[w];
++            if (free_mask)
++            {
++                int bit = __builtin_ctzll( free_mask );
++                hb_lt_bitmap[w] |= (1ULL << bit);
++                slot = (uint32_t)(w * 64 + bit);
++                break;
++            }
++        }
++        pthread_mutex_unlock( &hb_lt_alloc_lock );
++
++        if (slot < HB_LT_MAX)
++        {
++            struct hb_local_timer *t = &hb_lt_slots[slot];
++            uint8_t gen;
++            if (!t->inited)
++            {
++                pthread_mutex_init( &t->lock, NULL );
++                pthread_cond_init( &t->cond, NULL );
++                t->inited = 1;
++            }
++            pthread_mutex_lock( &t->lock );
++            gen = (uint8_t)((t->gen % 31) + 1);
++            t->gen = gen;
++            t->in_use = 1;
++            t->manual = (type == NotificationTimer) ? 1 : 0;
++            t->armed = 0;
++            t->signaled = 0;
++            t->access = access;
++            t->expire_ns = 0;
++            t->period_ns = 0;
++            t->server_handle = 0;
++            pthread_mutex_unlock( &t->lock );
++
++            *handle = (HANDLE)(HB_LT_TAG | ((ULONG_PTR)gen << 11) | ((ULONG_PTR)slot << 2));
++            __atomic_fetch_add( &hb_lt_stat.create, 1, __ATOMIC_RELAXED );
++            hb_lt_stat_maybe_print();
++            return STATUS_SUCCESS;
++        }
++    }
++
+     if ((ret = wine_server_alloc_object_attributes( attr, &objattr, &len ))) return ret;
+ 
+     SERVER_START_REQ( create_timer )
+@@ -2284,11 +2713,85 @@ NTSTATUS WINAPI NtSetTimer( HANDLE handle, const LARGE_INTEGER *when, PTIMER_APC
+ 
+     TRACE( "(%p,%p,%p,%p,%08x,0x%08x,%p)\n", handle, when, callback, arg, resume, period, state );
+ 
++    if (hb_is_local_timer( handle ))
++    {
++        uint32_t slot = hb_lt_slot_of( handle );
++        uint8_t gen = hb_lt_gen_of( handle );
++        struct hb_local_timer *t = &hb_lt_slots[slot];
++        HANDLE sh = 0;
++
++        pthread_mutex_lock( &t->lock );
++        if (!t->in_use || t->gen != gen)
++        {
++            pthread_mutex_unlock( &t->lock );
++            return STATUS_INVALID_HANDLE;
++        }
++        if (t->server_handle || callback)
++        {
++            sh = hb_lt_promote_locked( t );
++            pthread_mutex_unlock( &t->lock );
++            if (!sh) return STATUS_INVALID_HANDLE;
++            handle = sh;
++        }
++        else
++        {
++            uint64_t now_ns = hb_lt_now_ns();
++            BOOLEAN prev;
++            hb_lt_update_locked( t, now_ns );
++            prev = t->signaled;
++
++            if (when->QuadPart <= 0)
++            {
++                uint64_t ticks = (when->QuadPart == 0) ? 0ULL : ((uint64_t)(-(when->QuadPart + 1)) + 1ULL);
++                t->expire_ns = (ticks > (UINT64_MAX - now_ns) / 100ULL) ? UINT64_MAX : (now_ns + ticks * 100ULL);
++            }
++            else
++            {
++                LARGE_INTEGER sys_now;
++                NtQuerySystemTime( &sys_now );
++                if (when->QuadPart <= sys_now.QuadPart)
++                    t->expire_ns = now_ns;
++                else
++                {
++                    uint64_t ticks = (uint64_t)(when->QuadPart - sys_now.QuadPart);
++                    t->expire_ns = (ticks > (UINT64_MAX - now_ns) / 100ULL) ? UINT64_MAX : (now_ns + ticks * 100ULL);
++                }
++            }
++            t->period_ns = (uint64_t)period * 1000000ULL;
++            if (t->expire_ns <= now_ns)
++            {
++                t->signaled = 1;
++                if (t->period_ns > 0)
++                {
++                    t->expire_ns = now_ns + t->period_ns;
++                    t->armed = 1;
++                }
++                else
++                {
++                    t->armed = 0;
++                }
++            }
++            else
++            {
++                t->signaled = 0;
++                t->armed = 1;
++            }
++            pthread_cond_broadcast( &t->cond );
++            pthread_mutex_unlock( &t->lock );
++
++            if (state) *state = prev;
++            __atomic_fetch_add( &hb_lt_stat.set, 1, __ATOMIC_RELAXED );
++            return resume ? STATUS_TIMER_RESUME_IGNORED : STATUS_SUCCESS;
++        }
++    }
++
+     SERVER_START_REQ( set_timer )
+     {
++        LONGLONG expire = when->QuadPart;
++        if (expire < -(LONGLONG)0x4000000000000000LL) expire = -(LONGLONG)0x4000000000000000LL;
+         req->handle   = wine_server_obj_handle( handle );
+         req->period   = period;
+-        req->expire   = when->QuadPart;
++        req->expire   = expire;
+         req->callback = wine_server_client_ptr( callback );
+         req->arg      = wine_server_client_ptr( arg );
+         ret = wine_server_call( req );
+@@ -2311,6 +2814,39 @@ NTSTATUS WINAPI NtCancelTimer( HANDLE handle, BOOLEAN *state )
+ 
+     TRACE( "handle %p, state %p\n", handle, state );
+ 
++    if (hb_is_local_timer( handle ))
++    {
++        uint32_t slot = hb_lt_slot_of( handle );
++        uint8_t gen = hb_lt_gen_of( handle );
++        struct hb_local_timer *t = &hb_lt_slots[slot];
++
++        pthread_mutex_lock( &t->lock );
++        if (!t->in_use || t->gen != gen)
++        {
++            pthread_mutex_unlock( &t->lock );
++            return STATUS_INVALID_HANDLE;
++        }
++        if (t->server_handle)
++        {
++            HANDLE sh = t->server_handle;
++            pthread_mutex_unlock( &t->lock );
++            handle = sh;
++        }
++        else
++        {
++            uint64_t now_ns = hb_lt_now_ns();
++            BOOLEAN prev;
++            hb_lt_update_locked( t, now_ns );
++            prev = t->signaled;
++            t->armed = 0;
++            pthread_cond_broadcast( &t->cond );
++            pthread_mutex_unlock( &t->lock );
++            if (state) *state = prev;
++            __atomic_fetch_add( &hb_lt_stat.cancel, 1, __ATOMIC_RELAXED );
++            return STATUS_SUCCESS;
++        }
++    }
++
+     SERVER_START_REQ( cancel_timer )
+     {
+         req->handle = wine_server_obj_handle( handle );
+@@ -2339,6 +2875,38 @@ NTSTATUS WINAPI NtQueryTimer( HANDLE handle, TIMER_INFORMATION_CLASS class,
+     case TimerBasicInformation:
+         if (len < sizeof(TIMER_BASIC_INFORMATION)) return STATUS_INFO_LENGTH_MISMATCH;
+ 
++        if (hb_is_local_timer( handle ))
++        {
++            uint32_t slot = hb_lt_slot_of( handle );
++            uint8_t gen = hb_lt_gen_of( handle );
++            struct hb_local_timer *t = &hb_lt_slots[slot];
++
++            pthread_mutex_lock( &t->lock );
++            if (!t->in_use || t->gen != gen)
++            {
++                pthread_mutex_unlock( &t->lock );
++                return STATUS_INVALID_HANDLE;
++            }
++            if (t->server_handle)
++            {
++                HANDLE sh = t->server_handle;
++                pthread_mutex_unlock( &t->lock );
++                handle = sh;
++            }
++            else
++            {
++                uint64_t now_ns = hb_lt_now_ns();
++                hb_lt_update_locked( t, now_ns );
++                basic_info->RemainingTime.QuadPart = (t->armed && t->expire_ns > now_ns)
++                    ? (LONGLONG)((t->expire_ns - now_ns) / 100) : 0;
++                basic_info->TimerState = t->signaled;
++                pthread_mutex_unlock( &t->lock );
++                if (ret_len) *ret_len = sizeof(TIMER_BASIC_INFORMATION);
++                __atomic_fetch_add( &hb_lt_stat.query, 1, __ATOMIC_RELAXED );
++                return STATUS_SUCCESS;
++            }
++        }
++
+         SERVER_START_REQ( get_timer_info )
+         {
+             req->handle = wine_server_obj_handle( handle );
+@@ -2378,6 +2946,8 @@ NTSTATUS WINAPI NtWaitForMultipleObjects( DWORD count, const HANDLE *handles, WA
+                                           BOOLEAN alertable, const LARGE_INTEGER *timeout )
+ {
+     union select_op select_op;
++    HANDLE resolved[MAXIMUM_WAIT_OBJECTS];
++    BOOL any_local = FALSE;
+     UINT i, flags = SELECT_INTERRUPTIBLE;
+     unsigned int ret;
+ 
+@@ -2397,6 +2967,24 @@ NTSTATUS WINAPI NtWaitForMultipleObjects( DWORD count, const HANDLE *handles, WA
+         if (is_pseudo_handle( handles[i] )) return STATUS_INVALID_HANDLE;
+     }
+ 
++    if (count == 1 && hb_is_local_timer( handles[0] ))
++        return hb_local_timer_wait( handles[0], alertable, timeout );
++
++    for (i = 0; i < count; i++)
++    {
++        if (hb_is_local_timer( handles[i] ))
++        {
++            if (!any_local)
++            {
++                memcpy( resolved, handles, count * sizeof(HANDLE) );
++                any_local = TRUE;
++            }
++            resolved[i] = hb_local_timer_promote( handles[i], FALSE );
++            if (!resolved[i]) return STATUS_INVALID_HANDLE;
++        }
++    }
++    if (any_local) handles = resolved;
++
+     if ((ret = inproc_wait( count, handles, type, alertable, timeout )) != STATUS_NOT_IMPLEMENTED)
+     {
+         TRACE( "-> %#x\n", ret );
+@@ -2423,6 +3011,9 @@ NTSTATUS WINAPI NtWaitForSingleObject( HANDLE handle, BOOLEAN alertable, const L
+ 
+     TRACE( "handle %p, alertable %u, timeout %s\n", handle, alertable, debugstr_timeout(timeout) );
+ 
++    if (hb_is_local_timer( handle ))
++        return hb_local_timer_wait( handle, alertable, timeout );
++
+     if ((ret = inproc_wait( 1, &handle, WaitAny, alertable, timeout )) != STATUS_NOT_IMPLEMENTED)
+     {
+         TRACE( "-> %#x\n", ret );
+@@ -2452,6 +3043,17 @@ NTSTATUS WINAPI NtSignalAndWaitForSingleObject( HANDLE signal, HANDLE wait,
+ 
+     if (!signal) return STATUS_INVALID_HANDLE;
+ 
++    if (hb_is_local_timer( signal ))
++    {
++        signal = hb_local_timer_promote( signal, FALSE );
++        if (!signal) return STATUS_INVALID_HANDLE;
++    }
++    if (hb_is_local_timer( wait ))
++    {
++        wait = hb_local_timer_promote( wait, FALSE );
++        if (!wait) return STATUS_INVALID_HANDLE;
++    }
++
+     if ((ret = inproc_signal_and_wait( signal, wait, alertable, timeout )) != STATUS_NOT_IMPLEMENTED)
+         return ret;
+ 
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index 035783c..67757a2 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -423,6 +423,10 @@ extern void dbg_init(void);
+ 
+ extern void close_inproc_sync( HANDLE handle );
+ 
++extern BOOL hb_is_local_timer( HANDLE handle );
++extern NTSTATUS hb_local_timer_close( HANDLE handle );
++extern HANDLE hb_local_timer_promote( HANDLE handle, BOOL detach_local );
++
+ extern NTSTATUS call_user_apc_dispatcher( CONTEXT *context_ptr, unsigned int flags, ULONG_PTR arg1, ULONG_PTR arg2,
+                                           ULONG_PTR arg3, PNTAPCFUNC func, NTSTATUS status );
+ extern NTSTATUS call_user_exception_dispatcher( struct thread_data *data, EXCEPTION_RECORD *rec,
+-- 
+2.47.0
