@@ -297,6 +297,9 @@ struct AthenaPatchCLI {
                 print("Migrated \(res.importedKeys.count) var(s) into Athena .env: \(res.importedKeys.joined(separator: ", "))")
                 print("Trimmed Steam LaunchOptions -> \(res.trimmedLaunchOptions)")
 
+            case "msfs":
+                try await MSFSCommand.run(args: Array(args.dropFirst()), services: services, wantsJSON: wantsJSON)
+
             default:
                 fputs("error: unknown command '\(command)'\n", stderr)
                 printUsage()
@@ -373,6 +376,9 @@ struct AthenaPatchCLI {
           \(AthenaIdentity.cliName) set-compat <game-id>
           \(AthenaIdentity.cliName) migrate-launch <game-id>
           \(AthenaIdentity.cliName) --version
+
+        Microsoft Flight Simulator 2024:
+        \(MSFSCommand.usage)
         """)
     }
 }

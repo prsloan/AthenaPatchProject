@@ -1,0 +1,415 @@
+// AthenaPatchInterface -- Frontend-neutral facade for the Microsoft Flight Simulator 2024 helpers.
+// Sequences UserCfg.opt, SimConnect.xml, the .env profile, the NotProton plugin conf, and vPilot so the
+// CLI, the SwiftUI client, and third-party tools all get the same behaviour from one call.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import Foundation
+
+/// Constants identifying Microsoft Flight Simulator 2024 across the library.
+public enum MSFS2024 {
+    /// Steam AppID of Microsoft Flight Simulator 2024.
+    public static let steamAppId: UInt32 = 2537590
+    /// `GameManifest.id` of the shipped manifest (`games/msfs-2024.json`).
+    public static let gameId = "msfs-2024"
+}
+
+/// Which set of in-process diagnostics the MSFS 2024 `.env` profile carries.
+public enum MSFSFlightMode: String, Codable, Equatable, Sendable, CaseIterable {
+    /// No HUD and no per-second counters. The mode to fly in.
+    case clean
+    /// Metal HUD plus MoltenVK barrier and page-fault counters written to the Wine log.
+    case diagnostic
+
+    /// Profile keys that are set to `"1"` in diagnostic mode and removed in clean mode.
+    public static let diagnosticKeys = ["MTL_HUD_ENABLED", "HB_MVK_BARRIERSTAT", "HB_FAULTSTAT"]
+
+    /// The mode a saved profile is in: diagnostic as soon as any diagnostic key is switched on.
+    public static func current(in profile: GameProfile) -> MSFSFlightMode {
+        diagnosticKeys.contains { profile.values[$0] == "1" } ? .diagnostic : .clean
+    }
+}
+
+/// What VATSIM Mode changed when it was switched on, so switching it off can undo exactly that.
+///
+/// Stored as JSON under Application Support so the CLI, the app, and any other tool built on the
+/// library share one record (it used to live in the GUI's `UserDefaults`, invisible to everything else).
+public struct MSFSVATSIMModeRecord: Codable, Equatable, Sendable {
+    /// `AircraftTrafficQuantity` before VATSIM Mode turned simulated traffic off, if it was on.
+    public var savedAirTrafficQuantity: Int?
+    /// `ParkedAircraftQuantity` before VATSIM Mode turned simulated traffic off, if it was on.
+    public var savedParkedAircraftQuantity: Int?
+    /// `true` when VATSIM Mode itself switched SimConnect TCP on, so switching the mode off should
+    /// switch it back off. `false` when the user had already enabled SimConnect independently.
+    public var enabledSimConnect: Bool
+
+    public init(
+        savedAirTrafficQuantity: Int? = nil,
+        savedParkedAircraftQuantity: Int? = nil,
+        enabledSimConnect: Bool = false
+    ) {
+        self.savedAirTrafficQuantity = savedAirTrafficQuantity
+        self.savedParkedAircraftQuantity = savedParkedAircraftQuantity
+        self.enabledSimConnect = enabledSimConnect
+    }
+}
+
+/// Outcome of switching VATSIM Mode on or off.
+public struct MSFSVATSIMModeChange: Equatable, Sendable {
+    /// The mode that was requested.
+    public let isEnabled: Bool
+    public let userCfg: MSFSUserCfgState
+    public let simConnect: SimConnectState
+    /// Whether this call changed `SimConnect.xml` (enabled it, or restored the user's original).
+    public let changedSimConnect: Bool
+}
+
+/// One snapshot of everything the ATC / VATSIM panel shows.
+public struct MSFSATCStatus: Equatable, Sendable {
+    public let vPilot: VPilotState
+    public let simConnect: SimConnectState
+    public let userCfg: MSFSUserCfgState
+    /// Whether something is accepting TCP connections on the SimConnect port right now (MSFS is running).
+    public let isSimConnectListening: Bool
+
+    /// VATSIM Mode counts as active when SimConnect TCP is on locally and simulated traffic is off.
+    /// Derived from the files on disk, so it stays correct if the user edits them by hand.
+    public var isVATSIMModeActive: Bool {
+        simConnect.localEnabled && (!userCfg.exists || !userCfg.simulatedAirTrafficEnabled)
+    }
+
+    public init(
+        vPilot: VPilotState,
+        simConnect: SimConnectState,
+        userCfg: MSFSUserCfgState,
+        isSimConnectListening: Bool
+    ) {
+        self.vPilot = vPilot
+        self.simConnect = simConnect
+        self.userCfg = userCfg
+        self.isSimConnectListening = isSimConnectListening
+    }
+}
+
+public enum MSFS2024Error: Error, Equatable, Sendable, LocalizedError {
+    /// Steam has not created the game's Wine prefix yet, so there are no settings files to manage.
+    case winePrefixNotFound(gameTitle: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .winePrefixNotFound(let title):
+            return "Wine prefix not found for \(title). Launch it once from Steam first."
+        }
+    }
+}
+
+/// Everything Athena Patch can do for Microsoft Flight Simulator 2024 beyond installing the fix.
+///
+/// Methods take the `LibraryEntry` returned by `AthenaEngine.loadLibrary`. Get an instance from
+/// `AthenaServices.msfs2024`:
+///
+/// ```swift
+/// let athena = try AthenaServices.live()
+/// let library = try await athena.engine.loadLibrary(includeUnowned: false)
+/// if let msfs = library.first(where: { $0.id == MSFS2024.gameId }) {
+///     try athena.msfs2024.setVATSIMMode(enabled: true, for: msfs)
+/// }
+/// ```
+///
+/// Calls that read or write files are synchronous and should run off the main thread in a GUI.
+public struct MSFS2024Service: Sendable {
+    public let runnerStack: RunnerStackStrategy
+    public let userCfg: MSFSUserCfgManager
+    public let simConnect: SimConnectManager
+    public let vPilot: VPilotManager
+    /// File holding the `MSFSVATSIMModeRecord` while VATSIM Mode is on.
+    public let vatsimRecordURL: URL
+
+    private let profileStore: ProfileStoring
+    private let hookManager: AthenaHookManager
+    private let payloadRepository: PayloadRepository
+    private let notProtonLaunchersDirectory: URL
+    private let fs: FileSystemProtocol
+
+    public init(
+        profileStore: ProfileStoring,
+        hookManager: AthenaHookManager,
+        payloadRepository: PayloadRepository,
+        runnerStack: RunnerStackStrategy,
+        home: URL = AthenaIdentity.homeDirectory(),
+        userCfg: MSFSUserCfgManager? = nil,
+        simConnect: SimConnectManager? = nil,
+        vPilot: VPilotManager? = nil,
+        fs: FileSystemProtocol = LocalFileSystem()
+    ) {
+        self.profileStore = profileStore
+        self.hookManager = hookManager
+        self.payloadRepository = payloadRepository
+        self.runnerStack = runnerStack
+        self.userCfg = userCfg ?? MSFSUserCfgManager(fs: fs)
+        self.simConnect = simConnect ?? SimConnectManager(fs: fs)
+        self.vPilot = vPilot ?? VPilotManager(homeDirectory: home, fs: fs)
+        self.vatsimRecordURL = AthenaIdentity.stateDirectory(home: home)
+            .appendingPathComponent("msfs2024-vatsim-mode.json")
+        self.notProtonLaunchersDirectory = RunnerStackStrategy.defaultNotProtonLaunchersDirectory(home: home)
+        self.fs = fs
+    }
+
+    // MARK: - Runner stack and graphics settings
+
+    /// Deployed-versus-pinned state of the MoltenVK / Wine runner stack. Checks whether the game is running.
+    public func runnerStackInspection(for entry: LibraryEntry) -> RunnerStackInspection {
+        runnerStack.inspect(manifest: entry.manifest, installation: entry.installation)
+    }
+
+    /// Current `UserCfg.opt` settings, or a state with `exists == false` before the game's first launch.
+    public func userCfgState(for entry: LibraryEntry) -> MSFSUserCfgState {
+        guard let prefix = entry.installation?.compatDataPrefix else {
+            return MSFSUserCfgState(exists: false, filePath: "", hasBackup: false)
+        }
+        return userCfg.inspect(prefix: prefix)
+    }
+
+    /// Rewrites the graphics keys of `UserCfg.opt` to a curated preset. The original is kept as
+    /// `UserCfg.opt.athena-backup` the first time anything is changed.
+    @discardableResult
+    public func applyGraphicsPreset(_ preset: MSFSGraphicsPreset, for entry: LibraryEntry) throws -> MSFSUserCfgState {
+        try userCfg.applyPreset(preset, inPrefix: try prefix(for: entry))
+    }
+
+    /// Puts back the `UserCfg.opt` that was saved before Athena Patch first changed it.
+    @discardableResult
+    public func restoreUserCfgBackup(for entry: LibraryEntry) throws -> MSFSUserCfgState {
+        try userCfg.restoreBackup(inPrefix: try prefix(for: entry))
+    }
+
+    /// Switches simulated AI and parked aircraft on or off without touching any other setting.
+    @discardableResult
+    public func setSimulatedAirTraffic(enabled: Bool, for entry: LibraryEntry) throws -> MSFSUserCfgState {
+        try userCfg.setSimulatedAirTraffic(enabled: enabled, inPrefix: try prefix(for: entry))
+    }
+
+    // MARK: - Flight mode (.env profile)
+
+    /// The flight mode of the saved profile, or of the recommended profile when none is saved yet.
+    public func flightMode(for entry: LibraryEntry) -> MSFSFlightMode {
+        MSFSFlightMode.current(in: entry.activeProfile ?? entry.recommendedProfile.profile)
+    }
+
+    /// Switches the diagnostic HUD and counters on or off in the game's `.env` profile, and
+    /// regenerates the NotProton plugin conf so the change applies on the next launch.
+    ///
+    /// - Returns: The profile as saved.
+    @discardableResult
+    public func setFlightMode(_ mode: MSFSFlightMode, for entry: LibraryEntry) throws -> GameProfile {
+        guard let appId = entry.manifest.steamAppId else {
+            throw AthenaServicesError.missingSteamAppId(gameId: entry.id)
+        }
+        var profile = try profileStore.loadProfile(for: appId) ?? entry.recommendedProfile.profile
+        switch mode {
+        case .diagnostic:
+            for key in MSFSFlightMode.diagnosticKeys {
+                profile.values[key] = "1"
+            }
+        case .clean:
+            for key in MSFSFlightMode.diagnosticKeys {
+                profile.values.removeValue(forKey: key)
+            }
+            // Keep MoltenVK at errors-only so the Wine log stays small on long flights.
+            profile.values["MVK_CONFIG_LOG_LEVEL"] = "1"
+        }
+        try profileStore.saveProfile(profile, headerComment: nil)
+        try hookManager.syncGameProfilePluginConf(for: entry.manifest, profile: profile)
+        return profile
+    }
+
+    // MARK: - Wine log
+
+    /// Where NotProton writes the game's Wine log.
+    public func wineLogURL(for entry: LibraryEntry) -> URL {
+        MSFSLogAnalyzer.defaultLogURL(
+            appId: entry.manifest.steamAppId ?? MSFS2024.steamAppId,
+            launchersDirectory: notProtonLaunchersDirectory
+        )
+    }
+
+    /// Frame-rate, memory, and fault summary of the latest Wine log, or `nil` when there is no log yet.
+    public func analyzeWineLog(for entry: LibraryEntry) -> MSFSLogSummary? {
+        MSFSLogAnalyzer.analyze(at: wineLogURL(for: entry), fs: fs)
+    }
+
+    // MARK: - SimConnect
+
+    /// Current `SimConnect.xml` state, or a state with `exists == false` before the game's first launch.
+    public func simConnectState(for entry: LibraryEntry) -> SimConnectState {
+        guard let prefix = entry.installation?.compatDataPrefix else {
+            return SimConnectState(exists: false)
+        }
+        return simConnect.inspect(prefix: prefix)
+    }
+
+    /// Switches SimConnect TCP on (`127.0.0.1`, plus all interfaces when `allowLAN` is set) or off.
+    /// MSFS reads the file at startup, so a running sim needs a restart to pick the change up.
+    @discardableResult
+    public func setSimConnect(enabled: Bool, allowLAN: Bool = false, for entry: LibraryEntry) throws -> SimConnectState {
+        let prefix = try prefix(for: entry)
+        return enabled
+            ? try simConnect.enable(inPrefix: prefix, allowLAN: allowLAN)
+            : try simConnect.disable(inPrefix: prefix)
+    }
+
+    // MARK: - ATC status
+
+    /// Inspects vPilot, SimConnect, and `UserCfg.opt`, and probes the SimConnect port.
+    /// The probe can block for a short timeout, so call this off the main thread.
+    public func atcStatus(for entry: LibraryEntry) -> MSFSATCStatus {
+        let simConnectState = simConnectState(for: entry)
+        return MSFSATCStatus(
+            vPilot: vPilot.inspect(),
+            simConnect: simConnectState,
+            userCfg: userCfgState(for: entry),
+            isSimConnectListening: SimConnectManager.probeListening(port: simConnectState.port)
+        )
+    }
+
+    // MARK: - VATSIM Mode
+
+    /// The undo record written when VATSIM Mode was switched on, or `nil` when it is off.
+    public func vatsimModeRecord() -> MSFSVATSIMModeRecord? {
+        guard fs.fileExists(at: vatsimRecordURL), let data = try? fs.readData(at: vatsimRecordURL) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(MSFSVATSIMModeRecord.self, from: data)
+    }
+
+    /// Saves an undo record. Public so a frontend can carry over state it kept elsewhere before
+    /// this record existed. Normal callers never need it.
+    public func saveVATSIMModeRecord(_ record: MSFSVATSIMModeRecord) throws {
+        try fs.createDirectory(at: vatsimRecordURL.deletingLastPathComponent())
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try fs.writeDataAtomically(try encoder.encode(record), to: vatsimRecordURL)
+    }
+
+    /// Prepares MSFS 2024 for online ATC in one step, or undoes exactly what that step changed.
+    ///
+    /// Switching on turns simulated air and parked traffic off (it would collide with live network
+    /// traffic) and makes sure SimConnect TCP is on. Switching off restores the previous traffic
+    /// quantities, and turns SimConnect back off only if VATSIM Mode was what turned it on.
+    /// Switching on twice is safe: the original values recorded the first time are kept.
+    @discardableResult
+    public func setVATSIMMode(enabled: Bool, for entry: LibraryEntry) throws -> MSFSVATSIMModeChange {
+        let prefix = try prefix(for: entry)
+        return enabled ? try enableVATSIMMode(prefix: prefix) : try disableVATSIMMode(prefix: prefix)
+    }
+
+    private func enableVATSIMMode(prefix: URL) throws -> MSFSVATSIMModeChange {
+        var record = vatsimModeRecord() ?? MSFSVATSIMModeRecord()
+
+        var cfgState = userCfg.inspect(prefix: prefix)
+        if cfgState.exists {
+            // Only record quantities that are "on" (>= 0), so a second call cannot overwrite the
+            // user's real values with the -1 this mode wrote the first time.
+            if let air = cfgState.airTrafficQuantity, air >= 0 {
+                record.savedAirTrafficQuantity = air
+            }
+            if let parked = cfgState.parkedAircraftQuantity, parked >= 0 {
+                record.savedParkedAircraftQuantity = parked
+            }
+        }
+
+        var simConnectState = simConnect.inspect(prefix: prefix)
+        let needsSimConnect = !simConnectState.localEnabled
+        // Stays true across repeat calls once this mode has been the one to enable SimConnect.
+        record.enabledSimConnect = record.enabledSimConnect || needsSimConnect
+
+        // Persist the undo record before changing anything, so a failure part-way through is still reversible.
+        try saveVATSIMModeRecord(record)
+
+        if cfgState.exists {
+            cfgState = try userCfg.setSimulatedAirTraffic(enabled: false, inPrefix: prefix)
+        }
+        if needsSimConnect {
+            simConnectState = try simConnect.enable(inPrefix: prefix, allowLAN: simConnectState.lanEnabled)
+        }
+        return MSFSVATSIMModeChange(
+            isEnabled: true,
+            userCfg: cfgState,
+            simConnect: simConnectState,
+            changedSimConnect: needsSimConnect
+        )
+    }
+
+    private func disableVATSIMMode(prefix: URL) throws -> MSFSVATSIMModeChange {
+        let record = vatsimModeRecord() ?? MSFSVATSIMModeRecord()
+
+        var simConnectState = simConnect.inspect(prefix: prefix)
+        if record.enabledSimConnect {
+            simConnectState = try simConnect.disable(inPrefix: prefix)
+        }
+        var cfgState = userCfg.inspect(prefix: prefix)
+        if cfgState.exists {
+            cfgState = try userCfg.setTrafficQuantities(
+                air: record.savedAirTrafficQuantity ?? 1,
+                parked: record.savedParkedAircraftQuantity ?? 1,
+                inPrefix: prefix
+            )
+        }
+        if fs.fileExists(at: vatsimRecordURL) {
+            try fs.removeItem(at: vatsimRecordURL)
+        }
+        return MSFSVATSIMModeChange(
+            isEnabled: false,
+            userCfg: cfgState,
+            simConnect: simConnectState,
+            changedSimConnect: record.enabledSimConnect
+        )
+    }
+
+    // MARK: - vPilot
+
+    /// Installs or repairs vPilot in its own Wine prefix, and makes sure SimConnect TCP is on so
+    /// it can reach the sim. Downloads the vPilot installer from its publisher.
+    ///
+    /// - Parameter progress: Called with a short description as each step starts. May be called from any thread.
+    @discardableResult
+    public func installVPilot(
+        for entry: LibraryEntry,
+        progress: (@Sendable (String) -> Void)? = nil
+    ) async throws -> VPilotState {
+        ensureLocalSimConnect(for: entry)
+        return try await vPilot.install(
+            msfsPrefix: entry.installation?.compatDataPrefix,
+            payloadRepository: payloadRepository,
+            progress: progress
+        )
+    }
+
+    /// Starts vPilot detached from the caller, first making sure SimConnect TCP is on.
+    public func launchVPilot(for entry: LibraryEntry) throws {
+        ensureLocalSimConnect(for: entry)
+        try vPilot.launch(msfsPrefix: entry.installation?.compatDataPrefix, payloadRepository: payloadRepository)
+    }
+
+    /// Stops vPilot and its private Wine server. The game's own Wine prefix is not touched.
+    public func stopVPilot() async {
+        await vPilot.stop()
+    }
+
+    // MARK: - Helpers
+
+    private func prefix(for entry: LibraryEntry) throws -> URL {
+        guard let prefix = entry.installation?.compatDataPrefix else {
+            throw MSFS2024Error.winePrefixNotFound(gameTitle: entry.manifest.title)
+        }
+        return prefix
+    }
+
+    /// Best effort: vPilot still installs and starts without it, and reports the missing connection itself.
+    private func ensureLocalSimConnect(for entry: LibraryEntry) {
+        guard let prefix = entry.installation?.compatDataPrefix,
+              !simConnect.inspect(prefix: prefix).localEnabled else {
+            return
+        }
+        _ = try? simConnect.enable(inPrefix: prefix, allowLAN: false)
+    }
+}

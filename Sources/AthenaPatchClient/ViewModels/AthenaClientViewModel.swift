@@ -49,13 +49,8 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
     /// The view model adds presentation state on top; it does not construct or sequence services itself.
     let services: AthenaServices
     private(set) lazy var detailExtensions: GameDetailExtensionRegistry = {
-        GameDetailExtensionRegistry.default(host: self, runnerStackStrategy: services.runnerStack)
+        GameDetailExtensionRegistry.default(host: self, services: services)
     }()
-
-    // `GameExtensionHost` conformance.
-    var engine: AthenaEngine { services.engine }
-    var hookManager: AthenaHookManager { services.hookManager }
-    var payloadRepository: PayloadRepository { services.payloadRepository }
 
     /// Host hardware summary shown in the sidebar and in "tuned for your Mac" copy.
     var hardware: HardwareProfile { services.engine.hardware }
@@ -366,6 +361,19 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
             lastError = nil
         } catch {
             lastError = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
+        }
+    }
+
+    func perform(_ operation: @MainActor () async throws -> String?) async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            if let message = try await operation() {
+                statusBanner = message
+                lastError = nil
+            }
+        } catch {
+            lastError = error.localizedDescription
         }
     }
 

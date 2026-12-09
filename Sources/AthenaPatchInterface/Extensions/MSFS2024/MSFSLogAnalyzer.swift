@@ -48,7 +48,7 @@ public struct MSFSLogSummary: Equatable, Sendable {
 /// Parses MSFS 2024's `notproton-wine.log` for `hb-framestat:`, `hb-memstat:`, and pipeline/profile lines.
 public enum MSFSLogAnalyzer {
     public static func defaultLogURL(
-        appId: UInt32 = 2537590,
+        appId: UInt32 = MSFS2024.steamAppId,
         launchersDirectory: URL = RunnerStackStrategy.defaultNotProtonLaunchersDirectory()
     ) -> URL {
         launchersDirectory
