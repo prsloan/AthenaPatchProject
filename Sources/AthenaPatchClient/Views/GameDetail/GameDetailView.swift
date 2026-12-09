@@ -7,7 +7,7 @@ import SwiftUI
 
 struct GameDetailView: View {
     let entry: LibraryEntry
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
 
     private var detailExtension: (any GameDetailExtension)? {
         viewModel.detailExtensions.extensionFor(manifest: entry.manifest)

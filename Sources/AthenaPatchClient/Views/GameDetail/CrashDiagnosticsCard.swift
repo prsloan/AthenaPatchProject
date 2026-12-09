@@ -10,7 +10,7 @@ struct CrashDiagnosticsCard: View {
     let engineName: String
     /// The game's UI extension, which may contribute extra actions and result panels.
     let detailExtension: (any GameDetailExtension)?
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
 
     @State private var showingCrashImporter = false
 

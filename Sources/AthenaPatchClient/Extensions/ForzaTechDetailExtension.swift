@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AthenaPatchInterface
+import Observation
 import SwiftUI
 
 @MainActor
-final class ForzaTechDetailViewModel: ObservableObject {
-    @Published var stallResultsByGame: [String: GameStallResult] = [:]
+@Observable
+final class ForzaTechDetailViewModel {
+    var stallResultsByGame: [String: GameStallResult] = [:]
 
-    private weak var host: (any GameExtensionHost)?
+    @ObservationIgnored private weak var host: (any GameExtensionHost)?
 
     init(host: any GameExtensionHost) {
         self.host = host
@@ -73,7 +75,7 @@ struct ForzaTechDetailExtension: GameDetailExtension {
 
 private struct ForzaStallResultContainer: View {
     let entryId: String
-    @ObservedObject var viewModel: ForzaTechDetailViewModel
+    let viewModel: ForzaTechDetailViewModel
 
     var body: some View {
         if let stall = viewModel.stallResultsByGame[entryId] {

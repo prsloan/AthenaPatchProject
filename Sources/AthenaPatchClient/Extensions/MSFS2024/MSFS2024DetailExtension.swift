@@ -40,7 +40,7 @@ struct MSFS2024DetailExtension: GameDetailExtension {
 
 struct MSFSLogResultContainer: View {
     let entryId: String
-    @ObservedObject var viewModel: MSFS2024DetailViewModel
+    let viewModel: MSFS2024DetailViewModel
 
     var body: some View {
         if let summary = viewModel.logResultsByGame[entryId] {

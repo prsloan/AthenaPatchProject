@@ -8,7 +8,7 @@ struct ProfileEditorCard: View {
     let entry: LibraryEntry
     /// The game's UI extension, which may contribute extra quick toggles.
     let detailExtension: (any GameDetailExtension)?
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
 
     @State private var newEnvKey: String = ""
     @State private var newEnvValue: String = ""

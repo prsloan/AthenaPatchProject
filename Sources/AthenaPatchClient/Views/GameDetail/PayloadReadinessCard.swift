@@ -6,7 +6,7 @@ import SwiftUI
 
 struct PayloadReadinessCard: View {
     let entry: LibraryEntry
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
 
     @State private var showAllPayloads = false
 

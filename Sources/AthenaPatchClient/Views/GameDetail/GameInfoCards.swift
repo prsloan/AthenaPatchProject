@@ -7,7 +7,7 @@ import SwiftUI
 /// Shown instead of the patch controls when the game is not installed.
 struct UnownedDiscoveryCard: View {
     let entry: LibraryEntry
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -51,7 +51,7 @@ struct UnownedDiscoveryCard: View {
 struct MinimalLaunchOptionsCard: View {
     let entry: LibraryEntry
     let launchLine: String
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -111,7 +111,7 @@ struct GameTipsCard: View {
 /// Hardware the fix was validated on, and upstream credits.
 struct HardwareAndCreditsCard: View {
     let entry: LibraryEntry
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

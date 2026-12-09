@@ -5,7 +5,7 @@ import AthenaPatchInterface
 import SwiftUI
 
 struct SidebarView: View {
-    @ObservedObject var viewModel: AthenaClientViewModel
+    @Bindable var viewModel: AthenaClientViewModel
 
     var body: some View {
         VStack(spacing: 0) {

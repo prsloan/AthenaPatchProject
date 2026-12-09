@@ -1,5 +1,5 @@
 // AthenaPatchClient -- Open/Closed UI extension seam with DI host contract.
-// Each extension owns its own @MainActor ObservableObject ViewModel rather than growing
+// Each extension owns its own @MainActor @Observable ViewModel rather than growing
 // AthenaClientViewModel into a monolith.
 // SPDX-License-Identifier: GPL-3.0-or-later
 

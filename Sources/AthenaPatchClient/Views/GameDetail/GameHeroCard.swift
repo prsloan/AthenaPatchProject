@@ -6,7 +6,7 @@ import SwiftUI
 
 struct GameHeroCard: View {
     let entry: LibraryEntry
-    @ObservedObject var viewModel: AthenaClientViewModel
+    let viewModel: AthenaClientViewModel
 
     @State private var confirmingRestore = false
 
