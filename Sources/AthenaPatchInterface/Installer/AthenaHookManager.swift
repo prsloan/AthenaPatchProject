@@ -172,7 +172,7 @@ public struct AthenaHookManager: Sendable {
         guard fs.fileExists(at: srcURL) else {
             return FixOperationResult(
                 succeeded: false,
-                message: "Built hook binary not found at \(srcURL.path). Run `bash scripts/build-engine.sh` first."
+                message: "\(Self.dylibName) was not found at \(srcURL.path). Download the release payloads (`\(AthenaIdentity.cliName) fetch-payloads`) or build it with `bash scripts/build-engine.sh`."
             )
         }
 

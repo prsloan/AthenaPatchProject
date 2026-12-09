@@ -46,6 +46,38 @@ public struct CrashDiagnosticEngine: Sendable {
         diagnosers.first { $0.engineName.caseInsensitiveCompare(name) == .orderedSame }
     }
 
+    /// Reads a crash or log file and diagnoses it in the context of `manifest`'s game.
+    ///
+    /// Prefers the diagnoser the manifest names in `crashEngine`, then any diagnoser that recognises
+    /// the file, and finally returns a diagnosis saying nothing matched, so a frontend always has
+    /// something to show.
+    ///
+    /// - Throws: When the file cannot be read as UTF-8 text.
+    public func diagnoseFile(
+        at url: URL,
+        for manifest: GameManifest,
+        fs: FileSystemReading = LocalFileSystem()
+    ) throws -> CrashDiagnosis {
+        let data = try fs.readData(at: url)
+        guard let content = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding, userInfo: [NSFilePathErrorKey: url.path])
+        }
+        let fileName = url.lastPathComponent
+        if let engineName = manifest.crashEngine,
+           let specific = diagnoser(forEngine: engineName),
+           specific.canDiagnose(fileName: fileName, content: content) {
+            return specific.diagnose(content)
+        }
+        if let matched = diagnose(fileName: fileName, content: content) {
+            return matched
+        }
+        return CrashDiagnosis(
+            engineName: manifest.crashEngine ?? "Unknown",
+            headline: "No known crash signature matched \(fileName).",
+            details: ["file": fileName]
+        )
+    }
+
     /// Locates the newest crash report file for a specific `LibraryEntry` if its manifest declares
     /// `crashReportSubpath` and the game has a Wine prefix on disk.
     public func findLatestCrashReport(for entry: LibraryEntry) -> URL? {

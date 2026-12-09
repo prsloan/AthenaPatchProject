@@ -189,7 +189,7 @@ public final class AthenaEngine: Sendable {
                 let updatedProfile = GameProfile(appId: appId, values: merged)
                 try profileStore.saveProfile(
                     updatedProfile,
-                    headerComment: "Managed by \(AthenaIdentity.clientName) for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
+                    headerComment: "Managed by \(AthenaIdentity.productName) for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
                 )
                 try hookManager?.syncGameProfilePluginConf(for: entry.manifest, profile: updatedProfile)
                 return FixOperationResult(
@@ -207,7 +207,7 @@ public final class AthenaEngine: Sendable {
         if !standard.values.isEmpty {
             try profileStore.saveProfile(
                 standard,
-                headerComment: "Recommended \(AthenaIdentity.clientName) profile for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
+                headerComment: "Recommended \(AthenaIdentity.productName) profile for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
             )
             try hookManager?.syncGameProfilePluginConf(for: entry.manifest, profile: standard)
             return FixOperationResult(
@@ -231,7 +231,7 @@ public final class AthenaEngine: Sendable {
         }
         try profileStore.saveProfile(
             standard,
-            headerComment: "Recommended \(AthenaIdentity.clientName) profile for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
+            headerComment: "Recommended \(AthenaIdentity.productName) profile for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
         )
         try hookManager?.syncGameProfilePluginConf(for: entry.manifest, profile: standard)
         return standard

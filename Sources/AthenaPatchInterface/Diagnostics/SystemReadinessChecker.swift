@@ -162,7 +162,7 @@ public struct SystemReadinessChecker: Sendable {
                     title: "Athena Runtime Profile Hook",
                     severity: .warning,
                     versionSummary: "Legacy hook active",
-                    detail: "Using mgf-engine.dylib. Click Install Athena Hook to register dedicated \(AthenaHookManager.dylibName)."
+                    detail: "Using mgf-engine.dylib. Install the Athena hook to register the dedicated \(AthenaHookManager.dylibName)."
                 ))
             }
         } else {
@@ -195,7 +195,7 @@ public struct SystemReadinessChecker: Sendable {
                 title: "NotProton Plugin Registration",
                 severity: .warning,
                 versionSummary: "Legacy mgf-shared.conf",
-                detail: "Click Install Athena Hook to register dedicated \(AthenaHookManager.confName) across all NotProton runners."
+                detail: "Install the Athena hook to register the dedicated \(AthenaHookManager.confName) across all NotProton runners."
             ))
         } else {
             checks.append(ReadinessCheck(

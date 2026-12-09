@@ -44,6 +44,11 @@ public struct UpdateAgentManager: Sendable {
         self.runner = runner
     }
 
+    /// Whether `path` lies inside a Gatekeeper App Translocation mount.
+    public static func isTranslocatedPath(_ path: String) -> Bool {
+        path.contains("/AppTranslocation/")
+    }
+
     public var launchAgentsDirectory: URL {
         home.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
     }
@@ -110,6 +115,15 @@ public struct UpdateAgentManager: Sendable {
         intervalSeconds: Int = UpdateAgentManager.defaultIntervalSeconds,
         loadWithLaunchctl: Bool = true
     ) async throws -> FixOperationResult {
+        // A quarantined app opened straight from Downloads runs from a randomized, read-only
+        // "App Translocation" path that changes on every launch; a LaunchAgent pointing at it would
+        // be dead by the next login.
+        for path in [cliExecutablePath, repoRootPath ?? ""] where Self.isTranslocatedPath(path) {
+            return FixOperationResult(
+                succeeded: false,
+                message: "The app is running from a temporary location macOS uses for unverified downloads. Move it to the Applications folder, open it from there, then enable the background update check again."
+            )
+        }
         try fs.createDirectory(at: launchAgentsDirectory)
         try fs.createDirectory(at: AthenaIdentity.logsDirectory(home: home))
         let plistData = try buildPlistData(

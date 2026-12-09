@@ -45,61 +45,44 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
     @Published var lastUpdateReport: UpdateCheckReport?
     @Published var crashResultsByGame: [String: GameCrashResult] = [:]
 
-    let engine: AthenaEngine
-    let steamConfig: SteamConfigManager
-    let hookManager: AthenaHookManager
-    let payloadRepository: PayloadRepository
-    let updateAgentManager: UpdateAgentManager
+    /// Every service the client talks to, wired once by `AthenaPatchInterface`.
+    /// The view model adds presentation state on top; it does not construct or sequence services itself.
+    let services: AthenaServices
     private(set) lazy var detailExtensions: GameDetailExtensionRegistry = {
-        GameDetailExtensionRegistry.default(host: self, runnerStackStrategy: runnerStackStrategy)
+        GameDetailExtensionRegistry.default(host: self, runnerStackStrategy: services.runnerStack)
     }()
-    let repoRoot: URL
-    private let runtimeDir: URL
-    private let payloadCacheDir: URL
-    private let runnerStackStrategy: RunnerStackStrategy
 
-    init(repoRoot: URL? = nil) {
-        let resolvedRoot = repoRoot ?? Self.detectRepoRoot()
-        self.repoRoot = resolvedRoot
-        self.runtimeDir = resolvedRoot.appendingPathComponent("runtime/build", isDirectory: true)
-        self.payloadCacheDir = AthenaIdentity.payloadsDirectory()
-        let gamesDir = resolvedRoot.appendingPathComponent("games", isDirectory: true)
-        let legacyDir = resolvedRoot.appendingPathComponent("legacy/fixes", isDirectory: true)
+    // `GameExtensionHost` conformance.
+    var engine: AthenaEngine { services.engine }
+    var hookManager: AthenaHookManager { services.hookManager }
+    var payloadRepository: PayloadRepository { services.payloadRepository }
 
-        let runnerStack = RunnerStackStrategy(
-            runtimeDirectory: runtimeDir,
-            fallbackRuntimeDirectory: payloadCacheDir
-        )
-        self.runnerStackStrategy = runnerStack
+    /// Host hardware summary shown in the sidebar and in "tuned for your Mac" copy.
+    var hardware: HardwareProfile { services.engine.hardware }
 
-        let catalog = (try? GameCatalog.load(from: gamesDir)) ?? GameCatalog(manifests: [])
-        let coordinator = InstallCoordinator(strategies: [
-            .declarative: DeclarativeManifestStrategy(
-                runtimeDirectory: runtimeDir,
-                fallbackRuntimeDirectory: payloadCacheDir
-            ),
-            .runnerStack: runnerStack,
-            .legacyScript: LegacyScriptStrategy(scriptsDirectory: legacyDir),
-            .notProtonPlugin: NotProtonPluginStrategy(),
-        ])
-        let hookMgr = AthenaHookManager(
-            runtimeBuildDirectory: runtimeDir,
-            fallbackCacheDirectory: payloadCacheDir
+    /// - Parameters:
+    ///   - services: The wired services to present. Inject a scratch-directory instance in tests and previews.
+    ///   - startupIssue: A problem found while loading manifests, shown in the error banner on launch.
+    init(services: AthenaServices, startupIssue: String? = nil) {
+        self.services = services
+        self.lastError = startupIssue
+    }
+
+    /// Wires the live services, keeping every valid manifest and reporting any that failed to load
+    /// rather than silently presenting an empty library.
+    convenience init() {
+        let locations = AthenaLocations.resolve()
+        let loaded = GameCatalog.loadSkippingInvalid(from: locations.gamesDirectory)
+        self.init(
+            services: AthenaServices(locations: locations, catalog: loaded.catalog),
+            startupIssue: Self.describe(loaded.issues, gamesDirectory: locations.gamesDirectory)
         )
-        self.hookManager = hookMgr
-        self.engine = AthenaEngine(
-            catalog: catalog,
-            discovery: SteamLibraryScanner(),
-            profileStore: ProfileStore(),
-            coordinator: coordinator,
-            hookManager: hookMgr
-        )
-        self.steamConfig = SteamConfigManager()
-        self.payloadRepository = PayloadRepository(
-            localBuildDirectory: runtimeDir,
-            cacheDirectory: payloadCacheDir
-        )
-        self.updateAgentManager = UpdateAgentManager()
+    }
+
+    private static func describe(_ issues: [CatalogLoadIssue], gamesDirectory: URL) -> String? {
+        guard !issues.isEmpty else { return nil }
+        let detail = issues.map { "\($0.fileName): \($0.reason)" }.joined(separator: " · ")
+        return "Could not load \(issues.count) game manifest(s) from \(gamesDirectory.path). \(detail)"
     }
 
     var filteredEntries: [LibraryEntry] {
@@ -128,7 +111,7 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
 
     func refreshLibrary() async {
         do {
-            let loaded = try await engine.loadLibrary(includeUnowned: showUnowned)
+            let loaded = try await services.engine.loadLibrary(includeUnowned: showUnowned)
             entries = loaded.sorted { lhs, rhs in
                 if lhs.isOwnedAndInstalled != rhs.isOwnedAndInstalled {
                     return lhs.isOwnedAndInstalled && !rhs.isOwnedAndInstalled
@@ -142,19 +125,33 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
     }
 
     func payloadReadiness(for entry: LibraryEntry) -> [PayloadAvailability] {
-        engine.payloadReadiness(
-            for: entry.manifest,
-            installation: entry.installation,
-            runtimeDirectory: runtimeDir,
-            fallbackRuntimeDirectory: payloadCacheDir
-        )
+        services.payloadReadiness(for: entry)
+    }
+
+    /// On-disk location of a game's `.env` profile, for "Reveal in Finder".
+    func profileURL(for appId: UInt32) -> URL {
+        services.engine.profileStore.profileURL(for: appId)
+    }
+
+    /// Whether a crash diagnoser is registered for the game's engine, i.e. whether to show the widget.
+    func hasCrashDiagnoser(for entry: LibraryEntry) -> Bool {
+        guard let engineName = entry.manifest.crashEngine else { return false }
+        return services.engine.diagnostics.diagnoser(forEngine: engineName) != nil
+    }
+
+    /// The one-time Steam Launch Options line for `entry`, or `nil` when the game needs none.
+    func minimalLaunchOptions(for entry: LibraryEntry) -> String? {
+        let isAthenaHookActive: Bool
+        if case .upToDate = hookStatus { isAthenaHookActive = true } else { isAthenaHookActive = false }
+        let line = SteamConfigManager.minimalLaunchOptions(for: entry.manifest, useAthenaHook: isAthenaHookActive)
+        return line == SteamConfigManager.launchCommandPlaceholder ? nil : line
     }
 
     func applyRecommended(for entry: LibraryEntry, resetProfileToDefaults: Bool = false) async {
         isBusy = true
         defer { isBusy = false }
         do {
-            let res = try await engine.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
+            let res = try await services.engine.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
             if res.succeeded {
                 statusBanner = res.message
                 lastError = nil
@@ -172,7 +169,7 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         isBusy = true
         defer { isBusy = false }
         do {
-            let updated = try engine.resetProfileToDefaults(for: entry)
+            let updated = try services.engine.resetProfileToDefaults(for: entry)
             if let updated {
                 statusBanner = "Reset \(entry.manifest.title) .env profile to standard defaults (\(updated.values.count) settings)."
             } else {
@@ -189,7 +186,7 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         isBusy = true
         defer { isBusy = false }
         do {
-            let res = try await engine.restore(for: entry, deleteProfile: deleteProfile)
+            let res = try await services.engine.restore(for: entry, deleteProfile: deleteProfile)
             if res.succeeded {
                 statusBanner = res.message
                 lastError = nil
@@ -206,7 +203,7 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         isBusy = true
         defer { isBusy = false }
         do {
-            let res = try await engine.revertManagedPatches()
+            let res = try await services.engine.revertManagedPatches()
             if res.succeeded {
                 statusBanner = res.message
                 lastError = nil
@@ -222,7 +219,7 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
 
     func setProfileValue(_ value: String?, forKey key: String, appId: UInt32) async {
         do {
-            _ = try engine.setProfileValue(value, forKey: key, appId: appId)
+            _ = try services.engine.setProfileValue(value, forKey: key, appId: appId)
             statusBanner = value.map { "Updated \(key)=\($0) (applies on next launch — no Steam restart needed)." }
                 ?? "Removed \(key) from profile."
             lastError = nil
@@ -243,13 +240,9 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
     }
 
     func refreshReadiness() {
-        let checker = SystemReadinessChecker(
-            runtimeBuildDirectory: runtimeDir,
-            fallbackCacheDirectory: payloadCacheDir
-        )
-        readinessChecks = checker.runChecks()
-        hookStatus = hookManager.status()
-        updateAgentStatus = updateAgentManager.status()
+        readinessChecks = services.readinessChecker.runChecks()
+        hookStatus = services.hookManager.status()
+        updateAgentStatus = services.updateAgent.status()
     }
 
     func fetchPayloads(for entry: LibraryEntry? = nil) async {
@@ -258,14 +251,9 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         do {
             let results: [PayloadSyncItem]
             if let entry {
-                results = try await payloadRepository.syncManifestPayloads(for: entry.manifest)
+                results = try await services.payloadRepository.syncManifestPayloads(for: entry.manifest)
             } else {
-                var allResults = try await payloadRepository.syncPayloads(names: [AthenaHookManager.dylibName])
-                for manifest in engine.catalog.manifests where !manifest.payloads.isEmpty {
-                    let manifestResults = try await payloadRepository.syncManifestPayloads(for: manifest)
-                    allResults.append(contentsOf: manifestResults)
-                }
-                results = allResults
+                results = try await services.syncAllPayloads()
             }
             let downloaded = results.filter { $0.action == .downloaded }.count
             let upToDate = results.filter { $0.action == .alreadyUpToDate }.count
@@ -283,7 +271,7 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         isBusy = true
         defer { isBusy = false }
         do {
-            let report = try await payloadRepository.checkUpdates(entries: entries, hookManager: hookManager)
+            let report = try await services.checkForUpdates(entries: entries)
             lastUpdateReport = report
             if report.hasUpdates {
                 statusBanner = "\(report.updates.count) update(s) available in release \(report.releaseTag)."
@@ -302,10 +290,9 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         do {
             let res: FixOperationResult
             if enabled {
-                let cliPath = Self.detectCLIExecutablePath(repoRoot: repoRoot)
-                res = try await updateAgentManager.enable(cliExecutablePath: cliPath, repoRootPath: repoRoot.path)
+                res = try await services.enableBackgroundUpdateChecker()
             } else {
-                res = try await updateAgentManager.disable()
+                res = try await services.updateAgent.disable()
             }
             if res.succeeded {
                 statusBanner = res.message
@@ -319,24 +306,11 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
         }
     }
 
-    private static func detectCLIExecutablePath(repoRoot: URL) -> String {
-        let candidates = [
-            "/opt/homebrew/bin/\(AthenaIdentity.cliName)",
-            "/usr/local/bin/\(AthenaIdentity.cliName)",
-            repoRoot.appendingPathComponent(".build/release/\(AthenaIdentity.cliName)").path,
-            repoRoot.appendingPathComponent(".build/debug/\(AthenaIdentity.cliName)").path,
-        ]
-        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
-            return path
-        }
-        return candidates[0]
-    }
-
     func installOrUpdateAthenaHook() async {
         isBusy = true
         defer { isBusy = false }
         do {
-            let res = try hookManager.installOrUpdate()
+            let res = try services.hookManager.installOrUpdate()
             if res.succeeded {
                 statusBanner = res.message
                 lastError = nil
@@ -350,21 +324,18 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
     }
 
     func compatToolStatus(for entry: LibraryEntry) -> CompatToolStatus {
-        steamConfig.compatToolStatus(for: entry.manifest)
+        services.steamConfig.compatToolStatus(for: entry.manifest)
     }
 
     func applyRecommendedCompatTool(for entry: LibraryEntry) async {
-        guard let appId = entry.manifest.steamAppId else { return }
-        guard case .mismatch(_, _, let targetTool, _, _) = steamConfig.compatToolStatus(for: entry.manifest) else {
-            return
-        }
         isBusy = true
         defer { isBusy = false }
         do {
-            try steamConfig.setCompatTool(targetTool, for: appId)
-            statusBanner = "Configured Steam Compatibility Tool for \(entry.manifest.title) → \(targetTool)."
-            lastError = nil
-            await refreshLibrary()
+            if case .mismatch(_, _, let targetTool, _, _) = try services.applyRecommendedCompatTool(for: entry.manifest) {
+                statusBanner = "Configured Steam Compatibility Tool for \(entry.manifest.title) → \(targetTool)."
+                lastError = nil
+                await refreshLibrary()
+            }
         } catch {
             lastError = error.localizedDescription
         }
@@ -372,27 +343,14 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
 
     func launchOptionsInspection(for entry: LibraryEntry) -> LaunchOptionsInspection? {
         guard let appId = entry.manifest.steamAppId else { return nil }
-        return steamConfig.inspectLaunchOptions(for: appId)
+        return services.steamConfig.inspectLaunchOptions(for: appId)
     }
 
     func migrateLegacyLaunchOptions(for entry: LibraryEntry) async {
-        guard let appId = entry.manifest.steamAppId else { return }
         isBusy = true
         defer { isBusy = false }
         do {
-            var required: [String] = []
-            let perGameToken = AthenaHookManager.profileConfToken(for: appId)
-            if entry.manifest.defaultEnv[perGameToken] == "1" {
-                required.append("\(perGameToken)=1")
-            }
-            let res = try steamConfig.migrateLaunchOptions(
-                for: appId,
-                into: engine.profileStore,
-                requiredTokens: required
-            )
-            if let updatedProfile = try engine.profileStore.loadProfile(for: appId) {
-                try hookManager.syncGameProfilePluginConf(for: entry.manifest, profile: updatedProfile)
-            }
+            let res = try services.migrateLaunchOptions(for: entry)
             statusBanner = "Migrated \(res.importedKeys.count) setting(s) (\(res.importedKeys.joined(separator: ", "))) from Steam Launch Options into Athena .env."
             lastError = nil
             await refreshLibrary()
@@ -403,21 +361,7 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
 
     func inspectCrashFile(at url: URL, for entry: LibraryEntry) {
         do {
-            let content = try String(contentsOf: url, encoding: .utf8)
-            let diag: CrashDiagnosis
-            if let engineName = entry.manifest.crashEngine,
-               let specific = engine.diagnostics.diagnoser(forEngine: engineName),
-               specific.canDiagnose(fileName: url.lastPathComponent, content: content) {
-                diag = specific.diagnose(content)
-            } else if let matched = engine.diagnostics.diagnose(fileName: url.lastPathComponent, content: content) {
-                diag = matched
-            } else {
-                diag = CrashDiagnosis(
-                    engineName: entry.manifest.crashEngine ?? "Unknown",
-                    headline: "No known crash signature matched \(url.lastPathComponent).",
-                    details: ["file": url.lastPathComponent]
-                )
-            }
+            let diag = try services.engine.diagnostics.diagnoseFile(at: url, for: entry.manifest)
             crashResultsByGame[entry.id] = GameCrashResult(sourcePath: url.path, diagnosis: diag)
             lastError = nil
         } catch {
@@ -434,62 +378,10 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
     }
 
     func scanLatestCrash(for entry: LibraryEntry) {
-        guard let latest = engine.diagnostics.findLatestCrashReport(for: entry) else {
+        guard let latest = services.engine.diagnostics.findLatestCrashReport(for: entry) else {
             statusBanner = "No crash reports found for \(entry.manifest.title) (clean sessions!)."
             return
         }
         inspectCrashFile(at: latest, for: entry)
-    }
-
-    static func minimalSteamLaunchOptions(for manifest: GameManifest, useAthenaHook: Bool = false) -> String {
-        var tokens: [String] = []
-        if manifest.defaultEnv["STEAM_DYLD_INSERT_LIBRARIES"] == "" {
-            tokens.append("STEAM_DYLD_INSERT_LIBRARIES=\"\"")
-        }
-        if manifest.defaultEnv["WINEMSYNC"] == "1" {
-            tokens.append("WINEMSYNC=1")
-        }
-        if let winedebug = manifest.defaultEnv["NOTPROTON_ENV_WINEDEBUG"], !winedebug.isEmpty {
-            tokens.append("NOTPROTON_ENV_WINEDEBUG=\(winedebug)")
-        }
-        if let plugin = manifest.notProtonPlugin {
-            let token = "\(plugin.pluginId)=1"
-            if !tokens.contains(token) {
-                tokens.append(token)
-            }
-        }
-        if let appId = manifest.steamAppId {
-            let perGameToken = AthenaHookManager.profileConfToken(for: appId)
-            if manifest.defaultEnv[perGameToken] == "1", !tokens.contains("\(perGameToken)=1") {
-                tokens.append("\(perGameToken)=1")
-            }
-        }
-        if manifest.defaultEnv["NOTPROTON_MGF_ENGINE"] == "1" || manifest.defaultEnv["NOTPROTON_ATHENA_ENGINE"] == "1" {
-            tokens.append(useAthenaHook ? "\(AthenaHookManager.envToken)=1" : "NOTPROTON_MGF_ENGINE=1")
-        }
-        if manifest.defaultEnv["NOTPROTON_ROSETTA_TRAP_BOOST"] == "1" {
-            tokens.append("NOTPROTON_ROSETTA_TRAP_BOOST=1")
-        }
-        tokens.append("%command%")
-        return tokens.joined(separator: " ")
-    }
-
-    private static func detectRepoRoot() -> URL {
-        if let override = ProcessInfo.processInfo.environment["ATHENA_PATCH_ROOT"], !override.isEmpty {
-            return URL(fileURLWithPath: override, isDirectory: true)
-        }
-        if let bundleRes = Bundle.main.resourceURL,
-           FileManager.default.fileExists(atPath: bundleRes.appendingPathComponent("games").path) {
-            return bundleRes
-        }
-        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-        if FileManager.default.fileExists(atPath: cwd.appendingPathComponent("games").path) {
-            return cwd
-        }
-        return URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
     }
 }
