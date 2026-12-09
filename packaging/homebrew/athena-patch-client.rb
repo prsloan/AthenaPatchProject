@@ -13,8 +13,12 @@ cask "athena-patch-client" do
 
   app "Athena Patch Client.app"
 
+  # Releases built with APPLE_SIGNING_IDENTITY and notary credentials (see scripts/build-release.sh)
+  # are Developer ID signed, notarized, and stapled, and need no quarantine workaround. Keep this
+  # caveat only while publishing ad-hoc signed pre-releases; delete it for the first notarized tag.
   caveats <<~EOS
-    Until Apple Developer ID notarization is enabled, clear macOS quarantine on first launch:
+    If macOS reports that this pre-release build cannot be verified, it was not notarized.
+    Clear the quarantine flag once after installing:
       xattr -dr com.apple.quarantine "/Applications/Athena Patch Client.app"
   EOS
 
