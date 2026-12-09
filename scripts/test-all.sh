@@ -13,7 +13,7 @@ echo "==> [2/5] Native C ASan/UBSan tests (profile_loader + resampledmo)"
 bash runtime/tests/profile_loader/run.sh
 bash runtime/tests/resampledmo/run.sh
 
-echo "==> [3/5] Universal mgf-engine.dylib build + dyld E2E profile test"
+echo "==> [3/5] Universal athena-engine.dylib build + dyld E2E profile test"
 bash runtime/tests/engine_profile_e2e/run.sh
 
 echo "==> [4/5] Declarative game manifest schema validation"
