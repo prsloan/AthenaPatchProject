@@ -28,7 +28,7 @@ public struct ProfileStore: ProfileStoring {
     }
 
     public func saveProfile(_ profile: GameProfile, headerComment: String? = nil) throws {
-        let header = headerComment ?? "Managed by \(AthenaIdentity.clientName) for Steam AppID \(profile.appId)"
+        let header = headerComment ?? "Managed by \(AthenaIdentity.productName) for Steam AppID \(profile.appId)"
         let serialized = profile.serializeEnv(headerComment: header)
         guard let data = serialized.data(using: .utf8) else { return }
         try fs.writeDataAtomically(data, to: profileURL(for: profile.appId))

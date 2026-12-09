@@ -84,6 +84,45 @@ public struct SteamConfigManager: Sendable {
         preWineKeys.contains(key) || key.hasPrefix("NOTPROTON_ATHENA_")
     }
 
+    /// The shortest Steam Launch Options line a game still needs once its `.env` profile is in place.
+    ///
+    /// Only tokens NotProton must see *before* Wine starts stay in Steam; everything else is loaded
+    /// from the profile by the runtime hook. Returns just `"%command%"` when nothing is required,
+    /// which callers can treat as "no launch options needed".
+    ///
+    /// - Parameter useAthenaHook: Pass `true` when `athena-engine.dylib` is installed, so the line
+    ///   activates Athena's own plugin instead of the legacy MacGameFix engine token.
+    public static func minimalLaunchOptions(for manifest: GameManifest, useAthenaHook: Bool = false) -> String {
+        let env = manifest.defaultEnv
+        var tokens: [String] = []
+        if env["STEAM_DYLD_INSERT_LIBRARIES"] == "" {
+            tokens.append("STEAM_DYLD_INSERT_LIBRARIES=\"\"")
+        }
+        if env["WINEMSYNC"] == "1" {
+            tokens.append("WINEMSYNC=1")
+        }
+        if let winedebug = env["NOTPROTON_ENV_WINEDEBUG"], !winedebug.isEmpty {
+            tokens.append("NOTPROTON_ENV_WINEDEBUG=\(winedebug)")
+        }
+        if let appId = manifest.steamAppId {
+            let perGameToken = AthenaHookManager.profileConfToken(for: appId)
+            if env[perGameToken] == "1" {
+                tokens.append("\(perGameToken)=1")
+            }
+        }
+        if env["NOTPROTON_MGF_ENGINE"] == "1" || env[AthenaHookManager.envToken] == "1" {
+            tokens.append(useAthenaHook ? "\(AthenaHookManager.envToken)=1" : "NOTPROTON_MGF_ENGINE=1")
+        }
+        if env["NOTPROTON_ROSETTA_TRAP_BOOST"] == "1" {
+            tokens.append("NOTPROTON_ROSETTA_TRAP_BOOST=1")
+        }
+        tokens.append(launchCommandPlaceholder)
+        return tokens.joined(separator: " ")
+    }
+
+    /// Steam's placeholder for the game's own command line inside Launch Options.
+    public static let launchCommandPlaceholder = "%command%"
+
     public init(
         steamRoot: URL = AthenaIdentity.homeDirectory()
             .appendingPathComponent("Library/Application Support/Steam", isDirectory: true),
@@ -264,7 +303,7 @@ public struct SteamConfigManager: Sendable {
         }
         try profileStore.saveProfile(
             profile,
-            headerComment: "Migrated from Steam Launch Options by \(AthenaIdentity.clientName)"
+            headerComment: "Migrated from Steam Launch Options by \(AthenaIdentity.productName)"
         )
 
         // Ensure any required activation token (e.g. NOTPROTON_ATHENA_2537590=1) is present before %command%.

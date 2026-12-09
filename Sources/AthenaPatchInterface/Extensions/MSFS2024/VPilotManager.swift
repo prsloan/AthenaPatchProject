@@ -112,7 +112,7 @@ public enum VPilotError: Error, LocalizedError, Sendable {
         case .wineCommandFailed(let step, let code, let detail):
             return "vPilot \(step) failed (exit \(code)): \(detail)"
         case .vPilotNotInstalled:
-            return "vPilot is not installed yet. Click 'Install vPilot' first."
+            return "vPilot is not installed yet. Install it first."
         case .costuraExtractionFailed(let detail):
             return "Failed to unpack GeoVR.Client Costura dependencies: \(detail)"
         }

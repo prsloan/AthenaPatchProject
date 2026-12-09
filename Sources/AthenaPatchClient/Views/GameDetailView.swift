@@ -42,11 +42,10 @@ struct GameDetailView: View {
                         sections
                     }
                     profileEditorCard
-                    if AthenaClientViewModel.minimalSteamLaunchOptions(for: entry.manifest, useAthenaHook: isAthenaHookActive) != "%command%" {
-                        minimalLaunchOptionsCard
+                    if let launchLine = viewModel.minimalLaunchOptions(for: entry) {
+                        minimalLaunchOptionsCard(launchLine: launchLine)
                     }
-                    if let crashEngine = entry.manifest.crashEngine,
-                       viewModel.engine.diagnostics.diagnoser(forEngine: crashEngine) != nil {
+                    if let crashEngine = entry.manifest.crashEngine, viewModel.hasCrashDiagnoser(for: entry) {
                         contextualCrashWidget(engineName: crashEngine)
                     }
                 } else {
@@ -111,7 +110,7 @@ struct GameDetailView: View {
                     Image(systemName: "wand.and.stars")
                         .font(.caption)
                         .foregroundStyle(AthenaTheme.gold)
-                    Text("Matched rules for your \(viewModel.engine.hardware.chipBrand):")
+                    Text("Matched rules for your \(viewModel.hardware.chipBrand):")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(AthenaTheme.muted)
                     ForEach(entry.recommendedProfile.appliedRuleIds, id: \.self) { ruleId in
@@ -238,11 +237,6 @@ struct GameDetailView: View {
     }
 
     // MARK: - Steam Compatibility Tool Auto-Configuration
-
-    private var isAthenaHookActive: Bool {
-        if case .upToDate = viewModel.hookStatus { return true }
-        return false
-    }
 
     @ViewBuilder
     private var compatToolCard: some View {
@@ -573,7 +567,7 @@ struct GameDetailView: View {
                     .font(.headline)
                     .foregroundStyle(.white)
             }
-            Text("Athena Patch already has a verified profile and \(entry.recommendedProfile.profile.values.count) tuned settings ready for your \(viewModel.engine.hardware.chipBrand). Once installed via Steam, Athena Patch will detect it automatically.")
+            Text("Athena Patch already has a verified profile and \(entry.recommendedProfile.profile.values.count) tuned settings ready for your \(viewModel.hardware.chipBrand). Once installed via Steam, Athena Patch will detect it automatically.")
                 .font(.callout)
                 .foregroundStyle(AthenaTheme.muted)
 
@@ -633,9 +627,9 @@ struct GameDetailView: View {
                     .help("Restore this game's .env profile to the standard Athena Patch defaults")
                 }
                 if appId > 0 {
-                    let url = viewModel.engine.profileStore.profileURL(for: appId)
+                    let url = viewModel.profileURL(for: appId)
                     Button {
-                        let hw = viewModel.engine.hardware
+                        let hw = viewModel.hardware
                         let header = "Athena Patch .env for \(entry.manifest.title) (AppID \(appId)) on \(hw.chipBrand) (macOS \(hw.macOSMajor).\(hw.macOSMinor), \(hw.memoryGB) GB)"
                         let envText = entry.activeProfile?.serializeEnv(headerComment: header) ?? ""
                         viewModel.copyToClipboard(envText, label: ".env profile")
@@ -837,9 +831,8 @@ struct GameDetailView: View {
 
     // MARK: - Minimal Launch Options
 
-    private var minimalLaunchOptionsCard: some View {
-        let launchLine = AthenaClientViewModel.minimalSteamLaunchOptions(for: entry.manifest, useAthenaHook: isAthenaHookActive)
-        return VStack(alignment: .leading, spacing: 8) {
+    private func minimalLaunchOptionsCard(launchLine: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Minimal Steam Launch Options (One-Time)")
                     .font(.headline)

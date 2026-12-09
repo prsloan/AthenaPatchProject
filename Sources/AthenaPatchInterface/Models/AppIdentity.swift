@@ -7,12 +7,17 @@ import Foundation
 /// All paths can be overridden via `ATHENA_PATCH_HOME` for hermetic unit/integration tests.
 public enum AthenaIdentity {
     public static let projectName = "Athena Patch Project"
+    /// Frontend-neutral product name. Use this for anything the library itself writes (profile
+    /// headers, logs), since the caller may be the CLI or a third-party tool rather than the GUI.
+    public static let productName = "Athena Patch"
     public static let interfaceName = "Athena Patch Interface"
+    /// Display name of the SwiftUI app. Only the GUI frontend should present this.
     public static let clientName = "Athena Patch Client"
     public static let cliName = "athena-patch"
     public static let version = "0.1.0"
     public static let supportFolderName = "AthenaPatch"
     public static let tagline = "A wise open-source patching tool for Windows games on Apple Silicon"
+    /// Bundle identifier of the SwiftUI app (kept here so packaging and the app agree on one value).
     public static let bundleIdentifier = "com.prsloan.athena-patch-client"
     public static let repositorySlug = "prsloan/AthenaPatchProject"
     public static let releasesURL = URL(string: "https://github.com/\(repositorySlug)/releases")!

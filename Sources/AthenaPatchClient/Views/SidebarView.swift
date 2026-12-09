@@ -158,7 +158,7 @@ struct SidebarView: View {
     }
 
     private var hardwareFooter: some View {
-        let hw = viewModel.engine.hardware
+        let hw = viewModel.hardware
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Image(systemName: "cpu")
