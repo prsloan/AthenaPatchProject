@@ -9,8 +9,9 @@ echo "==> [1/5] SwiftPM build (AthenaPatchInterface, athena-patch, AthenaPatchCl
 swift build -Xswiftc -warnings-as-errors
 swift test -Xswiftc -warnings-as-errors
 
-echo "==> [2/5] Native C ASan/UBSan tests (runtime/common/profile_loader.h)"
+echo "==> [2/5] Native C ASan/UBSan tests (profile_loader + resampledmo)"
 bash runtime/tests/profile_loader/run.sh
+bash runtime/tests/resampledmo/run.sh
 
 echo "==> [3/5] Universal mgf-engine.dylib build + dyld E2E profile test"
 bash runtime/tests/engine_profile_e2e/run.sh

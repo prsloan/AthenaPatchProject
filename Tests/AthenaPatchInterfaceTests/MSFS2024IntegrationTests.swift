@@ -2,10 +2,30 @@
 // optional UserCfg.opt presets, MSFSLogAnalyzer, and AsoboCrashDiagnoser.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import Compression
 import CryptoKit
 import Foundation
 import XCTest
 @testable import AthenaPatchInterface
+
+private struct StubVPilotProcessRunner: ProcessRunning {
+    let prefixURL: URL
+
+    func run(executable: String, arguments: [String], environment: [String: String]) async -> ProcessResult {
+        let fm = FileManager.default
+        if arguments.first == "wineboot" {
+            let syswow = prefixURL.appendingPathComponent("drive_c/windows/syswow64", isDirectory: true)
+            try? fm.createDirectory(at: syswow, withIntermediateDirectories: true)
+            try? Data("stock-wine-resampledmo".utf8).write(to: syswow.appendingPathComponent("resampledmo.dll"))
+            try? Data("WINE REGISTRY Version 2\n".utf8).write(to: prefixURL.appendingPathComponent("system.reg"))
+        } else if arguments.contains("/S") {
+            let vpDir = prefixURL.appendingPathComponent("drive_c/users/crossover/AppData/Local/vPilot", isDirectory: true)
+            try? fm.createDirectory(at: vpDir, withIntermediateDirectories: true)
+            try? Data("MZ-fake-vpilot".utf8).write(to: vpDir.appendingPathComponent("vPilot.exe"))
+        }
+        return ProcessResult(exitCode: 0, output: "ok")
+    }
+}
 
 private struct StubArchiveFetcher: HTTPFetching {
     let responses: [URL: Data]
@@ -283,6 +303,10 @@ final class MSFS2024IntegrationTests: XCTestCase {
         \t\tMaxSliceCount 4
         \t\tSize 1536
         \t}
+        \t{Traffic
+        \t\tAircraftTrafficQuantity 2
+        \t\tParkedAircraftQuantity 2
+        \t}
         }
         {GraphicsVR
         \tVersion 2.1.0
@@ -314,6 +338,9 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertEqual(med.vsync, false)
         XCTAssertEqual(med.frameLimiter, 0)
         XCTAssertEqual(med.terrainLoD, 0.75)
+        XCTAssertEqual(med.airTrafficQuantity, -1)
+        XCTAssertEqual(med.parkedAircraftQuantity, -1)
+        XCTAssertFalse(med.simulatedAirTrafficEnabled)
         // Display, AA/FSR, and Packages path MUST stay untouched
         XCTAssertEqual(med.antiAliasing, "TAA")
         XCTAssertEqual(med.fsrMode, "BALANCED")
@@ -447,5 +474,201 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertEqual(MSFSGraphicsPreset.recommended(forMemoryGB: 24), .low)
         XCTAssertEqual(MSFSGraphicsPreset.recommended(forMemoryGB: 36), .medium)
         XCTAssertEqual(MSFSGraphicsPreset.recommended(forMemoryGB: 48), .high)
+    }
+
+    // MARK: - SimConnectManager
+
+    func testSimConnectManagerEnableBackupLANAndDisableRestore() throws {
+        let fm = FileManager.default
+        let pfx = tempRoot.appendingPathComponent("msfs-pfx", isDirectory: true)
+        let appData = pfx.appendingPathComponent("drive_c/users/crossover/AppData/Roaming/Microsoft Flight Simulator 2024", isDirectory: true)
+        try fm.createDirectory(at: appData, withIntermediateDirectories: true)
+
+        let originalXML = "<SimBase.Document><!-- user original --></SimBase.Document>\n"
+        let xmlURL = appData.appendingPathComponent("SimConnect.xml")
+        try Data(originalXML.utf8).write(to: xmlURL)
+
+        let mgr = SimConnectManager()
+        let before = mgr.inspect(prefix: pfx)
+        XCTAssertTrue(before.exists)
+        XCTAssertFalse(before.isManagedByAthena)
+        XCTAssertFalse(before.localEnabled)
+
+        // Enable local-only first -> backs up original
+        let localState = try mgr.enable(inPrefix: pfx, allowLAN: false)
+        XCTAssertTrue(localState.isManagedByAthena)
+        XCTAssertTrue(localState.localEnabled)
+        XCTAssertFalse(localState.lanEnabled)
+        XCTAssertEqual(localState.port, 50500)
+        XCTAssertTrue(localState.hasBackup)
+
+        // Enable LAN -> preserves original backup, adds 0.0.0.0
+        let lanState = try mgr.enable(inPrefix: pfx, allowLAN: true)
+        XCTAssertTrue(lanState.localEnabled)
+        XCTAssertTrue(lanState.lanEnabled)
+        XCTAssertTrue(lanState.hasBackup)
+
+        // Write client SimConnect.cfg
+        let cfgURL = tempRoot.appendingPathComponent("SimConnect.cfg")
+        try mgr.writeClientConfig(to: cfgURL)
+        let cfgText = try String(contentsOf: cfgURL, encoding: .utf8)
+        XCTAssertTrue(cfgText.contains("Protocol=IPv4"))
+        XCTAssertTrue(cfgText.contains("Address=127.0.0.1"))
+        XCTAssertTrue(cfgText.contains("Port=50500"))
+
+        // Disable -> restores user's original XML and removes backup
+        let restored = try mgr.disable(inPrefix: pfx)
+        XCTAssertTrue(restored.exists)
+        XCTAssertFalse(restored.isManagedByAthena)
+        XCTAssertFalse(restored.hasBackup)
+        XCTAssertEqual(try String(contentsOf: xmlURL, encoding: .utf8), originalXML)
+
+        // Verify parsePort ignores stock privileged port 500 when an explicit 127.0.0.1:50500 block exists
+        let stockPlusUnpriv = """
+        <SimBase.Document Type="SimConnect">
+            <SimConnect.Comm><Protocol>IPv4</Protocol><Scope>local</Scope><Port>500</Port></SimConnect.Comm>
+            <SimConnect.Comm><Protocol>IPv4</Protocol><Scope>local</Scope><Address>127.0.0.1</Address><Port>50500</Port></SimConnect.Comm>
+        </SimBase.Document>
+        """
+        try Data(stockPlusUnpriv.utf8).write(to: xmlURL)
+        let parsedStock = mgr.inspect(prefix: pfx)
+        XCTAssertTrue(parsedStock.localEnabled)
+        XCTAssertEqual(parsedStock.port, 50500)
+
+        // Probe on an unused localhost port returns false cleanly
+        XCTAssertFalse(SimConnectManager.probeListening(host: "127.0.0.1", port: 1, timeoutMs: 30))
+    }
+
+    // MARK: - VPilotManager & Costura Extractor
+
+    func testVPilotInstallerLinkParsingAndRunnerDiscovery() throws {
+        let html = """
+        <a href="/Assets/Files/Installers/vPilot-Setup-3.12.1.exe">Download vPilot 3.12.1</a>
+        """
+        let parsed = VPilotManager.parseInstallerLink(fromHTML: html)
+        XCTAssertEqual(parsed?.version, "3.12.1")
+        XCTAssertEqual(parsed?.url.absoluteString, "https://vpilot.rosscarlson.dev/Assets/Files/Installers/vPilot-Setup-3.12.1.exe")
+
+        let fm = FileManager.default
+        let fakeHome = tempRoot.appendingPathComponent("fake-home", isDirectory: true)
+        let runners = fakeHome.appendingPathComponent("Library/Application Support/notproton/runners", isDirectory: true)
+        let cx26 = runners.appendingPathComponent("crossover-26.3.0.39832/CrossOver", isDirectory: true)
+        let cx27 = runners.appendingPathComponent("crossover-27.0.0.41303-fex/CrossOver", isDirectory: true)
+        try fm.createDirectory(at: cx26.appendingPathComponent("lib/wine/x86_64-unix"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cx26.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try Data().write(to: cx26.appendingPathComponent("lib/wine/x86_64-unix/wine"))
+        try Data().write(to: cx26.appendingPathComponent("bin/wineserver"))
+
+        try fm.createDirectory(at: cx27.appendingPathComponent("lib/wine/x86_64-unix"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cx27.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try Data().write(to: cx27.appendingPathComponent("lib/wine/x86_64-unix/wine"))
+        try Data().write(to: cx27.appendingPathComponent("bin/wineserver-x86"))
+
+        let mgr = VPilotManager(homeDirectory: fakeHome)
+        let runner = mgr.findRosettaWineRunner()
+        XCTAssertEqual(runner?.name, "crossover-27.0.0.41303-fex")
+        XCTAssertEqual(runner?.wineServer.lastPathComponent, "wineserver-x86")
+
+        let env = VPilotManager.wineEnvironment(for: runner!, prefix: mgr.prefixDirectory)
+        XCTAssertEqual(env["WINEDLLOVERRIDES"], "resampledmo=n")
+        XCTAssertEqual(env["WINEMSYNC"], "1")
+        XCTAssertEqual(env["WINEDEBUG"], "-all")
+        XCTAssertNil(env["HTTP_PROXY"])
+        XCTAssertNil(env["HTTPS_PROXY"])
+    }
+
+    func testVPilotInstallPreservesUserConfigAndInstallsAudioProxy() async throws {
+        let fm = FileManager.default
+        let fakeHome = tempRoot.appendingPathComponent("vp-home", isDirectory: true)
+        let cx27 = fakeHome.appendingPathComponent("Library/Application Support/notproton/runners/crossover-27.0.0.41303-fex/CrossOver", isDirectory: true)
+        try fm.createDirectory(at: cx27.appendingPathComponent("lib/wine/x86_64-unix"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cx27.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try Data().write(to: cx27.appendingPathComponent("lib/wine/x86_64-unix/wine"))
+        try Data().write(to: cx27.appendingPathComponent("bin/wineserver-x86"))
+
+        // Fake MSFS prefix
+        let msfsPfx = tempRoot.appendingPathComponent("msfs-pfx", isDirectory: true)
+        let msfsAppData = msfsPfx.appendingPathComponent("drive_c/users/crossover/AppData/Roaming/Microsoft Flight Simulator 2024", isDirectory: true)
+        try fm.createDirectory(at: msfsAppData, withIntermediateDirectories: true)
+
+        // Local runtime/build with resampledmo-x86.dll
+        let runtimeBuild = tempRoot.appendingPathComponent("runtime-build", isDirectory: true)
+        try fm.createDirectory(at: runtimeBuild, withIntermediateDirectories: true)
+        let proxyBytes = Data("ATHENA-RESAMPLEDMO-PE32".utf8)
+        try proxyBytes.write(to: runtimeBuild.appendingPathComponent("resampledmo-x86.dll"))
+
+        let vpPrefix = AthenaIdentity.prefixesDirectory(home: fakeHome).appendingPathComponent("vpilot", isDirectory: true)
+        let existingVPDir = vpPrefix.appendingPathComponent("drive_c/users/crossover/AppData/Local/vPilot", isDirectory: true)
+        try fm.createDirectory(at: existingVPDir, withIntermediateDirectories: true)
+        let userConfigXML = "<vPilotConfig><NetworkCID>1234567</NetworkCID></vPilotConfig>\n"
+        try Data(userConfigXML.utf8).write(to: existingVPDir.appendingPathComponent("vPilotConfig.xml"))
+
+        let fetcher = StubArchiveFetcher(responses: [
+            VPilotManager.downloadPageURL: Data("<a href=\"/Assets/Files/Installers/vPilot-Setup-3.12.1.exe\">3.12.1</a>".utf8),
+            VPilotManager.fallbackInstallerURL: Data("MZ-fake-nsis-installer".utf8),
+            VPilotManager.simConnectDLLURL: Data("MZ-fake-simconnect-dll".utf8),
+        ])
+        let repo = PayloadRepository(
+            localBuildDirectory: runtimeBuild,
+            cacheDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true),
+            http: fetcher
+        )
+        let mgr = VPilotManager(
+            homeDirectory: fakeHome,
+            prefixDirectory: vpPrefix,
+            http: fetcher,
+            processRunner: StubVPilotProcessRunner(prefixURL: vpPrefix)
+        )
+
+        let state = try await mgr.install(msfsPrefix: msfsPfx, payloadRepository: repo)
+        XCTAssertTrue(state.isInstalled)
+        XCTAssertEqual(state.installedVersion, "3.12.1")
+        XCTAssertTrue(state.hasResamplerProxy)
+        XCTAssertTrue(state.hasSimConnectDLL)
+        XCTAssertTrue(state.hasSimConnectCfg)
+        XCTAssertTrue(state.hasUserConfig)
+
+        // Verify user's vPilotConfig.xml was preserved intact
+        let afterCfg = try String(contentsOf: mgr.vPilotConfigURL, encoding: .utf8)
+        XCTAssertEqual(afterCfg, userConfigXML)
+        // Verify resampledmo.dll replaced stock and kept .wine-orig backup
+        XCTAssertEqual(try Data(contentsOf: mgr.syswow64ResampledmoURL), proxyBytes)
+        XCTAssertTrue(fm.fileExists(atPath: mgr.syswow64ResampledmoURL.path + ".wine-orig"))
+        // Verify MSFS 2024 AppData symlink created for model matching
+        let symlinkURL = vpPrefix.appendingPathComponent("drive_c/users/crossover/AppData/Roaming/Microsoft Flight Simulator 2024")
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: symlinkURL.path), msfsAppData.path)
+    }
+
+    func testDotNetCosturaInflateRoundTrip() throws {
+        let original = Data(String(repeating: "Athena Costura raw deflate payload! ", count: 64).utf8)
+        let dstCap = original.count + 1024
+        var compressed = Data(count: dstCap)
+        let compLen: Int = compressed.withUnsafeMutableBytes { dstBuf in
+            original.withUnsafeBytes { srcBuf in
+                compression_encode_buffer(
+                    dstBuf.bindMemory(to: UInt8.self).baseAddress!, dstCap,
+                    srcBuf.bindMemory(to: UInt8.self).baseAddress!, original.count,
+                    nil,
+                    COMPRESSION_ZLIB
+                )
+            }
+        }
+        XCTAssertGreaterThan(compLen, 0)
+        compressed.count = compLen
+
+        let inflated = try DotNetCosturaExtractor.inflateRawDeflate(compressed, resourceName: "test")
+        XCTAssertEqual(inflated, original)
+
+        // If a managed vPilot prefix is present locally, verify real-world Costura extraction.
+        let realGeoVR = AthenaIdentity.prefixesDirectory()
+            .appendingPathComponent("vpilot/drive_c/users/crossover/AppData/Local/vPilot/GeoVR.Client.dll")
+        if FileManager.default.fileExists(atPath: realGeoVR.path) {
+            let outDir = tempRoot.appendingPathComponent("costura-real", isDirectory: true)
+            let names = try DotNetCosturaExtractor.extractCompressedDLLs(from: Data(contentsOf: realGeoVR), into: outDir)
+            XCTAssertGreaterThanOrEqual(names.count, 30)
+            XCTAssertTrue(names.contains("NLog.dll"))
+            XCTAssertTrue(names.contains("NAudio.Wasapi.dll"))
+            XCTAssertTrue(names.contains("Concentus.dll"))
+        }
     }
 }

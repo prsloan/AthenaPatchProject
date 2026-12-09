@@ -11,6 +11,7 @@ import SwiftUI
 protocol GameExtensionHost: AnyObject {
     var engine: AthenaEngine { get }
     var hookManager: AthenaHookManager { get }
+    var payloadRepository: PayloadRepository { get }
     var isBusy: Bool { get set }
 
     func setStatus(_ message: String?)
