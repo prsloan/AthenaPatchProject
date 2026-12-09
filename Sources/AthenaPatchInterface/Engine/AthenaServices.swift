@@ -194,6 +194,7 @@ public struct AthenaServices: Sendable {
             ),
             .runnerStack: runnerStack,
             .legacyScript: LegacyScriptStrategy(scriptsDirectory: locations.legacyScriptsDirectory),
+            .notProtonPlugin: NotProtonPluginStrategy(home: home),
         ])
         let hookManager = AthenaHookManager(
             runtimeBuildDirectory: runtimeDir,

@@ -73,6 +73,7 @@ public struct SteamConfigManager: Sendable {
         "NOTPROTON_RUNNER_VARIANT",
         "NOTPROTON_MGF_GAME_FIX",
         "NOTPROTON_MGF_SHADERS",
+        "NOTPROTON_UNREAL_VIDEO",
         "NOTPROTON_GAME_MODE",
         "NOTPROTON_RAW_CONTROLLERS",
         "NOTPROTON_ENV_WINEDEBUG",
@@ -104,9 +105,15 @@ public struct SteamConfigManager: Sendable {
         if let winedebug = env["NOTPROTON_ENV_WINEDEBUG"], !winedebug.isEmpty {
             tokens.append("NOTPROTON_ENV_WINEDEBUG=\(winedebug)")
         }
+        if let plugin = manifest.notProtonPlugin {
+            let token = "\(plugin.pluginId)=1"
+            if !tokens.contains(token) {
+                tokens.append(token)
+            }
+        }
         if let appId = manifest.steamAppId {
             let perGameToken = AthenaHookManager.profileConfToken(for: appId)
-            if env[perGameToken] == "1" {
+            if env[perGameToken] == "1", !tokens.contains("\(perGameToken)=1") {
                 tokens.append("\(perGameToken)=1")
             }
         }
