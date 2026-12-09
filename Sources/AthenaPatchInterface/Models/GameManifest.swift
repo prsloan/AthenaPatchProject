@@ -58,6 +58,69 @@ public struct RunnerStackConfig: Codable, Equatable, Sendable {
     }
 }
 
+/// Configuration for a declarative NotProton `.conf` plugin (`strategy == .notProtonPlugin`).
+/// Installs a self-contained `.conf` file into `~/Library/Application Support/notproton/plugins/`
+/// (for example, in-memory `patch =` rules executed by NotProton's `plugin-host.dylib`) without
+/// modifying any files inside the Steam game directory.
+public struct NotProtonPluginConfig: Codable, Equatable, Sendable {
+    /// Filename written inside NotProton's `plugins/` folder (e.g., `"athena-4150720.conf"`).
+    public let fileName: String
+    /// NotProton plugin section identifier and launch-option switch token (e.g., `"NOTPROTON_ATHENA_4150720"`).
+    public let pluginId: String
+    /// Human-readable label shown in Steam's NotProton Compatibility page.
+    public let label: String
+    /// Group path shown in Steam's NotProton Compatibility page (e.g., `"Athena Patch / Game Fixes"`).
+    public let group: String
+    /// Plain-English description shown under the toggle in NotProton.
+    public let description: String
+    /// Optional short problem statement emitted as `needed_for = <appId> <sentence>`.
+    public let neededFor: String?
+    /// Optional short improvement statement emitted as `improves = <appId> <sentence>`.
+    public let improves: String?
+    /// Optional `tools = ...` glob patterns (empty means all NotProton runners).
+    public let tools: [String]
+    /// When `true` (the default) and `manifest.steamAppId != nil`, emits `apps = <steamAppId>`.
+    public let scopeToAppId: Bool?
+    /// In-memory module byte-patch rules (`patch = <module>/<arch>: <pattern>`).
+    public let patches: [String]
+    /// Optional `overrides = ...` line (Wine DLL overrides applied before Wine starts).
+    public let overrides: String?
+    /// Optional `env = KEY=VALUE` lines exported before Wine starts.
+    public let env: [String: String]
+    /// When `true`, also sets `inject = 1` with `athena-engine.dylib`.
+    public let injectAthenaEngine: Bool?
+
+    public init(
+        fileName: String,
+        pluginId: String,
+        label: String,
+        group: String = "Athena Patch / Game Fixes",
+        description: String,
+        neededFor: String? = nil,
+        improves: String? = nil,
+        tools: [String] = [],
+        scopeToAppId: Bool? = true,
+        patches: [String] = [],
+        overrides: String? = nil,
+        env: [String: String] = [:],
+        injectAthenaEngine: Bool? = nil
+    ) {
+        self.fileName = fileName
+        self.pluginId = pluginId
+        self.label = label
+        self.group = group
+        self.description = description
+        self.neededFor = neededFor
+        self.improves = improves
+        self.tools = tools
+        self.scopeToAppId = scopeToAppId
+        self.patches = patches
+        self.overrides = overrides
+        self.env = env
+        self.injectAthenaEngine = injectAthenaEngine
+    }
+}
+
 /// A single file payload deployed by a declarative or runner-stack fix.
 public struct FilePayload: Codable, Equatable, Sendable {
     /// Source file path relative to the runtime build directory (e.g., `d3d12-fh6.dll` or `msfs2024/ntdll.so`).
@@ -223,6 +286,8 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
     public let payloadArchive: String?
     /// Optional configuration when `strategy == .runnerStack`.
     public let runnerStack: RunnerStackConfig?
+    /// Optional configuration when `strategy == .notProtonPlugin`.
+    public let notProtonPlugin: NotProtonPluginConfig?
     /// Optional modular UI extension identifier (e.g., `"msfs-2024"`, `"forzatech"`) resolved via `GameDetailExtensionRegistry`.
     public let uiExtensionId: String?
 
@@ -248,6 +313,7 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         recommendedCompatTool: CompatToolRecommendation? = nil,
         payloadArchive: String? = nil,
         runnerStack: RunnerStackConfig? = nil,
+        notProtonPlugin: NotProtonPluginConfig? = nil,
         uiExtensionId: String? = nil
     ) {
         self.id = id
@@ -271,6 +337,7 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         self.recommendedCompatTool = recommendedCompatTool
         self.payloadArchive = payloadArchive
         self.runnerStack = runnerStack
+        self.notProtonPlugin = notProtonPlugin
         self.uiExtensionId = uiExtensionId
     }
 
@@ -308,7 +375,29 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
                 issues.append("legacyScript strategy requires legacyInstaller")
             }
         case .notProtonPlugin:
-            break
+            guard let plugin = notProtonPlugin else {
+                issues.append("notProtonPlugin strategy requires a notProtonPlugin config block")
+                break
+            }
+            if !plugin.fileName.hasSuffix(".conf") || plugin.fileName.contains("/") || plugin.fileName.contains("..") {
+                issues.append("notProtonPlugin.fileName '\(plugin.fileName)' must be a plain .conf filename")
+            }
+            if !plugin.pluginId.hasPrefix("NOTPROTON_") || !GameProfile.isValidEnvKey(plugin.pluginId) {
+                issues.append("notProtonPlugin.pluginId '\(plugin.pluginId)' must start with NOTPROTON_ and be a valid env key")
+            }
+            if plugin.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                issues.append("notProtonPlugin.label must not be empty")
+            }
+            let hasEffect = !plugin.patches.isEmpty
+                || !plugin.env.isEmpty
+                || !(plugin.overrides ?? "").isEmpty
+                || (plugin.injectAthenaEngine ?? false)
+            if !hasEffect {
+                issues.append("notProtonPlugin must declare at least one patch, env, override, or injectAthenaEngine")
+            }
+            for key in plugin.env.keys where !GameProfile.isValidEnvKey(key) {
+                issues.append("invalid env key '\(key)' in notProtonPlugin")
+            }
         }
 
         for key in defaultEnv.keys where !GameProfile.isValidEnvKey(key) {

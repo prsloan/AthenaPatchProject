@@ -137,7 +137,8 @@ final class AthenaServicesTests: XCTestCase {
         {
           "id": "valid-game", "title": "Valid Game", "steamAppId": 42, "executable": "Game.exe",
           "supportTier": "\(SupportTier.allCases[0].rawValue)", "graphicsBackend": "D3DMetal",
-          "summary": "ok", "testedHardware": [], "strategy": "notProtonPlugin", "payloads": [],
+          "summary": "ok", "testedHardware": [], "strategy": "legacyScript",
+          "legacyInstaller": "install-valid-game.sh", "payloads": [],
           "defaultEnv": {}, "hardwareRules": [], "tips": [], "credits": []
         }
         """
@@ -180,6 +181,40 @@ final class AthenaServicesTests: XCTestCase {
             strategy: strategy,
             defaultEnv: defaultEnv,
             crashEngine: crashEngine
+        )
+    }
+
+    func testMinimalLaunchOptionsIncludesNotProtonPluginSwitchOnce() {
+        let plugin = NotProtonPluginConfig(
+            fileName: "athena-4150720.conf",
+            pluginId: "NOTPROTON_ATHENA_4150720",
+            label: "Test plugin",
+            description: "test",
+            patches: ["Game.exe/x86_64: 90 -> 90"]
+        )
+        func game(defaultEnv: [String: String]) -> GameManifest {
+            GameManifest(
+                id: "plugin-game",
+                title: "Plugin Game",
+                steamAppId: 4150720,
+                executable: "Game.exe",
+                supportTier: SupportTier.allCases[0],
+                graphicsBackend: "D3DMetal",
+                summary: "test",
+                strategy: .notProtonPlugin,
+                defaultEnv: defaultEnv,
+                notProtonPlugin: plugin
+            )
+        }
+        // The plugin's own switch is enough: Steam has to pass it before Wine starts.
+        XCTAssertEqual(
+            SteamConfigManager.minimalLaunchOptions(for: game(defaultEnv: [:])),
+            "NOTPROTON_ATHENA_4150720=1 %command%"
+        )
+        // When the plugin id is also the per-game profile switch it must not be listed twice.
+        XCTAssertEqual(
+            SteamConfigManager.minimalLaunchOptions(for: game(defaultEnv: ["NOTPROTON_ATHENA_4150720": "1"])),
+            "NOTPROTON_ATHENA_4150720=1 %command%"
         )
     }
 
