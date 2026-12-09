@@ -44,4 +44,8 @@ public enum AthenaIdentity {
     public static func payloadsDirectory(home: URL = homeDirectory()) -> URL {
         supportDirectory(home: home).appendingPathComponent("payloads", isDirectory: true)
     }
+
+    public static func prefixesDirectory(home: URL = homeDirectory()) -> URL {
+        supportDirectory(home: home).appendingPathComponent("prefixes", isDirectory: true)
+    }
 }

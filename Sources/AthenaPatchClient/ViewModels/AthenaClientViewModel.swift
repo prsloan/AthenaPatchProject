@@ -117,6 +117,7 @@ final class AthenaClientViewModel: ObservableObject, GameExtensionHost {
     }
 
     func bootstrap() async {
+        _ = detailExtensions
         refreshReadiness()
         await refreshLibrary()
         if selection == nil, let first = entries.first {

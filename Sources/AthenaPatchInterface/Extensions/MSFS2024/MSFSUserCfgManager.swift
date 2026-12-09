@@ -60,8 +60,14 @@ public struct MSFSUserCfgState: Equatable, Sendable {
     public let raytracedShadows: Bool?
     public let terrainLoD: Double?
     public let objectsLoD: Double?
+    public let airTrafficQuantity: Int?
+    public let parkedAircraftQuantity: Int?
     public let installedPackagesPath: String?
     public let matchedAthenaPreset: MSFSGraphicsPreset?
+
+    public var simulatedAirTrafficEnabled: Bool {
+        (airTrafficQuantity ?? -1) >= 0 || (parkedAircraftQuantity ?? -1) >= 0
+    }
 
     public init(
         exists: Bool,
@@ -75,6 +81,8 @@ public struct MSFSUserCfgState: Equatable, Sendable {
         raytracedShadows: Bool? = nil,
         terrainLoD: Double? = nil,
         objectsLoD: Double? = nil,
+        airTrafficQuantity: Int? = nil,
+        parkedAircraftQuantity: Int? = nil,
         installedPackagesPath: String? = nil,
         matchedAthenaPreset: MSFSGraphicsPreset? = nil
     ) {
@@ -89,6 +97,8 @@ public struct MSFSUserCfgState: Equatable, Sendable {
         self.raytracedShadows = raytracedShadows
         self.terrainLoD = terrainLoD
         self.objectsLoD = objectsLoD
+        self.airTrafficQuantity = airTrafficQuantity
+        self.parkedAircraftQuantity = parkedAircraftQuantity
         self.installedPackagesPath = installedPackagesPath
         self.matchedAthenaPreset = matchedAthenaPreset
     }
@@ -139,6 +149,8 @@ public struct MSFSUserCfgManager: Sendable {
         var rtShadows: Bool?
         var terrainLoD: Double?
         var objectsLoD: Double?
+        var airTrafficQty: Int?
+        var parkedAircraftQty: Int?
         var packagesPath: String?
 
         for rawLine in content.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
@@ -176,6 +188,9 @@ public struct MSFSUserCfgManager: Sendable {
                 if key == "LoDFactor" { objectsLoD = Double(value) }
             case "Graphics.RaytracedShadows":
                 if key == "Enabled" { rtShadows = (value == "1") }
+            case "Graphics.Traffic":
+                if key == "AircraftTrafficQuantity" { airTrafficQty = Int(value) }
+                else if key == "ParkedAircraftQuantity" { parkedAircraftQty = Int(value) }
             default:
                 break
             }
@@ -200,6 +215,8 @@ public struct MSFSUserCfgManager: Sendable {
             raytracedShadows: rtShadows,
             terrainLoD: terrainLoD,
             objectsLoD: objectsLoD,
+            airTrafficQuantity: airTrafficQty,
+            parkedAircraftQuantity: parkedAircraftQty,
             installedPackagesPath: packagesPath,
             matchedAthenaPreset: matched
         )
@@ -253,9 +270,53 @@ public struct MSFSUserCfgManager: Sendable {
         return inspect(at: url)
     }
 
+    /// Toggles simulated AI aircraft & parked aircraft in `UserCfg.opt` without touching other graphics settings.
+    /// Turning simulated air traffic off (`-1`) prevents AI planes from clashing with VATSIM/IVAO network traffic.
+    @discardableResult
+    public func setSimulatedAirTraffic(enabled: Bool, inPrefix prefix: URL) throws -> MSFSUserCfgState {
+        try setSimulatedAirTraffic(enabled: enabled, at: Self.userCfgURL(for: prefix))
+    }
+
+    @discardableResult
+    public func setSimulatedAirTraffic(enabled: Bool, at url: URL) throws -> MSFSUserCfgState {
+        let qty = enabled ? 1 : -1
+        return try setTrafficQuantities(air: qty, parked: qty, at: url)
+    }
+
+    @discardableResult
+    public func setTrafficQuantities(air: Int, parked: Int, inPrefix prefix: URL) throws -> MSFSUserCfgState {
+        try setTrafficQuantities(air: air, parked: parked, at: Self.userCfgURL(for: prefix))
+    }
+
+    @discardableResult
+    public func setTrafficQuantities(air: Int, parked: Int, at url: URL) throws -> MSFSUserCfgState {
+        guard fs.fileExists(at: url) else {
+            throw NSError(
+                domain: "MSFSUserCfgManager",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "UserCfg.opt was not found at \(url.path). Launch MSFS 2024 once first."]
+            )
+        }
+        let backup = Self.backupURL(for: url)
+        if !fs.fileExists(at: backup) {
+            try fs.copyItem(from: url, to: backup)
+        }
+        let original = String(decoding: try fs.readData(at: url), as: UTF8.self)
+        let updated = Self.rewriting(original, overrides: [
+            "Graphics.Traffic.AircraftTrafficQuantity": String(air),
+            "Graphics.Traffic.ParkedAircraftQuantity": String(parked),
+        ])
+        try fs.writeDataAtomically(Data(updated.utf8), to: url)
+        return Self.parse(updated, filePath: url.path, hasBackup: true)
+    }
+
     /// Pure text transform replacing only `{Graphics ...}` quality knobs and `{Video} VSync/FrameLimiter`.
     public static func rewriting(_ content: String, with preset: MSFSGraphicsPreset) -> String {
-        let overrides = presetOverrides(for: preset)
+        rewriting(content, overrides: presetOverrides(for: preset))
+    }
+
+    /// Pure text transform replacing arbitrary `<SectionPath>.<Key>` values while preserving formatting & comments.
+    public static func rewriting(_ content: String, overrides: [String: String]) -> String {
         var stack: [String] = []
         let hasCRLF = content.contains("\r\n")
         let newline = hasCRLF ? "\r\n" : "\n"
@@ -338,11 +399,11 @@ public struct MSFSUserCfgManager: Sendable {
                 "Graphics.Characters.Quantity": "2",
                 "Graphics.Characters.Quality": "2",
                 "Graphics.Characters.Variety": "2",
-                "Graphics.Traffic.AircraftTrafficQuantity": "2",
+                "Graphics.Traffic.AircraftTrafficQuantity": "-1",
                 "Graphics.Traffic.AircraftTrafficVariety": "2",
                 "Graphics.Traffic.AirportsServicesQuantity": "2",
                 "Graphics.Traffic.AirportsServicesVariety": "2",
-                "Graphics.Traffic.ParkedAircraftQuantity": "2",
+                "Graphics.Traffic.ParkedAircraftQuantity": "-1",
                 "Graphics.Traffic.ParkedAircraftVariety": "2",
                 "Graphics.Traffic.RoadQuality": "2",
                 "Graphics.Traffic.SeaQuality": "2",
@@ -395,11 +456,11 @@ public struct MSFSUserCfgManager: Sendable {
                 "Graphics.Characters.Quantity": "1",
                 "Graphics.Characters.Quality": "1",
                 "Graphics.Characters.Variety": "1",
-                "Graphics.Traffic.AircraftTrafficQuantity": "1",
+                "Graphics.Traffic.AircraftTrafficQuantity": "-1",
                 "Graphics.Traffic.AircraftTrafficVariety": "1",
                 "Graphics.Traffic.AirportsServicesQuantity": "1",
                 "Graphics.Traffic.AirportsServicesVariety": "1",
-                "Graphics.Traffic.ParkedAircraftQuantity": "1",
+                "Graphics.Traffic.ParkedAircraftQuantity": "-1",
                 "Graphics.Traffic.ParkedAircraftVariety": "1",
                 "Graphics.Traffic.RoadQuality": "1",
                 "Graphics.Traffic.SeaQuality": "1",
@@ -452,11 +513,11 @@ public struct MSFSUserCfgManager: Sendable {
                 "Graphics.Characters.Quantity": "0",
                 "Graphics.Characters.Quality": "0",
                 "Graphics.Characters.Variety": "0",
-                "Graphics.Traffic.AircraftTrafficQuantity": "0",
+                "Graphics.Traffic.AircraftTrafficQuantity": "-1",
                 "Graphics.Traffic.AircraftTrafficVariety": "0",
                 "Graphics.Traffic.AirportsServicesQuantity": "0",
                 "Graphics.Traffic.AirportsServicesVariety": "0",
-                "Graphics.Traffic.ParkedAircraftQuantity": "0",
+                "Graphics.Traffic.ParkedAircraftQuantity": "-1",
                 "Graphics.Traffic.ParkedAircraftVariety": "0",
                 "Graphics.Traffic.RoadQuality": "0",
                 "Graphics.Traffic.SeaQuality": "0",

@@ -267,6 +267,11 @@
       "name": "NotProtonNot",
       "url": "https://github.com/NotProtonNot/NotProton",
       "note": "CrossOver Preview FEX runner, ntdll Steam-bridge detour, and plugin-host.dylib."
+    },
+    {
+      "name": "Ross Carlson (vPilot)",
+      "url": "https://vpilot.rosscarlson.dev",
+      "note": "Creator of vPilot and Audio for VATSIM integration; downloaded directly from vpilot.rosscarlson.dev at runtime. Athena Patch Project has no affiliation with vPilot, Ross Carlson, or VATSIM."
     }
   ]
 }
