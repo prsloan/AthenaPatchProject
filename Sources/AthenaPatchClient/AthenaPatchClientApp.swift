@@ -11,6 +11,7 @@ struct AthenaPatchClientApp: App {
 
     init() {
         NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.applicationIconImage = AthenaOwlLogo.makeDockIcon(size: 512)
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
@@ -96,9 +97,7 @@ private struct RootContentView: View {
 
     private var emptyDetailState: some View {
         VStack(spacing: 12) {
-            Image(systemName: "bird.fill")
-                .font(.system(size: 44))
-                .foregroundStyle(AthenaTheme.gold.opacity(0.85))
+            AthenaOwlMarkView(size: 84, withSquircleBackdrop: true)
             Text(AthenaIdentity.clientName)
                 .font(.title2.bold())
                 .foregroundStyle(.white)

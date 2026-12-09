@@ -62,6 +62,9 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_DIR/AthenaPatchClient" "$APP_BUNDLE/Contents/MacOS/AthenaPatchClient"
 cp -R "$ROOT/games" "$APP_BUNDLE/Contents/Resources/games"
 cp "$ROOT/LICENSE" "$ROOT/CREDITS.md" "$APP_BUNDLE/Contents/Resources/"
+if [[ -f "$ROOT/assets/AppIcon.svg" ]]; then
+    bash "$ROOT/scripts/build-icon.sh" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+fi
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -82,6 +85,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <string>APPL</string>
     <key>CFBundleExecutable</key>
     <string>AthenaPatchClient</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

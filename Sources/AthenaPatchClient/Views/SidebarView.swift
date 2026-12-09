@@ -95,21 +95,7 @@ struct SidebarView: View {
 
     private var brandHeader: some View {
         HStack(spacing: 10) {
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [AthenaTheme.violet.opacity(0.35), AthenaTheme.surfaceElevated],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay(Circle().strokeBorder(AthenaTheme.gold.opacity(0.75), lineWidth: 1.25))
-                Image(systemName: "bird.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AthenaTheme.gold)
-            }
-            .frame(width: 34, height: 34)
+            AthenaOwlMarkView(size: 36, withSquircleBackdrop: true)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("Athena Patch")

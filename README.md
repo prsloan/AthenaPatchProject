@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/AppIcon.svg" alt="Athena Patch Project Logo" width="128" height="128" />
+</p>
+
 # Athena Patch Project
 
 > **An open-source patching interface and macOS client for Windows games on Apple Silicon.**
