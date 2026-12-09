@@ -10,6 +10,10 @@ struct AthenaPatchClientApp: App {
     @StateObject private var viewModel = AthenaClientViewModel()
 
     init() {
+        // A packaged .app gets its Dock icon, activation policy and focus from Info.plist and
+        // LaunchServices. Only a bare SwiftPM executable (`swift run AthenaPatchClient`) has no
+        // bundle, and would otherwise start as a background process with no Dock icon or focus.
+        guard Bundle.main.bundleIdentifier == nil else { return }
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.applicationIconImage = AthenaOwlLogo.makeDockIcon(size: 512)
         NSApplication.shared.activate(ignoringOtherApps: true)
