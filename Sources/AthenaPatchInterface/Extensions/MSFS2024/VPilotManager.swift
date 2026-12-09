@@ -471,15 +471,20 @@ public struct VPilotManager: Sendable {
     private let http: HTTPFetching
     private let processRunner: ProcessRunning
     private let simConnectManager: SimConnectManager
+    private let runningCheck: @Sendable () -> Bool
 
+    /// - Parameter isVPilotRunning: How to tell whether vPilot is running. Tests pass a constant
+    ///   so they never depend on what happens to be running on the machine.
     public init(
         homeDirectory: URL = AthenaIdentity.homeDirectory(),
         prefixDirectory: URL? = nil,
         fs: FileSystemProtocol = LocalFileSystem(),
         http: HTTPFetching = URLSessionHTTPFetcher(),
         processRunner: ProcessRunning = SystemProcessRunner(),
-        simConnectManager: SimConnectManager? = nil
+        simConnectManager: SimConnectManager? = nil,
+        isVPilotRunning: @escaping @Sendable () -> Bool = { VPilotManager.isVPilotRunning() }
     ) {
+        self.runningCheck = isVPilotRunning
         self.homeDirectory = homeDirectory
         self.prefixDirectory = prefixDirectory ?? AthenaIdentity.prefixesDirectory(home: homeDirectory).appendingPathComponent("vpilot", isDirectory: true)
         self.fs = fs
@@ -575,7 +580,7 @@ public struct VPilotManager: Sendable {
             hasUserConfig: hasConfig,
             runnerAvailable: runner != nil,
             runnerName: runner?.name,
-            isRunning: Self.isVPilotRunning(),
+            isRunning: runningCheck(),
             prefixPath: prefixDirectory.path,
             vPilotDirectoryPath: vPilotDirectory.path,
             configFilePath: vPilotConfigURL.path
@@ -768,15 +773,12 @@ public struct VPilotManager: Sendable {
             try? fs.copyItem(from: resampledmoSource, to: syswow64ResampledmoURL)
         }
 
-        let proc = Process()
-        proc.executableURL = runner.wineLoader
-        proc.arguments = [vPilotExeURL.path]
-        proc.currentDirectoryURL = vPilotDirectory
-        proc.environment = Self.wineEnvironment(for: runner, prefix: prefixDirectory)
-        proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
-        try proc.run()
+        try processRunner.launchDetached(
+            executable: runner.wineLoader.path,
+            arguments: [vPilotExeURL.path],
+            environment: Self.wineEnvironment(for: runner, prefix: prefixDirectory),
+            currentDirectory: vPilotDirectory
+        )
     }
 
     /// Cleanly stops vPilot and its isolated `wineserver-x86` without touching MSFS 2024's Wine prefix.
@@ -825,17 +827,6 @@ public struct VPilotManager: Sendable {
     }
 
     public static func isVPilotRunning() -> Bool {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        proc.arguments = ["-f", "vPilot\\.exe"]
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            return proc.terminationStatus == 0
-        } catch {
-            return false
-        }
+        SystemProcessRunner.isProcessRunning(matching: "vPilot\\.exe")
     }
 }

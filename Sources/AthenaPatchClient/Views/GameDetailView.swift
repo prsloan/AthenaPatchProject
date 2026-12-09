@@ -32,7 +32,7 @@ struct GameDetailView: View {
                     if entry.manifest.recommendedCompatTool != nil {
                         compatToolCard
                     }
-                    if let legacy = viewModel.launchOptionsInspection(for: entry), legacy.needsMigration {
+                    if let legacy = viewModel.detailSnapshot(for: entry).launchOptions, legacy.needsMigration {
                         legacyLaunchMigrationCard(inspection: legacy)
                     }
                     if !entry.manifest.payloads.isEmpty {
@@ -69,8 +69,12 @@ struct GameDetailView: View {
             allowsMultipleSelection: false
         ) { result in
             if case .success(let urls) = result, let url = urls.first {
-                viewModel.inspectCrashFile(at: url, for: entry)
+                Task { await viewModel.inspectCrashFile(at: url, for: entry) }
             }
+        }
+        // Steam config and payload hashes are read here, off the main thread, never from `body`.
+        .task(id: entry.id) {
+            await viewModel.loadDetailSnapshot(for: entry)
         }
     }
 
@@ -240,7 +244,7 @@ struct GameDetailView: View {
 
     @ViewBuilder
     private var compatToolCard: some View {
-        let status = viewModel.compatToolStatus(for: entry)
+        let status = viewModel.detailSnapshot(for: entry).compatTool
         switch status {
         case .notApplicable:
             EmptyView()
@@ -346,7 +350,7 @@ struct GameDetailView: View {
     // MARK: - Per-Game Payload Readiness (scoped strictly to this game)
 
     private var payloadReadinessCard: some View {
-        let items = viewModel.payloadReadiness(for: entry)
+        let items = viewModel.detailSnapshot(for: entry).payloads
         let hasMissingSource = items.contains { $0.deploymentState == .sourceMissing }
         let deployedCount = items.filter {
             if case .deployed = $0.deploymentState { return true }
@@ -494,7 +498,7 @@ struct GameDetailView: View {
                 Spacer()
                 if entry.manifest.crashReportSubpath != nil {
                     Button("Scan Latest Crash") {
-                        viewModel.scanLatestCrash(for: entry)
+                        Task { await viewModel.scanLatestCrash(for: entry) }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(AthenaTheme.violet)

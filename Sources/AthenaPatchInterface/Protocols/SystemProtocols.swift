@@ -82,10 +82,15 @@ public struct LocalFileSystem: FileSystemProtocol {
         }
     }
 
+    /// Hashes in 1 MiB chunks, so a multi-gigabyte runner archive never has to fit in memory.
     public func sha256Hex(at url: URL) throws -> String {
-        let data = try Data(contentsOf: url)
-        let digest = SHA256.hash(data: data)
-        return digest.map { String(format: "%02x", $0) }.joined()
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -101,8 +106,24 @@ public struct ProcessResult: Equatable, Sendable {
     }
 }
 
+/// The one seam through which the library starts other programs, so tests can substitute a fake.
 public protocol ProcessRunning: Sendable {
+    /// Runs a program to completion and returns its exit code with stdout and stderr combined.
+    ///
+    /// - Parameter environment: Variables added on top of the current process environment.
+    /// - Returns: Exit code `-1` with the error text as output when the program could not be started.
     func run(executable: String, arguments: [String], environment: [String: String]) async -> ProcessResult
+
+    /// Starts a long-lived program and returns immediately. Its output is discarded.
+    ///
+    /// - Parameter environment: The complete environment for the new process. Unlike `run`, nothing
+    ///   is inherited, so the caller can also remove variables.
+    func launchDetached(
+        executable: String,
+        arguments: [String],
+        environment: [String: String],
+        currentDirectory: URL?
+    ) throws
 }
 
 public struct SystemProcessRunner: ProcessRunning {
@@ -110,25 +131,70 @@ public struct SystemProcessRunner: ProcessRunning {
 
     public func run(executable: String, arguments: [String], environment: [String: String]) async -> ProcessResult {
         await withCheckedContinuation { cont in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: executable)
-            proc.arguments = arguments
-            var env = ProcessInfo.processInfo.environment
-            for (k, v) in environment { env[k] = v }
-            proc.environment = env
+            // Waiting on a child blocks its thread. Do that on a Dispatch thread rather than one of
+            // the few threads Swift concurrency shares between every task in the process.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: executable)
+                proc.arguments = arguments
+                var env = ProcessInfo.processInfo.environment
+                for (k, v) in environment { env[k] = v }
+                proc.environment = env
 
-            let pipe = Pipe()
-            proc.standardOutput = pipe
-            proc.standardError = pipe
-            do {
-                try proc.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                let text = String(decoding: data, as: UTF8.self)
-                cont.resume(returning: ProcessResult(exitCode: proc.terminationStatus, output: text))
-            } catch {
-                cont.resume(returning: ProcessResult(exitCode: -1, output: error.localizedDescription))
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = pipe
+                do {
+                    try proc.run()
+                    // Drain the pipe before waiting, or a chatty child fills it and never exits.
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    proc.waitUntilExit()
+                    let text = String(decoding: data, as: UTF8.self)
+                    cont.resume(returning: ProcessResult(exitCode: proc.terminationStatus, output: text))
+                } catch {
+                    cont.resume(returning: ProcessResult(exitCode: -1, output: error.localizedDescription))
+                }
             }
+        }
+    }
+
+    public func launchDetached(
+        executable: String,
+        arguments: [String],
+        environment: [String: String],
+        currentDirectory: URL?
+    ) throws {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = arguments
+        proc.environment = environment
+        proc.currentDirectoryURL = currentDirectory
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try proc.run()
+    }
+
+    /// Whether any running process matches `pattern`, as reported by `pgrep`.
+    ///
+    /// The single implementation behind every "is Steam / the game / vPilot running?" check.
+    /// Returns within a few milliseconds but does block, so GUIs should call it off the main thread.
+    ///
+    /// - Parameter fullCommandLine: `true` matches `pattern` as a regular expression against the whole
+    ///   command line (`pgrep -f`). `false` requires the process name to equal `pattern` (`pgrep -x`).
+    public static func isProcessRunning(matching pattern: String, fullCommandLine: Bool = true) -> Bool {
+        guard !pattern.isEmpty else { return false }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        proc.arguments = [fullCommandLine ? "-f" : "-x", pattern]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
         }
     }
 }

@@ -25,6 +25,8 @@ private struct StubVPilotProcessRunner: ProcessRunning {
         }
         return ProcessResult(exitCode: 0, output: "ok")
     }
+
+    func launchDetached(executable: String, arguments: [String], environment: [String: String], currentDirectory: URL?) throws {}
 }
 
 private struct StubArchiveFetcher: HTTPFetching {

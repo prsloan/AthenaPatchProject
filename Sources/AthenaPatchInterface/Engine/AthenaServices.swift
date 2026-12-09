@@ -271,9 +271,14 @@ public struct AthenaServices: Sendable {
         return results
     }
 
-    /// Compares deployed payloads and the installed hook with the latest release index.
+    /// Compares deployed payloads and the installed hook with the latest release index, and records
+    /// the result so `UpdateAgentManager.latestReport()` can show it later (including checks the
+    /// background job ran while no frontend was open).
     public func checkForUpdates(entries: [LibraryEntry]) async throws -> UpdateCheckReport {
-        try await payloadRepository.checkUpdates(entries: entries, hookManager: hookManager)
+        let report = try await payloadRepository.checkUpdates(entries: entries, hookManager: hookManager)
+        // Best effort: failing to write the record must not turn a successful check into an error.
+        try? updateAgent.saveLastReport(report)
+        return report
     }
 
     /// Moves in-process variables out of Steam's Launch Options into the game's `.env` profile.

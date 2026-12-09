@@ -33,16 +33,22 @@ public struct UpdateAgentManager: Sendable {
     private let home: URL
     private let fs: FileSystemProtocol
     private let runner: ProcessRunning
+    private let userID: uid_t
 
     public init(
         home: URL = AthenaIdentity.homeDirectory(),
         fs: FileSystemProtocol = LocalFileSystem(),
-        runner: ProcessRunning = SystemProcessRunner()
+        runner: ProcessRunning = SystemProcessRunner(),
+        userID: uid_t = getuid()
     ) {
         self.home = home
         self.fs = fs
         self.runner = runner
+        self.userID = userID
     }
+
+    /// launchd domain of the logged-in user's GUI session, where per-user agents live.
+    private var launchdDomain: String { "gui/\(userID)" }
 
     /// Whether `path` lies inside a Gatekeeper App Translocation mount.
     public static func isTranslocatedPath(_ path: String) -> Bool {
@@ -63,6 +69,29 @@ public struct UpdateAgentManager: Sendable {
 
     public var errorLogURL: URL {
         AthenaIdentity.logsDirectory(home: home).appendingPathComponent("update-checker.err.log")
+    }
+
+    /// Where launchd sends the background job's stdout. Kept apart from `lastReportURL` because
+    /// launchd appends to this file on every run, which would corrupt a JSON document.
+    public var outputLogURL: URL {
+        AthenaIdentity.logsDirectory(home: home).appendingPathComponent("update-checker.out.log")
+    }
+
+    /// Records the result of an update check, replacing the previous one atomically.
+    public func saveLastReport(_ report: UpdateCheckReport) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try fs.createDirectory(at: lastReportURL.deletingLastPathComponent())
+        try fs.writeDataAtomically(try encoder.encode(report), to: lastReportURL)
+    }
+
+    /// The most recent update check, whether it ran in the background or was requested by a frontend.
+    /// `nil` when no check has completed yet or the file cannot be read.
+    public func latestReport() -> UpdateCheckReport? {
+        guard fs.fileExists(at: lastReportURL), let data = try? fs.readData(at: lastReportURL) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(UpdateCheckReport.self, from: data)
     }
 
     public func status() -> UpdateAgentStatus {
@@ -102,7 +131,7 @@ public struct UpdateAgentManager: Sendable {
             "StartInterval": max(300, intervalSeconds),
             "RunAtLoad": false,
             "ProcessType": "Background",
-            "StandardOutPath": lastReportURL.path,
+            "StandardOutPath": outputLogURL.path,
             "StandardErrorPath": errorLogURL.path,
         ]
         return try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
@@ -134,13 +163,20 @@ public struct UpdateAgentManager: Sendable {
         try fs.writeDataAtomically(plistData, to: plistURL)
 
         if loadWithLaunchctl {
-            _ = await runner.run(executable: "/bin/launchctl", arguments: ["unload", plistURL.path], environment: [:])
-            let res = await runner.run(executable: "/bin/launchctl", arguments: ["load", plistURL.path], environment: [:])
+            // Replace any previous registration, then register in the user's GUI domain.
+            // `bootstrap`/`bootout` are the supported verbs. `load`/`unload` are legacy and only
+            // tried if bootstrap fails, so an older or unusual launchd still gets the job.
+            _ = await runner.run(executable: "/bin/launchctl", arguments: ["bootout", "\(launchdDomain)/\(Self.label)"], environment: [:])
+            var res = await runner.run(executable: "/bin/launchctl", arguments: ["bootstrap", launchdDomain, plistURL.path], environment: [:])
             if res.exitCode != 0 {
-                return FixOperationResult(
-                    succeeded: false,
-                    message: "Wrote \(plistURL.path) but launchctl load returned \(res.exitCode): \(res.output)"
-                )
+                let bootstrapFailure = res
+                res = await runner.run(executable: "/bin/launchctl", arguments: ["load", "-w", plistURL.path], environment: [:])
+                if res.exitCode != 0 {
+                    return FixOperationResult(
+                        succeeded: false,
+                        message: "Wrote \(plistURL.path) but launchctl could not load it (bootstrap exit \(bootstrapFailure.exitCode): \(bootstrapFailure.output.trimmingCharacters(in: .whitespacesAndNewlines)))."
+                    )
+                }
             }
         }
         return FixOperationResult(
@@ -152,7 +188,10 @@ public struct UpdateAgentManager: Sendable {
     /// Unloads and deletes the background update checker LaunchAgent.
     public func disable(unloadWithLaunchctl: Bool = true) async throws -> FixOperationResult {
         if unloadWithLaunchctl && fs.fileExists(at: plistURL) {
-            _ = await runner.run(executable: "/bin/launchctl", arguments: ["unload", plistURL.path], environment: [:])
+            let res = await runner.run(executable: "/bin/launchctl", arguments: ["bootout", "\(launchdDomain)/\(Self.label)"], environment: [:])
+            if res.exitCode != 0 {
+                _ = await runner.run(executable: "/bin/launchctl", arguments: ["unload", plistURL.path], environment: [:])
+            }
         }
         if fs.fileExists(at: plistURL) {
             try fs.removeItem(at: plistURL)

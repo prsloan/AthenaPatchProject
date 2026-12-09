@@ -18,6 +18,9 @@ final class MSFS2024DetailViewModel: ObservableObject {
         userCfg: MSFSUserCfgState(exists: false, filePath: "", hasBackup: false),
         isSimConnectListening: false
     )
+    /// `nil` until the first `reload`. Inspecting the runner stack lists directories and runs `pgrep`,
+    /// so it is loaded off the main thread and never from a view body.
+    @Published private(set) var runnerStack: RunnerStackInspection?
     @Published var vPilotProgress: String? = nil
 
     private weak var host: (any GameExtensionHost)?
@@ -50,10 +53,6 @@ final class MSFS2024DetailViewModel: ObservableObject {
         )
     }
 
-    func inspectRunnerStack(for entry: LibraryEntry) -> RunnerStackInspection {
-        service.runnerStackInspection(for: entry)
-    }
-
     func setProfileValue(_ value: String?, forKey key: String, appId: UInt32) async {
         await host?.setProfileValue(value, forKey: key, appId: appId)
     }
@@ -62,7 +61,7 @@ final class MSFS2024DetailViewModel: ObservableObject {
 
     func applyGraphicsPreset(_ preset: MSFSGraphicsPreset, for entry: LibraryEntry) async {
         await host?.perform { [self] in
-            let state = try service.applyGraphicsPreset(preset, for: entry)
+            let state = try await runOffMain { [service] in try service.applyGraphicsPreset(preset, for: entry) }
             updateATC(userCfg: state)
             await host?.refreshLibrary()
             return "Applied \(preset.displayName) preset to UserCfg.opt (original preserved at UserCfg.opt.athena-backup; Preset=\(state.currentPreset ?? preset.userCfgPresetName))."
@@ -71,7 +70,7 @@ final class MSFS2024DetailViewModel: ObservableObject {
 
     func restoreUserCfgBackup(for entry: LibraryEntry) async {
         await host?.perform { [self] in
-            updateATC(userCfg: try service.restoreUserCfgBackup(for: entry))
+            updateATC(userCfg: try await runOffMain { [service] in try service.restoreUserCfgBackup(for: entry) })
             await host?.refreshLibrary()
             return "Restored your original UserCfg.opt settings."
         }
@@ -79,7 +78,7 @@ final class MSFS2024DetailViewModel: ObservableObject {
 
     func applyFlightMode(diagnostic: Bool, for entry: LibraryEntry) async {
         await host?.perform { [self] in
-            try service.setFlightMode(diagnostic ? .diagnostic : .clean, for: entry)
+            _ = try await runOffMain { [service] in try service.setFlightMode(diagnostic ? .diagnostic : .clean, for: entry) }
             await host?.refreshLibrary()
             return diagnostic
                 ? "Enabled MSFS 2024 Diagnostic Counters (Metal HUD + 1s FPS/Memory + Fault stats)."
@@ -87,9 +86,9 @@ final class MSFS2024DetailViewModel: ObservableObject {
         }
     }
 
-    func scanLatestLog(for entry: LibraryEntry) {
+    func scanLatestLog(for entry: LibraryEntry) async {
         let url = service.wineLogURL(for: entry)
-        guard let summary = service.analyzeWineLog(for: entry) else {
+        guard let summary = await runOffMain({ [service] in service.analyzeWineLog(for: entry) }) else {
             host?.setStatus("No notproton-wine.log found yet at \(url.path).")
             return
         }
@@ -100,21 +99,26 @@ final class MSFS2024DetailViewModel: ObservableObject {
 
     // MARK: - ATC / SimConnect / VATSIM (vPilot)
 
-    /// Re-reads vPilot, SimConnect, and UserCfg.opt off the main thread (the port probe can block briefly).
-    func refreshATCStatus(for entry: LibraryEntry) {
-        let service = service
-        Task.detached(priority: .utility) {
-            let latest = service.atcStatus(for: entry)
-            await MainActor.run { [weak self] in
-                guard let self, self.atcStatus != latest else { return }
-                self.atcStatus = latest
-            }
+    /// Re-reads the runner stack, vPilot, SimConnect, and UserCfg.opt off the main thread
+    /// (the SimConnect port probe can block briefly).
+    func reload(for entry: LibraryEntry) async {
+        let (latestATC, latestRunnerStack) = await runOffMain(priority: .utility) { [service] in
+            (service.atcStatus(for: entry), service.runnerStackInspection(for: entry))
         }
+        if atcStatus != latestATC { atcStatus = latestATC }
+        if runnerStack != latestRunnerStack { runnerStack = latestRunnerStack }
+    }
+
+    /// Fire-and-forget `reload`, for button actions and for use after an operation completes.
+    func refreshATCStatus(for entry: LibraryEntry) {
+        Task { await reload(for: entry) }
     }
 
     func setSimConnect(enabled: Bool, allowLAN: Bool, for entry: LibraryEntry) async {
         await host?.perform { [self] in
-            let state = try service.setSimConnect(enabled: enabled, allowLAN: allowLAN, for: entry)
+            let state = try await runOffMain { [service] in
+                try service.setSimConnect(enabled: enabled, allowLAN: allowLAN, for: entry)
+            }
             updateATC(simConnect: state)
             refreshATCStatus(for: entry)
             guard enabled else { return "Disabled Athena SimConnect.xml configuration." }
@@ -125,7 +129,9 @@ final class MSFS2024DetailViewModel: ObservableObject {
 
     func setSimulatedAirTraffic(enabled: Bool, for entry: LibraryEntry) async {
         await host?.perform { [self] in
-            updateATC(userCfg: try service.setSimulatedAirTraffic(enabled: enabled, for: entry))
+            updateATC(userCfg: try await runOffMain { [service] in
+                try service.setSimulatedAirTraffic(enabled: enabled, for: entry)
+            })
             return enabled
                 ? "Enabled MSFS 2024 simulated air & parked traffic in UserCfg.opt."
                 : "Disabled MSFS 2024 simulated air & parked traffic in UserCfg.opt (recommended for VATSIM)."
@@ -136,7 +142,7 @@ final class MSFS2024DetailViewModel: ObservableObject {
     /// `MSFS2024Service.setVATSIMMode` so the CLI behaves identically.
     func setVATSIMMode(enabled: Bool, for entry: LibraryEntry) async {
         await host?.perform { [self] in
-            let change = try service.setVATSIMMode(enabled: enabled, for: entry)
+            let change = try await runOffMain { [service] in try service.setVATSIMMode(enabled: enabled, for: entry) }
             updateATC(simConnect: change.simConnect, userCfg: change.userCfg)
             refreshATCStatus(for: entry)
             if enabled {
@@ -165,7 +171,7 @@ final class MSFS2024DetailViewModel: ObservableObject {
     func launchVPilot(for entry: LibraryEntry) async {
         guard let host else { return }
         do {
-            try service.launchVPilot(for: entry)
+            try await runOffMain { [service] in try service.launchVPilot(for: entry) }
             host.setStatus("Launched vPilot (VATSIM). Connect after loading into your aircraft in MSFS 2024.")
             host.setError(nil)
             try? await Task.sleep(nanoseconds: 500_000_000)
@@ -221,13 +227,18 @@ struct MSFS2024DetailExtension: GameDetailExtension {
                 MSFSGraphicsPresetCard(entry: entry, viewModel: viewModel)
                 MSFSATCPanelCard(entry: entry, viewModel: viewModel)
             }
+            // One load for all three cards. `entry` changes whenever the library is refreshed
+            // (for example after a profile edit), which re-runs it.
+            .task(id: entry) { [viewModel] in
+                await viewModel.reload(for: entry)
+            }
         )
     }
 
     func diagnosticActions(for entry: LibraryEntry) -> AnyView? {
         AnyView(
             Button("Analyze Wine Log") {
-                viewModel.scanLatestLog(for: entry)
+                Task { await viewModel.scanLatestLog(for: entry) }
             }
             .buttonStyle(.bordered)
         )
@@ -256,11 +267,25 @@ private struct MSFSRunnerAndDevModeCard: View {
     @ObservedObject var viewModel: MSFS2024DetailViewModel
     @AppStorage("athena.msfs2024.devMode") private var devModeEnabled: Bool = false
 
+    private static let unloadedInspection = RunnerStackInspection(
+        runnerCloneExists: false,
+        runnerClonePath: "",
+        sharedRunnerPath: nil,
+        materializedDirectories: [:],
+        moltenVKCacheFormat: nil,
+        moltenVKCacheDirectory: nil,
+        activeCacheFileCount: 0,
+        savedCacheFileCount: 0,
+        isGameRunning: false
+    )
+
     var body: some View {
-        let inspection = viewModel.inspectRunnerStack(for: entry)
+        // Placeholder values are only on screen (redacted) until the first load finishes.
+        let isLoaded = viewModel.runnerStack != nil
+        let inspection = viewModel.runnerStack ?? Self.unloadedInspection
         let appId = entry.manifest.steamAppId ?? MSFS2024.steamAppId
         let env = entry.activeProfile?.values ?? [:]
-        let diagActive = env["HB_MVK_BARRIERSTAT"] == "1" || env["HB_FAULTSTAT"] == "1" || env["MTL_HUD_ENABLED"] == "1"
+        let diagActive = entry.activeProfile.map(MSFSFlightMode.current(in:)) == .diagnostic
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -303,6 +328,7 @@ private struct MSFSRunnerAndDevModeCard: View {
                     tint: diagActive ? AthenaTheme.amber : AthenaTheme.violet
                 )
             }
+            .redacted(reason: isLoaded ? [] : .placeholder)
 
             if inspection.isGameRunning {
                 HStack(spacing: 8) {
@@ -355,7 +381,7 @@ private struct MSFSRunnerAndDevModeCard: View {
 
                     HStack(spacing: 10) {
                         Button {
-                            viewModel.scanLatestLog(for: entry)
+                            Task { await viewModel.scanLatestLog(for: entry) }
                         } label: {
                             Label("Read Latest Wine Log", systemImage: "doc.text.magnifyingglass")
                                 .font(.caption)
@@ -1000,9 +1026,6 @@ private struct MSFSATCPanelCard: View {
             }
         }
         .athenaCard()
-        .task(id: entry.id) {
-            viewModel.refreshATCStatus(for: entry)
-        }
     }
 
     @ViewBuilder
