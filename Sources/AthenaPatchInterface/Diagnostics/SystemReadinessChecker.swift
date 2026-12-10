@@ -64,7 +64,7 @@ public struct SystemReadinessChecker: Sendable {
 
         // 1. CrossOver app bundles & NotProton managed runners
         let crossoverApps = discoverCrossOverApps()
-        let notProtonDir = home.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        let notProtonDir = NotProtonRequirement.notProtonDirectory(home: home)
         let runnersDir = notProtonDir.appendingPathComponent("runners", isDirectory: true)
         let runners = discoverNotProtonRunners(in: runnersDir)
 
@@ -88,18 +88,8 @@ public struct SystemReadinessChecker: Sendable {
             ))
         }
 
-        // 2. NotProton core & plugin host
-        let pluginHost = notProtonDir.appendingPathComponent("plugin-host.dylib")
-        let npPresent = fs.directoryExists(at: notProtonDir) && fs.fileExists(at: pluginHost)
-        let dylibVer = readTrimmedText(at: notProtonDir.appendingPathComponent("dylib.version"))
-        checks.append(ReadinessCheck(
-            id: "notproton",
-            title: "NotProton Plugin Host",
-            severity: npPresent ? .ok : .missing,
-            versionSummary: dylibVer.map { "v\($0)" } ?? (npPresent ? "Installed" : "Not found"),
-            detail: npPresent ? pluginHost.path : "Install NotProton so Athena Patch can load per-game .env profiles automatically.",
-            helpURL: npPresent ? nil : "https://github.com/NotProtonNot/NotProton/releases"
-        ))
+        // 2. NotProton core & plugin host (requires NotProton 1.3.0+)
+        checks.append(notProtonCheck(NotProtonRequirement.probe(home: home, fs: fs)))
 
         // 3. Athena Runtime Engine Hook (`athena-engine.dylib`, with graceful detection of legacy `mgf-engine.dylib`)
         let athenaHook = notProtonDir.appendingPathComponent("plugins/\(AthenaHookManager.dylibName)")
@@ -222,6 +212,47 @@ public struct SystemReadinessChecker: Sendable {
         checks.append(evaluateThermalState(thermalStateProvider()))
 
         return checks
+    }
+
+    private func notProtonCheck(_ notProton: NotProtonInstallation) -> ReadinessCheck {
+        let minimum = NotProtonRequirement.minimumVersion
+        let severity: ReadinessCheck.Severity
+        let summary: String
+        let detail: String
+
+        switch notProton.status {
+        case .supported(let version):
+            severity = .ok
+            summary = "v\(version)"
+            detail = notProton.directory.appendingPathComponent(NotProtonRequirement.pluginHostFileName).path
+        case .unverified:
+            // Allowed, because a NotProton built from source records no version; flagged, because
+            // Athena cannot tell whether it has the 1.3.0 plugin fields.
+            severity = .warning
+            summary = "Version not verified (needs \(minimum)+)"
+            detail = notProton.warningMessage ?? notProton.directory.path
+        case .outdated(let installed):
+            severity = .missing
+            summary = "v\(installed) (requires \(minimum)+)"
+            detail = notProton.failureMessage ?? notProton.directory.path
+        case .pluginHostMissing(let version):
+            severity = .missing
+            summary = "v\(version), plugin host missing"
+            detail = notProton.failureMessage ?? notProton.directory.path
+        case .notInstalled:
+            severity = .missing
+            summary = "Not found"
+            detail = "Install NotProton \(minimum) or newer so Athena Patch can load per-game .env profiles and Steam plugins automatically."
+        }
+
+        return ReadinessCheck(
+            id: "notproton",
+            title: "NotProton Plugin Host",
+            severity: severity,
+            versionSummary: summary,
+            detail: detail,
+            helpURL: severity == .ok ? nil : NotProtonRequirement.releasesURL
+        )
     }
 
     private func evaluateThermalState(_ state: ProcessInfo.ThermalState) -> ReadinessCheck {

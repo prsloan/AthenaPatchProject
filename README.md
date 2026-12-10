@@ -6,7 +6,9 @@
 
 > **An open-source patching interface and macOS client for Windows games on Apple Silicon.**
 
-**Athena Patch Project** makes running Windows Steam games on Apple Silicon (via CrossOver, D3DMetal, and Wine/NotProton) clean, reversible, and low-friction — without pasting fragile walls of environment variables into Steam Launch Options or quitting Steam every time you tweak a setting.
+**Athena Patch Project** makes running Windows Steam games on Apple Silicon (via CrossOver, D3DMetal, and Wine/[NotProton](https://github.com/NotProtonNot/NotProton) **1.3.0+**) clean, reversible, and low-friction — without pasting fragile walls of environment variables into Steam Launch Options or quitting Steam every time you tweak a setting.
+
+> **Requirement:** Athena Patch integrates with Steam through NotProton's plugin interface (`plugin-host.dylib`) and requires **NotProton 1.3.0 or newer**.
 
 ## Why make another patching tool?
 

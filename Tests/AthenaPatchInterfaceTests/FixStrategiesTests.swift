@@ -311,9 +311,22 @@ final class FixStrategiesTests: XCTestCase {
             XCTFail("Expected .error when NotProton is missing, got \(missingStatus)")
         }
 
-        // 2. Provision fake NotProton with a pre-existing third-party plugin
+        // 2. Outdated NotProton (< 1.3.0) reports an actionable error and refuses install
         try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
         try Data("macho-host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
+        try Data("1.2.9\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+        if case .error(let msg) = await strategy.status(for: manifest, installation: install) {
+            XCTAssertTrue(msg.contains("Update NotProton to 1.3.0+"), msg)
+        } else {
+            XCTFail("Expected .error when NotProton is < 1.3.0")
+        }
+        let outdatedInstall = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertFalse(outdatedInstall.succeeded)
+        XCTAssertTrue(outdatedInstall.message.contains("Update NotProton to 1.3.0+"), outdatedInstall.message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: strategy.installedConfURL(for: pluginConfig).path))
+
+        // 3. Provision supported NotProton 1.3.0 with a pre-existing third-party plugin
+        try Data("1.3.0\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
         let thirdPartyConf = pluginsDir.appendingPathComponent("40-unreal-video.conf")
         try Data("[NOTPROTON_UNREAL_VIDEO]\nlabel = Third party\n".utf8).write(to: thirdPartyConf)
 

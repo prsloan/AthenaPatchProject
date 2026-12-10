@@ -348,6 +348,8 @@ final class AthenaServicesTests: XCTestCase {
         try FileManager.default.createDirectory(at: userConfigDir, withIntermediateDirectories: true)
         let notProton = home.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
         try FileManager.default.createDirectory(at: notProton, withIntermediateDirectories: true)
+        try Data("host".utf8).write(to: notProton.appendingPathComponent("plugin-host.dylib"))
+        try Data("1.3.0\n".utf8).write(to: notProton.appendingPathComponent("dylib.version"))
 
         let localConfig = """
         "UserLocalConfigStore"
