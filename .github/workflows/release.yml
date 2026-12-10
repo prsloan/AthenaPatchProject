@@ -74,6 +74,9 @@ jobs:
       - name: Build release binaries, .app bundle, and payloads-manifest.json
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+          # The MSFS 2024 runner stack is prebuilt. Ship the archive pinned in
+          # runtime/msfs2024/stack-archive.pin, and fail instead of releasing without it.
+          ATHENA_MSFS2024_STACK: pinned
           APPLE_SIGNING_IDENTITY: ${{ env.HAS_SIGNING_CERT == 'true' && secrets.APPLE_SIGNING_IDENTITY || '-' }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
