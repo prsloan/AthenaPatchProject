@@ -24,14 +24,16 @@
  *    empty. Wine's server in CrossOver 27.0.0.41303 queues a WM_MOUSEMOVE for
  *    every SetCursorPos, even one that does not move the cursor, so the queue
  *    never empties and the main thread sits at 100% CPU mid-fade-to-black
- *    until Alt-Tab drops focus. The fix drops identical ClipCursor calls made
- *    within 250 ms, drops repeated identical SetCursorPos calls beyond 2 per
- *    16 ms frame, and ends a PeekMessageA drain after 16 consecutive cursor
- *    messages. Rendering is not touched.
- *    The server-side cause was identified by MacGameFix
- *    (MathiasKowoll/MacGameFix#333, which fixes it with setcursorpos.dll);
- *    Proton fixes it in the server itself (ValveSoftware/wine cb7dbb5605,
- *    Paul Gofman). The hooks below were written independently of both.
+ *    until Alt-Tab drops focus. The fix does not make a SetCursorPos call
+ *    whose target is where the cursor already is, so the server has nothing
+ *    to queue. That check and the diagnosis behind it are MacGameFix's
+ *    (setcursorpos.c, MathiasKowoll/MacGameFix#333); it replaces this proxy's
+ *    earlier timing-based throttle, which let some no-op calls through and
+ *    could delay a real one. Two guards from that earlier approach remain:
+ *    identical ClipCursor calls made within 250 ms are dropped, and a
+ *    PeekMessageA drain ends after 16 consecutive cursor messages. Rendering
+ *    is not touched. Proton fixes the cause in the server itself
+ *    (ValveSoftware/wine cb7dbb5605, Paul Gofman).
  *
  * 3. Graphics settings locked to Low / "exceeds recommended settings" revert
  *    (ATHENA_AOT3_GPU_TIER_FIX=1, default ON):
@@ -64,8 +66,9 @@
  *
  * The log writer, the vtable and import-table patch helpers, and the
  * IMMDevice::Activate refusal are adapted from MacGameFix's
- * godot-crossover-fix.c (runtime/proxies/buckshot/, GPL-3.0-or-later,
- * https://github.com/MathiasKowoll/MacGameFix).
+ * godot-crossover-fix.c (runtime/proxies/buckshot/), and the SetCursorPos
+ * check from its setcursorpos.c (MathiasKowoll/MacGameFix#333). Both are
+ * GPL-3.0-or-later, https://github.com/MathiasKowoll/MacGameFix.
  *
  * Part of Athena Patch -- https://github.com/prsloan/AthenaPatchProject
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -298,16 +301,9 @@ static HRESULT WINAPI hook_CoCreateInstance(const GUID *clsid, void *outer, DWOR
 
 /* An identical ClipCursor call this soon after the last one is dropped. */
 #define CLIP_REPEAT_WINDOW_MS   250
-/* SetCursorPos calls are counted over one 60 Hz frame; past the limit, a call
- * that repeats the last position is dropped. */
-#define SETPOS_BURST_WINDOW_MS  16
-#define SETPOS_BURST_LIMIT      2
-#define SETPOS_REPEAT_WINDOW_MS 100
 /* Consecutive cursor messages one PeekMessageA drain may remove before a call
  * reports an empty queue, which lets the game's message loop return. */
 #define CURSOR_MSG_STREAK_LIMIT 16
-/* A position no SetCursorPos call can match, for before the first call. */
-#define NO_CURSOR_POS           (-99999)
 
 typedef BOOL (WINAPI *PFN_PeekMessageA)(LPMSG, HWND, UINT, UINT, UINT);
 typedef BOOL (WINAPI *PFN_ClipCursor)(const RECT *);
@@ -323,14 +319,10 @@ enum { LAST_CLIP_UNKNOWN, LAST_CLIP_RELEASED, LAST_CLIP_RECT };
 static volatile LONG g_cursor_msg_streak = 0;
 static volatile LONG g_storm_breaks = 0;
 static volatile LONG g_clip_suppressed = 0;
-static volatile LONG g_setpos_suppressed = 0;
-static volatile LONG g_setpos_burst_count = 0;
+static volatile LONG g_setpos_skipped = 0;
 static int   g_last_clip = LAST_CLIP_UNKNOWN;
 static RECT  g_last_clip_rect;
 static DWORD g_last_clip_tick = 0;
-static int   g_last_setpos_x = NO_CURSOR_POS;
-static int   g_last_setpos_y = NO_CURSOR_POS;
-static DWORD g_last_setpos_tick = 0;
 
 static BOOL WINAPI hook_ClipCursor(const RECT *rect)
 {
@@ -354,27 +346,21 @@ static BOOL WINAPI hook_ClipCursor(const RECT *rect)
     return real_ClipCursor(rect);
 }
 
+/* A call that would not move the cursor is not made: nothing would change, and
+ * the WM_MOUSEMOVE Wine's server queues for it is what keeps the game's message
+ * loop from ending. Adapted from MacGameFix's setcursorpos.c
+ * (MathiasKowoll/MacGameFix#333, GPL-3.0-or-later). */
 static BOOL WINAPI hook_SetCursorPos(int x, int y)
 {
     if (g_cursor_fix) {
-        DWORD now = GetTickCount();
-        if ((now - g_last_setpos_tick) >= SETPOS_BURST_WINDOW_MS) {
-            InterlockedExchange(&g_setpos_burst_count, 0);
-        }
-        LONG calls_in_window = InterlockedIncrement(&g_setpos_burst_count);
-        if (calls_in_window > SETPOS_BURST_LIMIT &&
-            x == g_last_setpos_x && y == g_last_setpos_y &&
-            (now - g_last_setpos_tick) < SETPOS_REPEAT_WINDOW_MS)
-        {
-            LONG suppressed = InterlockedIncrement(&g_setpos_suppressed);
-            if (log_is_due(suppressed, 3, 10000)) {
-                logf_("CURSOR suppressed repeated SetCursorPos(%d,%d) #%ld", x, y, (long)suppressed);
+        POINT current;
+        if (GetCursorPos(&current) && current.x == x && current.y == y) {
+            LONG skipped = InterlockedIncrement(&g_setpos_skipped);
+            if (log_is_due(skipped, 3, 10000)) {
+                logf_("CURSOR skipped no-op SetCursorPos(%d,%d) #%ld", x, y, (long)skipped);
             }
             return TRUE;
         }
-        g_last_setpos_x = x;
-        g_last_setpos_y = y;
-        g_last_setpos_tick = now;
     }
     return real_SetCursorPos(x, y);
 }
