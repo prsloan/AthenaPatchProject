@@ -1,7 +1,8 @@
 /*
  * athena-aot3-proxy.c — Clean-room Steamworks export-forwarding proxy for
- * Attack on Titan 3 / A.O.T. 3 DEMO (Steam AppID 4517540) on Apple Silicon macOS
- * under NotProton / CrossOver + D3DMetal 4.
+ * Attack on Titan 3 / A.O.T. 3 (Steam AppID 2916700) and A.O.T. 3 DEMO
+ * (Steam AppID 4517540) on Apple Silicon macOS under NotProton / CrossOver +
+ * D3DMetal 4.
  *
  * Addresses four independent compatibility faults without modifying any game
  * asset files on disk:
