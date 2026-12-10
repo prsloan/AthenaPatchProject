@@ -61,7 +61,9 @@ echo "Staged and verified $staged MSFS 2024 stack binaries -> $OUT_DIR"
 
 if [[ -n "$ARCHIVE_OUT" ]]; then
     mkdir -p "$(dirname "$ARCHIVE_OUT")"
-    tar -czf "$ARCHIVE_OUT" -C "$ROOT/runtime/build" msfs2024
+    # Neutral owner and no macOS metadata, so the archive does not carry the builder's account name.
+    COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 --uname root --gname wheel \
+        -czf "$ARCHIVE_OUT" -C "$(dirname "$OUT_DIR")" "$(basename "$OUT_DIR")"
     echo "Packaged archive -> $ARCHIVE_OUT"
     shasum -a 256 "$ARCHIVE_OUT"
 fi

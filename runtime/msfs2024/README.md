@@ -19,6 +19,10 @@ Additional unmodified upstream components in the runtime stack:
 - Highball DXVK `dxgi.dll`, `d3d11.dll`, `d3d10core.dll` (zlib)
 - NotProton's `ntdll-patch` Steam-bridge detour applied to `ntdll.dll`
 
+## How the archive reaches a release
+
+The prebuilt archive is published once as a `msfs2024-stack-<n>` pre-release and pinned by URL and SHA-256 in `stack-archive.pin`. The release build downloads it, verifies it against that pin and against `stack-checksums.sha256`, and ships it unchanged. See "The MSFS 2024 runner stack" in `docs/RELEASING.md`.
+
 ## Local Developer Staging
 
 ```bash
