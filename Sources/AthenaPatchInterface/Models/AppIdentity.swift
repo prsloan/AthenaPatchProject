@@ -30,6 +30,48 @@ public enum AthenaIdentity {
         return FileManager.default.homeDirectoryForCurrentUser
     }
 
+    /// Folder used in place of the Darwin user cache folder when `home` is not the real home,
+    /// relative to that home.
+    public static let scratchDarwinUserCacheRelativePath = "Library/Caches/DarwinUserCache"
+
+    /// The Darwin user cache folder for `home`. MoltenVK keeps its shader cache here.
+    ///
+    /// macOS gives each account one such folder (`getconf DARWIN_USER_CACHE_DIR`). It sits outside
+    /// the home directory, so overriding the home does not move it. To keep a run against a scratch
+    /// home from reading or writing the real shader cache, any `home` other than the real one gets
+    /// a folder of its own under that home instead.
+    ///
+    /// - Parameters:
+    ///   - home: The home directory the caller is working against.
+    ///   - realHome: The account's actual home directory. Injectable for tests.
+    ///   - systemDirectory: The real Darwin user cache folder. Injectable for tests.
+    /// - Returns: `systemDirectory` when `home` is the real home (which may be `nil` if the system
+    ///   cannot report it), otherwise `scratchDarwinUserCacheRelativePath` under `home`.
+    public static func darwinUserCacheDirectory(
+        home: URL = homeDirectory(),
+        realHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+        systemDirectory: URL? = systemDarwinUserCacheDirectory()
+    ) -> URL? {
+        if home.standardizedFileURL.path == realHome.standardizedFileURL.path {
+            return systemDirectory
+        }
+        return home.appendingPathComponent(scratchDarwinUserCacheRelativePath, isDirectory: true)
+    }
+
+    /// The account's real Darwin user cache folder, straight from the system. Prefer
+    /// `darwinUserCacheDirectory(home:)`, which respects a scratch home.
+    public static func systemDarwinUserCacheDirectory() -> URL? {
+        #if canImport(Darwin)
+        let length = confstr(_CS_DARWIN_USER_CACHE_DIR, nil, 0)
+        guard length > 1 else { return nil }
+        var buffer = [CChar](repeating: 0, count: length)
+        guard confstr(_CS_DARWIN_USER_CACHE_DIR, &buffer, length) > 0 else { return nil }
+        return URL(fileURLWithPath: String(cString: buffer), isDirectory: true)
+        #else
+        return nil
+        #endif
+    }
+
     public static func supportDirectory(home: URL = homeDirectory()) -> URL {
         home.appendingPathComponent("Library/Application Support/\(supportFolderName)", isDirectory: true)
     }
