@@ -4,7 +4,7 @@
  * (Steam AppID 4517540) on Apple Silicon macOS under NotProton / CrossOver +
  * D3DMetal 4.
  *
- * Addresses four independent compatibility faults without modifying any game
+ * Addresses five independent compatibility faults without modifying any game
  * asset files on disk:
  *
  * 1. WASAPI / Spatial Audio crackle & IOProc teardown loop
@@ -59,6 +59,19 @@
  *    directory listings. The engine then skips pre-warm and compiles only the
  *    PSOs it uses, on demand, with no game file changed or renamed on disk.
  *
+ * 5. Post-battle exit hang in D3DMetal 4.0b3 command-queue worker
+ *    (ATHENA_AOT3_COPY_QUEUE_FIX=1, default ON):
+ *    D3DMetal 4.0b3's D3DMCommandQueueWorker::RunThread() stores its batch
+ *    cursor as a uint16_t while comparing against a 64-bit std::vector size.
+ *    Katana's sparse-tile worker thread calls ID3D12CommandQueue::Signal() on
+ *    its COPY queue at ~350k+ calls/second. Whenever Metal 4 falls behind by
+ *    >180 ms (such as unmapping battle sparse tiles on exit), the worker swaps
+ *    >=65,536 queued commands into its batch, nulls slots 0..65535, wraps its
+ *    uint16_t index back to 0, and spins at 100% CPU forever skipping NULLs
+ *    while never reaching the shutdown fence at index >=65536. Draining COPY
+ *    queues every 4,096 submitted operations keeps D3DMetal's batch strictly
+ *    below 65,536 and lets the game exit cleanly.
+ *
  * Carrier: original steam_api64.dll is preserved at steam_api64_real.dll and
  * all 1,046 Steamworks exports are forwarded via steam_api64.def.
  *
@@ -82,6 +95,7 @@
 #include <dxgi1_6.h>
 #include <d3d12.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -102,6 +116,9 @@ static int g_audio_fix = 1;
 static int g_cursor_fix = 1;
 static int g_gpu_tier_fix = 1;
 static int g_skip_pso_bin = 1;
+static int g_copy_queue_fix = 1;
+
+static void wrap_d3d12_device_for_copy_queue(void *device);
 
 /* Reads an on/off environment variable. Unset keeps the default; a value that
  * starts with 0, n or f turns the flag off; anything else turns it on. */
@@ -662,7 +679,11 @@ static HRESULT WINAPI hook_D3D12CreateDevice(IUnknown *adapter, D3D_FEATURE_LEVE
                                              REFIID riid, void **out)
 {
     if (adapter && g_gpu_tier_fix) wrap_adapter(adapter);
-    return real_D3D12CreateDevice(adapter, min_level, riid, out);
+    HRESULT hr = real_D3D12CreateDevice(adapter, min_level, riid, out);
+    if (g_copy_queue_fix && SUCCEEDED(hr) && out && *out) {
+        wrap_d3d12_device_for_copy_queue(*out);
+    }
+    return hr;
 }
 
 /* ---- 4. pso.bin Pre-Warm Skip -------------------------------------------- */
@@ -819,6 +840,283 @@ static BOOL WINAPI hook_FindNextFileW(HANDLE find, LPWIN32_FIND_DATAW data)
     return found;
 }
 
+/* ---- 5. D3DMetal 4.0b3 COPY-Queue Overflow Fix --------------------------- */
+
+/* D3DMetal 4.0b3's D3DMCommandQueueWorker::RunThread() indexes its command
+ * batch with a uint16_t (max 65,535). Draining COPY queues every 4,096
+ * submitted operations guarantees the worker's pending batch never reaches
+ * 65,536 entries across UpdateTileMappings, CopyTileMappings, Execute,
+ * Signal, and Wait. */
+#define COPY_QUEUE_DRAIN_INTERVAL   4096
+#define COPY_QUEUE_DRAIN_TIMEOUT_MS 2000
+#define MAX_TRACKED_COPY_QUEUES     32
+
+static const GUID IID_ID3D12Device_ =
+    {0x189819F1, 0x1DB6, 0x4B57, {0xBE, 0x54, 0x18, 0x21, 0x33, 0x9B, 0x85, 0xF7}};
+static const GUID IID_ID3D12Fence_ =
+    {0x0A753DCF, 0xC4D8, 0x4B91, {0xAD, 0xF6, 0xBE, 0x5A, 0x60, 0xD9, 0x5A, 0x76}};
+
+typedef HRESULT (STDMETHODCALLTYPE *PFN_CreateCommandQueue)(
+    ID3D12Device *, const D3D12_COMMAND_QUEUE_DESC *, REFIID, void **);
+typedef void (STDMETHODCALLTYPE *PFN_UpdateTileMappings)(
+    ID3D12CommandQueue *,
+    ID3D12Resource *,
+    UINT,
+    const D3D12_TILED_RESOURCE_COORDINATE *,
+    const D3D12_TILE_REGION_SIZE *,
+    ID3D12Heap *,
+    UINT,
+    const D3D12_TILE_RANGE_FLAGS *,
+    const UINT *,
+    const UINT *,
+    D3D12_TILE_MAPPING_FLAGS);
+typedef void (STDMETHODCALLTYPE *PFN_CopyTileMappings)(
+    ID3D12CommandQueue *,
+    ID3D12Resource *,
+    const D3D12_TILED_RESOURCE_COORDINATE *,
+    ID3D12Resource *,
+    const D3D12_TILED_RESOURCE_COORDINATE *,
+    const D3D12_TILE_REGION_SIZE *,
+    D3D12_TILE_MAPPING_FLAGS);
+typedef void (STDMETHODCALLTYPE *PFN_ExecuteCommandLists)(
+    ID3D12CommandQueue *, UINT, ID3D12CommandList *const *);
+typedef HRESULT (STDMETHODCALLTYPE *PFN_QueueSignal)(
+    ID3D12CommandQueue *, ID3D12Fence *, UINT64);
+typedef HRESULT (STDMETHODCALLTYPE *PFN_QueueWait)(
+    ID3D12CommandQueue *, ID3D12Fence *, UINT64);
+
+typedef struct {
+    void *queue;
+    volatile LONG ops;
+    volatile LONG upd;
+    volatile LONG copy;
+    volatile LONG exec;
+    volatile LONG sig;
+    volatile LONG wait;
+} CopyQueueTracker;
+
+static PFN_CreateCommandQueue  real_CreateCommandQueue;
+static PFN_UpdateTileMappings  real_UpdateTileMappings;
+static PFN_CopyTileMappings    real_CopyTileMappings;
+static PFN_ExecuteCommandLists real_ExecuteCommandLists;
+static PFN_QueueSignal         real_QueueSignal;
+static PFN_QueueWait           real_QueueWait;
+
+static CopyQueueTracker g_copy_queues[MAX_TRACKED_COPY_QUEUES];
+static volatile LONG g_copy_queue_count = 0;
+static volatile LONG g_copy_queue_drains = 0;
+
+static CopyQueueTracker *find_copy_queue(void *queue)
+{
+    LONG count = InterlockedCompareExchange(&g_copy_queue_count, 0, 0);
+    if (count > MAX_TRACKED_COPY_QUEUES) count = MAX_TRACKED_COPY_QUEUES;
+    for (LONG i = 0; i < count; i++) {
+        if (g_copy_queues[i].queue == queue) return &g_copy_queues[i];
+    }
+    return NULL;
+}
+
+static void register_copy_queue(void *queue)
+{
+    if (!queue || find_copy_queue(queue)) return;
+    LONG idx = InterlockedIncrement(&g_copy_queue_count) - 1;
+    if (idx >= 0 && idx < MAX_TRACKED_COPY_QUEUES) {
+        g_copy_queues[idx].queue = queue;
+    }
+}
+
+static DWORD wait_for_fence_value(ID3D12Fence *fence, UINT64 value)
+{
+    if (!fence || ID3D12Fence_GetCompletedValue(fence) >= value) return WAIT_OBJECT_0;
+    DWORD wait_result = WAIT_OBJECT_0;
+    HANDLE event = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (event) {
+        if (SUCCEEDED(ID3D12Fence_SetEventOnCompletion(fence, value, event))) {
+            wait_result = WaitForSingleObject(event, COPY_QUEUE_DRAIN_TIMEOUT_MS);
+        }
+        CloseHandle(event);
+    }
+    return wait_result;
+}
+
+/* Drains a COPY queue so D3DMetal's worker never accumulates >=65,536 queued
+ * commands. When called from hook_QueueSignal, waits directly on the fence
+ * value that was just signaled (zero extra COM allocations); otherwise uses a
+ * short-lived temporary fence via real_QueueSignal so no device ref is kept. */
+static void drain_copy_queue(ID3D12CommandQueue *queue, CopyQueueTracker *tracker, LONG op_count,
+                             ID3D12Fence *signaled_fence, UINT64 signaled_value)
+{
+    DWORD wait_result = WAIT_OBJECT_0;
+    if (signaled_fence) {
+        wait_result = wait_for_fence_value(signaled_fence, signaled_value);
+    } else {
+        ID3D12Device *device = NULL;
+        if (FAILED(ID3D12CommandQueue_GetDevice(queue, &IID_ID3D12Device_, (void **)&device)) ||
+            !device)
+        {
+            return;
+        }
+        ID3D12Fence *fence = NULL;
+        HRESULT hr = ID3D12Device_CreateFence(
+            device, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence_, (void **)&fence);
+        if (SUCCEEDED(hr) && fence) {
+            HRESULT sig_hr = real_QueueSignal
+                ? real_QueueSignal(queue, fence, 1)
+                : ID3D12CommandQueue_Signal(queue, fence, 1);
+            if (SUCCEEDED(sig_hr)) {
+                wait_result = wait_for_fence_value(fence, 1);
+            }
+            ID3D12Fence_Release(fence);
+        }
+        ID3D12Device_Release(device);
+    }
+
+    LONG drains = InterlockedIncrement(&g_copy_queue_drains);
+    if (log_is_due(drains, 4, 1000)) {
+        logf_("COPY_QUEUE drained queue=%p ops=%ld (upd=%ld copy=%ld exec=%ld sig=%ld wait=%ld) wait_res=%lu",
+              (void *)queue, (long)op_count,
+              (long)tracker->upd, (long)tracker->copy, (long)tracker->exec,
+              (long)tracker->sig, (long)tracker->wait, (unsigned long)wait_result);
+    }
+}
+
+static void record_copy_queue_op(ID3D12CommandQueue *queue, CopyQueueTracker *tracker,
+                                 ID3D12Fence *signaled_fence, UINT64 signaled_value)
+{
+    if (!g_copy_queue_fix || !tracker) return;
+    LONG ops = InterlockedIncrement(&tracker->ops);
+    if ((ops % COPY_QUEUE_DRAIN_INTERVAL) == 0) {
+        drain_copy_queue(queue, tracker, ops, signaled_fence, signaled_value);
+    }
+}
+
+static void STDMETHODCALLTYPE hook_UpdateTileMappings(
+    ID3D12CommandQueue *self,
+    ID3D12Resource *resource,
+    UINT region_count,
+    const D3D12_TILED_RESOURCE_COORDINATE *region_start_coordinates,
+    const D3D12_TILE_REGION_SIZE *region_sizes,
+    ID3D12Heap *heap,
+    UINT range_count,
+    const D3D12_TILE_RANGE_FLAGS *range_flags,
+    const UINT *heap_range_offsets,
+    const UINT *range_tile_counts,
+    D3D12_TILE_MAPPING_FLAGS flags)
+{
+    real_UpdateTileMappings(
+        self, resource, region_count, region_start_coordinates, region_sizes,
+        heap, range_count, range_flags, heap_range_offsets, range_tile_counts, flags);
+    CopyQueueTracker *tracker = find_copy_queue((void *)self);
+    if (tracker) {
+        InterlockedIncrement(&tracker->upd);
+        record_copy_queue_op(self, tracker, NULL, 0);
+    }
+}
+
+static void STDMETHODCALLTYPE hook_CopyTileMappings(
+    ID3D12CommandQueue *self,
+    ID3D12Resource *dst_resource,
+    const D3D12_TILED_RESOURCE_COORDINATE *dst_coord,
+    ID3D12Resource *src_resource,
+    const D3D12_TILED_RESOURCE_COORDINATE *src_coord,
+    const D3D12_TILE_REGION_SIZE *region_size,
+    D3D12_TILE_MAPPING_FLAGS flags)
+{
+    real_CopyTileMappings(self, dst_resource, dst_coord, src_resource, src_coord, region_size, flags);
+    CopyQueueTracker *tracker = find_copy_queue((void *)self);
+    if (tracker) {
+        InterlockedIncrement(&tracker->copy);
+        record_copy_queue_op(self, tracker, NULL, 0);
+    }
+}
+
+static void STDMETHODCALLTYPE hook_ExecuteCommandLists(
+    ID3D12CommandQueue *self, UINT count, ID3D12CommandList *const *lists)
+{
+    real_ExecuteCommandLists(self, count, lists);
+    CopyQueueTracker *tracker = find_copy_queue((void *)self);
+    if (tracker) {
+        InterlockedIncrement(&tracker->exec);
+        record_copy_queue_op(self, tracker, NULL, 0);
+    }
+}
+
+static HRESULT STDMETHODCALLTYPE hook_QueueSignal(
+    ID3D12CommandQueue *self, ID3D12Fence *fence, UINT64 value)
+{
+    HRESULT hr = real_QueueSignal(self, fence, value);
+    CopyQueueTracker *tracker = find_copy_queue((void *)self);
+    if (tracker) {
+        InterlockedIncrement(&tracker->sig);
+        record_copy_queue_op(self, tracker, SUCCEEDED(hr) ? fence : NULL, value);
+    }
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE hook_QueueWait(
+    ID3D12CommandQueue *self, ID3D12Fence *fence, UINT64 value)
+{
+    HRESULT hr = real_QueueWait(self, fence, value);
+    CopyQueueTracker *tracker = find_copy_queue((void *)self);
+    if (tracker) {
+        InterlockedIncrement(&tracker->wait);
+        record_copy_queue_op(self, tracker, NULL, 0);
+    }
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE hook_CreateCommandQueue(
+    ID3D12Device *self, const D3D12_COMMAND_QUEUE_DESC *desc, REFIID riid, void **out)
+{
+    HRESULT hr = real_CreateCommandQueue(self, desc, riid, out);
+    if (SUCCEEDED(hr) && out && *out) {
+        if (desc && desc->Type == D3D12_COMMAND_LIST_TYPE_COPY) {
+            register_copy_queue(*out);
+        }
+        patch_slot(*out,
+                   (int)(offsetof(ID3D12CommandQueueVtbl, UpdateTileMappings) / sizeof(void *)),
+                   (void *)hook_UpdateTileMappings,
+                   (void **)&real_UpdateTileMappings);
+        patch_slot(*out,
+                   (int)(offsetof(ID3D12CommandQueueVtbl, CopyTileMappings) / sizeof(void *)),
+                   (void *)hook_CopyTileMappings,
+                   (void **)&real_CopyTileMappings);
+        patch_slot(*out,
+                   (int)(offsetof(ID3D12CommandQueueVtbl, ExecuteCommandLists) / sizeof(void *)),
+                   (void *)hook_ExecuteCommandLists,
+                   (void **)&real_ExecuteCommandLists);
+        patch_slot(*out,
+                   (int)(offsetof(ID3D12CommandQueueVtbl, Signal) / sizeof(void *)),
+                   (void *)hook_QueueSignal,
+                   (void **)&real_QueueSignal);
+        patch_slot(*out,
+                   (int)(offsetof(ID3D12CommandQueueVtbl, Wait) / sizeof(void *)),
+                   (void *)hook_QueueWait,
+                   (void **)&real_QueueWait);
+    }
+    return hr;
+}
+
+static void wrap_d3d12_device_for_copy_queue(void *device)
+{
+    if (!device) return;
+    int patched = patch_slot(
+        device,
+        (int)(offsetof(ID3D12DeviceVtbl, CreateCommandQueue) / sizeof(void *)),
+        (void *)hook_CreateCommandQueue,
+        (void **)&real_CreateCommandQueue);
+    logf_("COPY_QUEUE wrapped ID3D12Device::CreateCommandQueue=%d", patched);
+}
+
+static void install_copy_queue_hooks(HMODULE exe)
+{
+    if (!real_D3D12CreateDevice) {
+        real_D3D12CreateDevice = (PFN_D3D12CreateDevice)hook_iat_in_module(
+            exe, "sl.interposer.dll", "D3D12CreateDevice", (void *)hook_D3D12CreateDevice);
+    }
+    logf_("IAT COPY_QUEUE: D3D12CreateDevice=%d", real_D3D12CreateDevice != NULL);
+}
+
 /* ---- Entry Point --------------------------------------------------------- */
 
 static void install_audio_hooks(HMODULE exe)
@@ -900,20 +1198,22 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
         InitializeCriticalSection(&g_log_cs);
         g_start_tick = GetTickCount();
 
-        g_log_enabled  = env_flag("ATHENA_AOT3_LOG", 0);
-        g_audio_fix    = env_flag("ATHENA_AOT3_AUDIO_FIX", 1);
-        g_cursor_fix   = env_flag("ATHENA_AOT3_CURSOR_FIX", 1);
-        g_gpu_tier_fix = env_flag("ATHENA_AOT3_GPU_TIER_FIX", 1);
-        g_skip_pso_bin = env_flag("ATHENA_AOT3_SKIP_PSO_BIN", 1);
+        g_log_enabled    = env_flag("ATHENA_AOT3_LOG", 0);
+        g_audio_fix      = env_flag("ATHENA_AOT3_AUDIO_FIX", 1);
+        g_cursor_fix     = env_flag("ATHENA_AOT3_CURSOR_FIX", 1);
+        g_gpu_tier_fix   = env_flag("ATHENA_AOT3_GPU_TIER_FIX", 1);
+        g_skip_pso_bin   = env_flag("ATHENA_AOT3_SKIP_PSO_BIN", 1);
+        g_copy_queue_fix = env_flag("ATHENA_AOT3_COPY_QUEUE_FIX", 1);
 
-        logf_("=== athena-aot3-proxy attached (audio=%d cursor=%d gpu_tier=%d skip_pso_bin=%d) ===",
-              g_audio_fix, g_cursor_fix, g_gpu_tier_fix, g_skip_pso_bin);
+        logf_("=== athena-aot3-proxy attached (audio=%d cursor=%d gpu_tier=%d skip_pso_bin=%d copy_queue=%d) ===",
+              g_audio_fix, g_cursor_fix, g_gpu_tier_fix, g_skip_pso_bin, g_copy_queue_fix);
 
         HMODULE exe = GetModuleHandleA(NULL);
-        if (g_audio_fix)    install_audio_hooks(exe);
-        if (g_cursor_fix)   install_cursor_hooks(exe);
-        if (g_gpu_tier_fix) install_gpu_tier_hooks(exe);
-        if (g_skip_pso_bin) install_pso_bin_hooks(exe);
+        if (g_audio_fix)      install_audio_hooks(exe);
+        if (g_cursor_fix)     install_cursor_hooks(exe);
+        if (g_gpu_tier_fix)   install_gpu_tier_hooks(exe);
+        if (g_skip_pso_bin)   install_pso_bin_hooks(exe);
+        if (g_copy_queue_fix) install_copy_queue_hooks(exe);
     }
     return TRUE;
 }
