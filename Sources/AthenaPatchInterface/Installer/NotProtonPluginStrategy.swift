@@ -87,8 +87,9 @@ public struct NotProtonPluginStrategy: FixStrategy, Sendable {
         guard let config = manifest.notProtonPlugin else {
             return .error("Manifest \(manifest.id) is missing its notProtonPlugin configuration.")
         }
-        guard fs.directoryExists(at: notProtonDirectory) && fs.fileExists(at: pluginHostURL) else {
-            return .error("NotProton plugin-host.dylib not found in \(notProtonDirectory.path). Install or update NotProton first.")
+        let npStatus = NotProtonRequirement.evaluate(home: home, fs: fs)
+        if let failure = NotProtonRequirement.failureMessage(for: npStatus, directory: notProtonDirectory) {
+            return .error(failure)
         }
 
         let confURL = installedConfURL(for: config)
@@ -112,11 +113,9 @@ public struct NotProtonPluginStrategy: FixStrategy, Sendable {
                 message: "Manifest \(manifest.id) is missing its notProtonPlugin configuration."
             )
         }
-        guard fs.directoryExists(at: notProtonDirectory) && fs.fileExists(at: pluginHostURL) else {
-            return FixOperationResult(
-                succeeded: false,
-                message: "NotProton plugin-host.dylib was not found in \(notProtonDirectory.path). Install or update NotProton first."
-            )
+        let npStatus = NotProtonRequirement.evaluate(home: home, fs: fs)
+        if let failure = NotProtonRequirement.failureMessage(for: npStatus, directory: notProtonDirectory) {
+            return FixOperationResult(succeeded: false, message: failure)
         }
 
         do {

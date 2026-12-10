@@ -88,18 +88,38 @@ public struct SystemReadinessChecker: Sendable {
             ))
         }
 
-        // 2. NotProton core & plugin host
-        let pluginHost = notProtonDir.appendingPathComponent("plugin-host.dylib")
-        let npPresent = fs.directoryExists(at: notProtonDir) && fs.fileExists(at: pluginHost)
-        let dylibVer = readTrimmedText(at: notProtonDir.appendingPathComponent("dylib.version"))
-        checks.append(ReadinessCheck(
-            id: "notproton",
-            title: "NotProton Plugin Host",
-            severity: npPresent ? .ok : .missing,
-            versionSummary: dylibVer.map { "v\($0)" } ?? (npPresent ? "Installed" : "Not found"),
-            detail: npPresent ? pluginHost.path : "Install NotProton so Athena Patch can load per-game .env profiles automatically.",
-            helpURL: npPresent ? nil : "https://github.com/NotProtonNot/NotProton/releases"
-        ))
+        // 2. NotProton core & plugin host (requires NotProton 1.3.0+)
+        let pluginHost = NotProtonRequirement.pluginHostURL(home: home)
+        let npStatus = NotProtonRequirement.evaluate(home: home, fs: fs)
+        switch npStatus {
+        case .supported(let version):
+            checks.append(ReadinessCheck(
+                id: "notproton",
+                title: "NotProton Plugin Host",
+                severity: .ok,
+                versionSummary: "v\(version)",
+                detail: pluginHost.path
+            ))
+        case .outdated(let installed, let minimum):
+            checks.append(ReadinessCheck(
+                id: "notproton",
+                title: "NotProton Plugin Host",
+                severity: .missing,
+                versionSummary: installed.map { "v\($0) (requires \(minimum)+)" } ?? "Outdated (requires \(minimum)+)",
+                detail: NotProtonRequirement.failureMessage(for: npStatus, directory: notProtonDir)
+                    ?? "Update NotProton to \(minimum) or newer.",
+                helpURL: NotProtonRequirement.releasesURL
+            ))
+        case .missing:
+            checks.append(ReadinessCheck(
+                id: "notproton",
+                title: "NotProton Plugin Host",
+                severity: .missing,
+                versionSummary: "Not found",
+                detail: "Install NotProton \(NotProtonRequirement.minimumVersion) or newer so Athena Patch can load per-game .env profiles and Steam plugins automatically.",
+                helpURL: NotProtonRequirement.releasesURL
+            ))
+        }
 
         // 3. Athena Runtime Engine Hook (`athena-engine.dylib`, with graceful detection of legacy `mgf-engine.dylib`)
         let athenaHook = notProtonDir.appendingPathComponent("plugins/\(AthenaHookManager.dylibName)")

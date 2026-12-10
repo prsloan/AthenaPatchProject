@@ -21,6 +21,7 @@ final class AthenaHookManagerTests: XCTestCase {
         try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
         try Data("host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
+        try Data("1.3.0\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
     }
 
     override func tearDownWithError() throws {
@@ -36,8 +37,23 @@ final class AthenaHookManagerTests: XCTestCase {
                 .isInstalled
         )
         XCTAssertFalse(AthenaHookStatus.notProtonMissing.isInstalled)
+        XCTAssertFalse(AthenaHookStatus.notProtonOutdated(installedVersion: "1.2.9", minimumVersion: "1.3.0").isInstalled)
         XCTAssertFalse(AthenaHookStatus.sourceMissing(expectedPath: "/missing").isInstalled)
         XCTAssertFalse(AthenaHookStatus.notInstalled(legacyMGFActive: true).isInstalled)
+    }
+
+    func testRejectsNotProtonBelow130ForStatusAndInstall() throws {
+        let npDir = fakeHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        try Data("1.2.9\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+        try Data("ATHENA-HOOK-V1".utf8).write(to: runtimeDir.appendingPathComponent("athena-engine.dylib"))
+
+        let mgr = AthenaHookManager(runtimeBuildDirectory: runtimeDir, home: fakeHome)
+        XCTAssertEqual(mgr.status(), .notProtonOutdated(installedVersion: "1.2.9", minimumVersion: "1.3.0"))
+
+        let res = try mgr.installOrUpdate()
+        XCTAssertFalse(res.succeeded)
+        XCTAssertTrue(res.message.contains("1.3.0"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mgr.installedDylibURL.path))
     }
 
     func testInstallUpdateUninstallAndCoexistenceWithLegacyMacGameFix() throws {

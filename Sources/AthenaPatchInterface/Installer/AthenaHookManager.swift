@@ -6,6 +6,7 @@ import Foundation
 
 public enum AthenaHookStatus: Equatable, Sendable {
     case notProtonMissing
+    case notProtonOutdated(installedVersion: String?, minimumVersion: String)
     case sourceMissing(expectedPath: String)
     case notInstalled(legacyMGFActive: Bool)
     case updateAvailable(installedPrefix: String?, availablePrefix: String, confNeedsUpdate: Bool)
@@ -19,7 +20,7 @@ public enum AthenaHookStatus: Equatable, Sendable {
         switch self {
         case .upToDate, .updateAvailable:
             return true
-        case .notProtonMissing, .sourceMissing, .notInstalled:
+        case .notProtonMissing, .notProtonOutdated, .sourceMissing, .notInstalled:
             return false
         }
     }
@@ -132,9 +133,13 @@ public struct AthenaHookManager: Sendable {
     }
 
     public func status() -> AthenaHookStatus {
-        let pluginHost = notProtonDirectory.appendingPathComponent("plugin-host.dylib")
-        guard fs.directoryExists(at: notProtonDirectory) && fs.fileExists(at: pluginHost) else {
+        switch NotProtonRequirement.evaluate(home: home, fs: fs) {
+        case .missing:
             return .notProtonMissing
+        case .outdated(let installed, let minimum):
+            return .notProtonOutdated(installedVersion: installed, minimumVersion: minimum)
+        case .supported:
+            break
         }
 
         let dylibInstalled = fs.fileExists(at: installedDylibURL)
@@ -176,12 +181,9 @@ public struct AthenaHookManager: Sendable {
     /// Atomically installs or updates `athena-engine.dylib` and `athena.conf` in NotProton's plugins folder.
     /// Never modifies or deletes third-party plugins (such as MacGameFix's `mgf-engine.dylib` / `mgf-shared.conf`).
     public func installOrUpdate() throws -> FixOperationResult {
-        let pluginHost = notProtonDirectory.appendingPathComponent("plugin-host.dylib")
-        guard fs.directoryExists(at: notProtonDirectory) && fs.fileExists(at: pluginHost) else {
-            return FixOperationResult(
-                succeeded: false,
-                message: "NotProton plugin-host.dylib was not found in \(notProtonDirectory.path). Install NotProton first."
-            )
+        let npStatus = NotProtonRequirement.evaluate(home: home, fs: fs)
+        if let failure = NotProtonRequirement.failureMessage(for: npStatus, directory: notProtonDirectory) {
+            return FixOperationResult(succeeded: false, message: failure)
         }
 
         let srcURL = builtDylibURL
