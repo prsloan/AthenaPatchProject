@@ -118,6 +118,7 @@ enum MSFSCommand {
             guard let argument, let mode = MSFSFlightMode(rawValue: argument) else { failUsage() }
             try msfs.setFlightMode(mode, for: entry)
             print("Flight mode set to \(mode.rawValue). It applies the next time MSFS 2024 starts.")
+            AthenaPatchCLI.printWarning(services.hookManager.notProtonPluginWarning(for: entry.manifest))
 
         case "log":
             let url = msfs.wineLogURL(for: entry)

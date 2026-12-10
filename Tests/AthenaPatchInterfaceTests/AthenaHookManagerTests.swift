@@ -122,6 +122,29 @@ final class AthenaHookManagerTests: XCTestCase {
         XCTAssertTrue(conf.contains("group = Athena Patch / Game Profiles"), conf)
         XCTAssertTrue(conf.contains("overrides = dxgi=n,b"), conf)
 
+        // The skip above is silent, so the same manager says why for callers that report to a user.
+        try Data("1.2.9\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+        let warning = try XCTUnwrap(mgr.notProtonPluginWarning(for: manifest))
+        XCTAssertTrue(warning.hasPrefix("Runner Stack Game relies on NotProton plugins"), warning)
+        XCTAssertTrue(warning.contains("Update NotProton to 1.3.0+"), warning)
+        XCTAssertNotNil(mgr.notProtonPluginWarning(subject: "The profile for app 1"))
+
+        let filesOnly = GameManifest(
+            id: "files-only",
+            title: "Files Only",
+            steamAppId: 1,
+            executable: "Game.exe",
+            supportTier: SupportTier.allCases[0],
+            graphicsBackend: "D3DMetal",
+            summary: "test",
+            strategy: .declarative
+        )
+        XCTAssertNil(mgr.notProtonPluginWarning(for: filesOnly))
+
+        try Data("1.3.0\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+        XCTAssertNil(mgr.notProtonPluginWarning(for: manifest))
+        XCTAssertNil(mgr.notProtonPluginWarning(subject: "The profile for app 1"))
+
         // Removal is never gated, so an old descriptor can always be cleaned up.
         try Data("1.2.9\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
         try mgr.removeGameProfilePluginConf(for: 2537590)

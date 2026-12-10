@@ -199,6 +199,63 @@ final class NotProtonRequirementTests: XCTestCase {
         XCTAssertFalse(broken.contains("Update NotProton"), broken)
     }
 
+    // MARK: - Fixes that rely on NotProton plugins
+
+    private func manifest(
+        strategy: FixStrategyKind,
+        defaultEnv: [String: String] = [:],
+        hardwareRules: [HardwareProfileRule] = []
+    ) -> GameManifest {
+        GameManifest(
+            id: "game",
+            title: "Game",
+            steamAppId: 2537590,
+            executable: "Game.exe",
+            supportTier: SupportTier.allCases[0],
+            graphicsBackend: "D3DMetal",
+            summary: "test",
+            strategy: strategy,
+            defaultEnv: defaultEnv,
+            hardwareRules: hardwareRules
+        )
+    }
+
+    func testAManifestReliesOnNotProtonPluginsWhenItNeedsADescriptorOrShipsAProfile() {
+        XCTAssertTrue(manifest(strategy: .notProtonPlugin).reliesOnNotProtonPlugins)
+        XCTAssertTrue(manifest(strategy: .runnerStack).reliesOnNotProtonPlugins)
+        XCTAssertTrue(manifest(strategy: .declarative, defaultEnv: ["WINEMSYNC": "1"]).reliesOnNotProtonPlugins)
+        XCTAssertTrue(
+            manifest(
+                strategy: .declarative,
+                hardwareRules: [HardwareProfileRule(id: "rule", reason: "test", env: ["A": "1"])]
+            ).reliesOnNotProtonPlugins
+        )
+
+        // Files copied into the game folder work without any plugin.
+        XCTAssertFalse(manifest(strategy: .declarative).reliesOnNotProtonPlugins)
+        XCTAssertFalse(manifest(strategy: .legacyScript).reliesOnNotProtonPlugins)
+    }
+
+    func testPluginDependencyWarningOnlyAppearsWhenNotProtonBlocksPlugins() throws {
+        func warning(_ fs: InMemoryFileSystem) -> String? {
+            NotProtonRequirement.probe(home: home, fs: fs).pluginDependencyWarning(subject: "Game")
+        }
+
+        XCTAssertNil(warning(fileSystem(dylibVersion: "1.3.0\n")))
+        // A source build is allowed, so an action on it is not nagged; `doctor` carries that caution.
+        XCTAssertNil(warning(fileSystem()))
+
+        let outdated = try XCTUnwrap(warning(fileSystem(dylibVersion: "1.2.9\n")))
+        XCTAssertTrue(outdated.hasPrefix("Game relies on NotProton plugins"), outdated)
+        XCTAssertTrue(outdated.contains("Update NotProton to 1.3.0+"), outdated)
+
+        let absent = try XCTUnwrap(warning(fileSystem(directory: false, host: false)))
+        XCTAssertTrue(absent.contains("Install NotProton 1.3.0+"), absent)
+
+        let broken = try XCTUnwrap(warning(fileSystem(host: false, dylibVersion: "1.3.0\n")))
+        XCTAssertTrue(broken.contains("Reinstall or repair"), broken)
+    }
+
     // MARK: - Readiness check
 
     private func readinessCheck(_ fs: InMemoryFileSystem) throws -> ReadinessCheck {

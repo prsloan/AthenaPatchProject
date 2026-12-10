@@ -59,6 +59,30 @@ public struct NotProtonInstallation: Equatable, Sendable {
         let found = rawVersion.map { "its version reads \"\($0)\"" } ?? "it has no version file"
         return "\(NotProtonRequirement.pluginHostFileName) is installed in \(directory.path), but \(found), so Athena Patch cannot confirm it is NotProton \(minimum) or newer. If Athena's plugins do not appear in Steam, update NotProton."
     }
+
+    /// A caution for after a change that only works through NotProton plugins was saved anyway,
+    /// such as an `.env` profile edit: the change is on disk, but the game will not see it until
+    /// NotProton is usable. `nil` when plugin installs are allowed.
+    ///
+    /// - Parameter subject: What relies on the plugins, usually the game's title.
+    public func pluginDependencyWarning(subject: String) -> String? {
+        guard let failureMessage else { return nil }
+        return "\(subject) relies on NotProton plugins, so this will not take full effect in game yet. \(failureMessage)"
+    }
+}
+
+public extension GameManifest {
+    /// Whether this game's fix only takes full effect when NotProton loads Athena's plugins.
+    ///
+    /// True when the fix is itself a plugin descriptor, when it needs a per-game descriptor
+    /// (`.runnerStack`), or when it ships `.env` settings, which the runtime hook, a NotProton
+    /// plugin, applies at launch. A fix made only of files copied into the game folder does not.
+    var reliesOnNotProtonPlugins: Bool {
+        strategy == .notProtonPlugin
+            || strategy == .runnerStack
+            || !defaultEnv.isEmpty
+            || !hardwareRules.isEmpty
+    }
 }
 
 /// A NotProton version, compared number by number.

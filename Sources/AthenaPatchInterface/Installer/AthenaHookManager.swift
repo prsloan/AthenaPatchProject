@@ -218,6 +218,19 @@ public struct AthenaHookManager: Sendable {
         )
     }
 
+    /// A caution to show after saving a change for `manifest`, when its fix relies on NotProton
+    /// plugins and NotProton is missing, broken or older than `NotProtonRequirement.minimumVersion`.
+    /// `nil` when the game does not rely on plugins or NotProton is usable.
+    public func notProtonPluginWarning(for manifest: GameManifest) -> String? {
+        manifest.reliesOnNotProtonPlugins ? notProtonPluginWarning(subject: manifest.title) : nil
+    }
+
+    /// The same caution for a change that always relies on NotProton plugins, whatever the game:
+    /// an `.env` profile is only ever applied by the runtime hook.
+    public func notProtonPluginWarning(subject: String) -> String? {
+        NotProtonRequirement.probe(home: home, fs: fs).pluginDependencyWarning(subject: subject)
+    }
+
     public func installedProfileConfURL(for appId: UInt32) -> URL {
         pluginsDirectory.appendingPathComponent(Self.profileConfFileName(for: appId))
     }

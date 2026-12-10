@@ -123,6 +123,9 @@ struct AthenaPatchCLI {
                 }
                 let res = try await engine.applyRecommended(for: entry)
                 print(res.message)
+                if res.succeeded {
+                    printWarning(services.hookManager.notProtonPluginWarning(for: entry.manifest))
+                }
                 if res.succeeded, let appId = entry.manifest.steamAppId {
                     let url = engine.profileStore.profileURL(for: appId)
                     print("Profile written -> \(url.path)")
@@ -183,6 +186,7 @@ struct AthenaPatchCLI {
                 }
                 let updated = try engine.setProfileValue(value, forKey: key, appId: appId)
                 print("Updated \(engine.profileStore.profileURL(for: appId).path): \(key)=\(value) (\(updated.values.count) total vars)")
+                printWarning(services.hookManager.notProtonPluginWarning(subject: profileSubject(appId: appId, catalog: catalog)))
 
             case "unset":
                 guard args.count >= 3, let appId = UInt32(args[1]) else {
@@ -192,6 +196,7 @@ struct AthenaPatchCLI {
                 let key = args[2]
                 let updated = try engine.setProfileValue(nil, forKey: key, appId: appId)
                 print("Removed \(key) from \(engine.profileStore.profileURL(for: appId).path) (\(updated.values.count) remaining vars)")
+                printWarning(services.hookManager.notProtonPluginWarning(subject: profileSubject(appId: appId, catalog: catalog)))
 
             case "install-hook":
                 let res = try services.hookManager.installOrUpdate()
@@ -296,6 +301,8 @@ struct AthenaPatchCLI {
                 let res = try services.migrateLaunchOptions(for: entry)
                 print("Migrated \(res.importedKeys.count) var(s) into Athena .env: \(res.importedKeys.joined(separator: ", "))")
                 print("Trimmed Steam LaunchOptions -> \(res.trimmedLaunchOptions)")
+                // The variables now live in the `.env` profile, which only the runtime hook applies.
+                printWarning(services.hookManager.notProtonPluginWarning(subject: entry.manifest.title))
 
             case "msfs":
                 try await MSFSCommand.run(args: Array(args.dropFirst()), services: services, wantsJSON: wantsJSON)
@@ -309,6 +316,18 @@ struct AthenaPatchCLI {
             fputs("error: \(error.localizedDescription)\n", stderr)
             exit(1)
         }
+    }
+
+    /// Prints a caution to stderr, leaving stdout (and any `--json` on it) and the exit code alone.
+    static func printWarning(_ message: String?) {
+        guard let message else { return }
+        fputs("warning: \(message)\n", stderr)
+    }
+
+    /// What to call the owner of an `.env` profile: the game's title, or the app id when Athena
+    /// has no manifest for it.
+    private static func profileSubject(appId: UInt32, catalog: GameCatalog) -> String {
+        catalog.manifest(forAppId: appId)?.title ?? "The profile for app \(appId)"
     }
 
     private static func printHeader(engine: AthenaEngine) {
