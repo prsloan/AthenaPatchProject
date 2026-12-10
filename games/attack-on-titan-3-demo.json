@@ -61,12 +61,12 @@
     {
       "name": "Athena Patch Project",
       "url": "https://github.com/prsloan/AthenaPatchProject",
-      "note": "steam_api64-aot3.dll proxy (WASAPI Spatial Audio fix, winemac.so cursor-storm deadlock fix, D3DMetal GPU tier unlock, and pso.bin pre-warm skip)."
+      "note": "steam_api64-aot3.dll proxy (WASAPI Spatial Audio fix, cursor-message storm fix, D3DMetal GPU tier unlock, and pso.bin pre-warm skip)."
     },
     {
       "name": "MacGameFix (MathiasKowoll)",
       "url": "https://github.com/MathiasKowoll/MacGameFix",
-      "note": "Katana Engine D3D11/Media Foundation video bridge (dwo-video-bridge.c -> amd_ags_x64-katana.dll) and static FFmpeg 9.0.2 WebM/VP9 software reader (mgvf-asf-reader.dll, GPL-3.0 / LGPL-2.1+). The proxy's log writer, patch helpers, and IMMDevice::Activate refusal are adapted from godot-crossover-fix.c."
+      "note": "Katana Engine D3D11/Media Foundation video bridge (dwo-video-bridge.c -> amd_ags_x64-katana.dll) and static FFmpeg 9.0.2 WebM/VP9 software reader (mgvf-asf-reader.dll, GPL-3.0 / LGPL-2.1+). The proxy's log writer, patch helpers, and IMMDevice::Activate refusal are adapted from godot-crossover-fix.c. The cause of the in-play freeze (Wine's server queuing WM_MOUSEMOVE for every SetCursorPos) was identified in MacGameFix#333."
     }
   ]
 }

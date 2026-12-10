@@ -16,17 +16,22 @@
  *    IAudioClient, which ends the Wine SAO_* stub spam and CoreAudio IOProc
  *    churn.
  *
- * 2. Battle black screen & main-thread cursor-message storm deadlock
+ * 2. Battle black screen & main-thread cursor-message storm
  *    (ATHENA_AOT3_CURSOR_FIX=1, default ON):
- *    When battle begins, Katana Engine captures and centers the cursor via
- *    ClipCursor / SetCursorPos / ShowCursor. Under CrossOver's winemac.so,
- *    those calls synthesize WM_MOUSEMOVE / WM_SETCURSOR messages back into the
- *    main thread's queue faster than while (PeekMessageA(...)) can drain,
- *    pegging the main thread at 100% CPU mid-fade-to-black until Alt-Tab drops
- *    focus. The fix drops identical ClipCursor calls made within 250 ms, drops
- *    repeated identical SetCursorPos calls beyond 2 per 16 ms frame, and ends
- *    a PeekMessageA drain after 16 consecutive cursor messages. Rendering is
- *    not touched.
+ *    In battle, Katana Engine's window procedure calls ClipCursor and
+ *    SetCursorPos(centre) on almost every message, and its pump,
+ *    while (PeekMessageA(PM_REMOVE)), draws a frame only once the queue is
+ *    empty. Wine's server in CrossOver 27.0.0.41303 queues a WM_MOUSEMOVE for
+ *    every SetCursorPos, even one that does not move the cursor, so the queue
+ *    never empties and the main thread sits at 100% CPU mid-fade-to-black
+ *    until Alt-Tab drops focus. The fix drops identical ClipCursor calls made
+ *    within 250 ms, drops repeated identical SetCursorPos calls beyond 2 per
+ *    16 ms frame, and ends a PeekMessageA drain after 16 consecutive cursor
+ *    messages. Rendering is not touched.
+ *    The server-side cause was identified by MacGameFix
+ *    (MathiasKowoll/MacGameFix#333, which fixes it with setcursorpos.dll);
+ *    Proton fixes it in the server itself (ValveSoftware/wine cb7dbb5605,
+ *    Paul Gofman). The hooks below were written independently of both.
  *
  * 3. Graphics settings locked to Low / "exceeds recommended settings" revert
  *    (ATHENA_AOT3_GPU_TIER_FIX=1, default ON):
