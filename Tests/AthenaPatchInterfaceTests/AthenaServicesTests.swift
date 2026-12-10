@@ -439,6 +439,22 @@ final class AthenaServicesTests: XCTestCase {
         }
     }
 
+    func testApplyMinimalLaunchOptionsRejectsGamesWithoutASteamAppId() throws {
+        let game = manifest(id: "no-steam", appId: nil, defaultEnv: ["WINEMSYNC": "1"])
+        let services = AthenaServices(
+            locations: AthenaLocations(root: tmpDir, payloadCacheDirectory: tmpDir),
+            catalog: GameCatalog(manifests: [game]),
+            home: try makeDirectory("home")
+        )
+        XCTAssertThrowsError(try services.applyMinimalLaunchOptions(for: game)) { error in
+            XCTAssertEqual(error as? AthenaServicesError, .missingSteamAppId(gameId: "no-steam"))
+        }
+        XCTAssertEqual(
+            services.launchOptionsReport(for: game),
+            LaunchOptionsReport(status: .notRequired, activatesRuntimeHook: false)
+        )
+    }
+
     // MARK: - Crash file diagnosis
 
     func testDiagnoseFileFallsBackToAnUnmatchedDiagnosisAndThrowsForUnreadableFiles() throws {

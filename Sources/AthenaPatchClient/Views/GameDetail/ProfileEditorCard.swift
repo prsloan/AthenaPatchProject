@@ -72,7 +72,6 @@ struct ProfileEditorCard: View {
             }
 
             if appId > 0 {
-                let snapshot = viewModel.detailSnapshot(for: entry)
                 HStack(spacing: 16) {
                     quickBoolToggle(
                         title: "Metal Performance HUD",
@@ -96,22 +95,8 @@ struct ProfileEditorCard: View {
                 }
                 .padding(.vertical, 4)
 
-                if !snapshot.isRuntimeHookActiveInSteam && (!activeValues.isEmpty || viewModel.minimalLaunchOptions(for: entry) != nil) {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(AthenaTheme.amber)
-                            .font(.caption)
-                            .padding(.top, 1)
-                        Text("Steam Launch Options do not activate the Athena runtime hook yet — Metal HUD and .env toggles will not take effect in-game until you configure Minimal Steam Launch Options below (or add NOTPROTON_ATHENA_ENGINE=1 %command%).")
-                            .font(.caption)
-                            .foregroundStyle(AthenaTheme.amber)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(AthenaTheme.amber.opacity(0.12))
-                    )
+                if let warning = inactiveRuntimeHookWarning(hasProfileValues: !activeValues.isEmpty) {
+                    WarningBanner(text: warning)
                 }
             }
 
@@ -248,6 +233,22 @@ struct ProfileEditorCard: View {
             return "No runtime variables are currently set."
         }
         return "No active .env profile yet. Click \"Apply Latest Patch\" above to generate one for your Mac."
+    }
+
+    /// Says that `.env` settings will not reach the game, once Steam's config shows its Launch
+    /// Options do not load the runtime hook. `nil` while that is unknown or nothing depends on it.
+    private func inactiveRuntimeHookWarning(hasProfileValues: Bool) -> String? {
+        guard viewModel.detailSnapshot(for: entry).launchOptionsReport?.activatesRuntimeHook == false else {
+            return nil
+        }
+        let minimalLine = viewModel.minimalLaunchOptions(for: entry)
+        guard hasProfileValues || minimalLine != nil else { return nil }
+
+        let token = viewModel.runtimeHookActivationToken
+        let remedy = minimalLine?.contains(token) == true
+            ? "configure Minimal Steam Launch Options below"
+            : "add \(token) before \(SteamConfigManager.launchCommandPlaceholder) in Steam Launch Options"
+        return "Steam Launch Options do not activate the Athena runtime hook yet — Metal HUD and .env toggles will not take effect in-game until you \(remedy)."
     }
 
     private func quickBoolToggle(

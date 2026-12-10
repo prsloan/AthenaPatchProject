@@ -3,6 +3,7 @@
 # from upstream MacGameFix GPL-3.0 sources (legacy/fixes/{asf-reader,wmv-dmo,wm-reader,dshow-graph}.c)
 # linked statically against a minimal LGPL-2.1+ FFmpeg 9.0.2 build.
 # Output defaults to runtime/build/mgvf-asf-reader.dll (gitignored; never committed to Git).
+# The FFmpeg notice that must accompany the DLL, mgvf-asf-reader-LICENCES.md, is placed beside it.
 #
 # Usage:
 #   bash scripts/build-mgvf-asf-reader.sh [output_path]
@@ -20,19 +21,9 @@ FFVER="9.0.2"
 FFSHA="8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
 CACHE="${ATHENA_FFMPEG_CACHE:-$HOME/.cache/athena-patch/ffmpeg}"
 
-CC="${MGVF_MINGW_CC:-}"
-if [ -z "$CC" ]; then
-    for candidate in \
-        "$HOME/.local/cxge/toolchains/llvm-mingw/bin/x86_64-w64-mingw32-clang" \
-        x86_64-w64-mingw32-clang x86_64-w64-mingw32-gcc; do
-        if [[ "$candidate" = */* ]]; then
-            [ -x "$candidate" ] && { CC="$candidate"; break; }
-        elif command -v "$candidate" >/dev/null 2>&1; then
-            CC="$candidate"; break
-        fi
-    done
-fi
-[ -n "$CC" ] || { echo "error: no x86_64-w64-mingw32 C compiler found" >&2; exit 1; }
+# shellcheck source=scripts/lib/mingw-cc.sh
+source "$ROOT/scripts/lib/mingw-cc.sh"
+CC="$(find_mingw64_cc)"
 
 CC_DIR="$(dirname "$(command -v "$CC")")"
 export PATH="$CC_DIR:$PATH"
@@ -92,5 +83,6 @@ mkdir -p "$(dirname "$OUT")"
     -lmfplat -lmfuuid -lole32 -lstrmiids -luuid -lbcrypt -Wl,--no-insert-timestamp -s
 
 mv -f "$WORK/mgvf-asf-reader.dll" "$OUT"
+cp "$LEGACY/mgvf-asf-reader-LICENCES.md" "$(dirname "$OUT")/mgvf-asf-reader-LICENCES.md"
 echo "Built mgvf-asf-reader.dll -> $OUT"
 shasum -a 256 "$OUT"

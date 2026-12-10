@@ -29,6 +29,17 @@ final class AthenaHookManagerTests: XCTestCase {
         }
     }
 
+    func testIsInstalledIsTrueWheneverTheHookIsInThePluginsFolder() {
+        XCTAssertTrue(AthenaHookStatus.upToDate(sha256Prefix: "abcd1234").isInstalled)
+        XCTAssertTrue(
+            AthenaHookStatus.updateAvailable(installedPrefix: "abcd1234", availablePrefix: "ef567890", confNeedsUpdate: false)
+                .isInstalled
+        )
+        XCTAssertFalse(AthenaHookStatus.notProtonMissing.isInstalled)
+        XCTAssertFalse(AthenaHookStatus.sourceMissing(expectedPath: "/missing").isInstalled)
+        XCTAssertFalse(AthenaHookStatus.notInstalled(legacyMGFActive: true).isInstalled)
+    }
+
     func testInstallUpdateUninstallAndCoexistenceWithLegacyMacGameFix() throws {
         // Seed pre-existing MacGameFix files that Athena MUST NOT clobber or delete
         let mgfDylib = pluginsDir.appendingPathComponent("mgf-engine.dylib")

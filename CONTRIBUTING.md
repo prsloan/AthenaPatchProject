@@ -61,6 +61,9 @@ bash scripts/build-engine.sh
 bash scripts/build-fh6-d3d12.sh
 bash scripts/build-fh5-d3d12.sh
 bash scripts/build-buckshot-proxy.sh
+bash scripts/build-aot3-proxy.sh
+bash scripts/build-katana-video-bridge.sh
+bash scripts/build-mgvf-asf-reader.sh   # first run downloads and builds a minimal static FFmpeg
 bash scripts/build-resampledmo-proxy.sh
 ```
 

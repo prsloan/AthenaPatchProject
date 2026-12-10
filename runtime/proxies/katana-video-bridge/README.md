@@ -1,6 +1,6 @@
 # Katana Engine Video Bridge (`amd_ags_x64-katana.dll` + `mgvf-asf-reader.dll`)
 
-Upstream **MacGameFix** (GPL-3.0) D3D11/Media Foundation video bridge and software WebM/VP9/ASF reader, packaged in its own reusable area of concern for Koei Tecmo Katana Engine D3D12 titles (such as **Attack on Titan 3 / A.O.T. 3 DEMO** and **Nioh 3**).
+Upstream **MacGameFix** (GPL-3.0) D3D11/Media Foundation video bridge and software WebM/VP9/ASF reader, kept in its own directory so any Koei Tecmo Katana Engine D3D12 title can use it (such as **Attack on Titan 3 / A.O.T. 3 DEMO** and **Nioh 3**).
 
 ## Attribution & Licensing
 

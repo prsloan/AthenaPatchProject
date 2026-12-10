@@ -5,7 +5,7 @@
 ## Upstream Projects
 
 - **MacGameFix** — [github.com/MathiasKowoll/MacGameFix](https://github.com/MathiasKowoll/MacGameFix) (GPL-3.0)
-  - Original collection of macOS CrossOver/Wine game fixes, `legacy/fixes/` shell installers, `runtime/engine-hooks/` native Wine hooks, Forza Horizon 5/6 fix infrastructure, and the Katana Engine D3D11/Media Foundation video bridge (`dwo-video-bridge.c` → `amd_ags_x64-katana.dll`) plus FFmpeg 9.0.2 WebM/VP9 software reader (`mgvf-asf-reader.dll`, shipped with `mgvf-asf-reader-LICENCES.md`) used alongside Athena's original *A.O.T. 3 DEMO* proxy.
+  - Original collection of macOS CrossOver/Wine game fixes, `legacy/fixes/` shell installers, `runtime/engine-hooks/` native Wine hooks, Forza Horizon 5/6 fix infrastructure, and the Katana Engine D3D11/Media Foundation video bridge (`dwo-video-bridge.c` → `amd_ags_x64-katana.dll`) plus FFmpeg 9.0.2 WebM/VP9 software reader (`mgvf-asf-reader.dll`, shipped with `mgvf-asf-reader-LICENCES.md`) used alongside Athena's *A.O.T. 3* proxy (`runtime/proxies/aot3/`). That proxy's log writer, vtable and import-table patch helpers, and `IMMDevice::Activate` refusal are adapted from MacGameFix's `godot-crossover-fix.c`.
 - **Highball (`tsshim`)** — Gauthier Piarrette ([github.com/gauthierpiarrette/highball](https://github.com/gauthierpiarrette/highball))
   - Base D3D12 proxy architecture (`runtime/d3d12-proxy/`) and D3DMetal instrumentation.
 - **NotProton** — NotProtonNot ([github.com/NotProtonNot/NotProton](https://github.com/NotProtonNot/NotProton))

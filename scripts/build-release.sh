@@ -8,8 +8,8 @@
 #   dist/steam_api64-aot3.dll                (Windows x86_64 PE via llvm-mingw)
 #   dist/amd_ags_x64-katana.dll              (Windows x86_64 PE via llvm-mingw; upstream MacGameFix)
 #   dist/mgvf-asf-reader.dll                 (Windows x86_64 PE + static FFmpeg; upstream MacGameFix)
-#   dist/mgvf-asf-reader-LICENCES.md         (LGPL/FFmpeg notice shipped with mgvf-asf-reader.dll)
-#   dist/mgvf-own-decoder-first.txt          (Katana VP9 bridge marker file)
+#   dist/mgvf-asf-reader-LICENCES.md         (LGPL/FFmpeg notice; placed by build-mgvf-asf-reader.sh)
+#   dist/mgvf-own-decoder-first.txt          (bridge marker file; placed by build-katana-video-bridge.sh)
 #   dist/resampledmo-x86.dll                 (Windows x86 PE via llvm-mingw)
 #   dist/msfs2024-fex-stack.tar.gz           (MSFS 2024 runner stack; see ATHENA_MSFS2024_STACK)
 #   dist/athena-patch-v<VER>-macos.tar.gz    (headless CLI + games/ manifests)
@@ -141,8 +141,6 @@ bash "$ROOT/scripts/build-buckshot-proxy.sh" "$OUT/steam_api64-buckshot.dll"
 bash "$ROOT/scripts/build-aot3-proxy.sh" "$OUT/steam_api64-aot3.dll"
 bash "$ROOT/scripts/build-katana-video-bridge.sh" "$OUT/amd_ags_x64-katana.dll"
 bash "$ROOT/scripts/build-mgvf-asf-reader.sh" "$OUT/mgvf-asf-reader.dll"
-cp "$ROOT/legacy/fixes/mgvf-asf-reader-LICENCES.md" "$OUT/mgvf-asf-reader-LICENCES.md"
-cp "$ROOT/runtime/proxies/katana-video-bridge/mgvf-own-decoder-first.txt" "$OUT/mgvf-own-decoder-first.txt"
 bash "$ROOT/scripts/build-resampledmo-proxy.sh" "$OUT/resampledmo-x86.dll"
 MSFS_STACK_ARCHIVE="$OUT/msfs2024-fex-stack.tar.gz"
 if [[ "$MSFS_STACK_MODE" == "skip" ]]; then
