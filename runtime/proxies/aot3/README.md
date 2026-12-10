@@ -1,6 +1,6 @@
 # Attack on Titan 3 / A.O.T. 3 DEMO — Athena Patch Proxy (`steam_api64-aot3.dll`)
 
-Clean-room Steamworks export-forwarding proxy (`athena-aot3-proxy.c` + `steam_api64.def`) for **Attack on Titan 3 / A.O.T. 3** (Steam AppID `2916700`) and **A.O.T. 3 DEMO** (Steam AppID `4517540`) running under NotProton / CrossOver + D3DMetal 4 on Apple Silicon.
+Steamworks export-forwarding compatibility proxy (`athena-aot3-proxy.c` + `steam_api64.def`) for **Attack on Titan 3 / A.O.T. 3** (Steam AppID `2916700`) and **A.O.T. 3 DEMO** (Steam AppID `4517540`) running under NotProton / CrossOver + D3DMetal 4 on Apple Silicon.
 
 ## What It Fixes
 

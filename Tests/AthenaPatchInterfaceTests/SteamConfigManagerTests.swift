@@ -184,4 +184,100 @@ final class SteamConfigManagerTests: XCTestCase {
             "STEAM_DYLD_INSERT_LIBRARIES=\"\" WINEMSYNC=1 NOTPROTON_MGF_ENGINE=1 %command% --windowed"
         )
     }
+
+    func testLaunchOptionsStatusAndApplyMinimalLaunchOptions() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("athena-steam-launchopts-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let userCfg = tmp.appendingPathComponent("userdata/1328709/config")
+        try FileManager.default.createDirectory(at: userCfg, withIntermediateDirectories: true)
+
+        let localConfig = """
+        "UserLocalConfigStore"
+        {
+        \t"Software"
+        \t{
+        \t\t"Valve"
+        \t\t{
+        \t\t\t"Steam"
+        \t\t\t{
+        \t\t\t\t"apps"
+        \t\t\t\t{
+        \t\t\t\t\t"4517540"
+        \t\t\t\t\t{
+        \t\t\t\t\t\t"LastPlayed"\t\t"1796886137"
+        \t\t\t\t\t\t"LaunchOptions"\t\t""
+        \t\t\t\t\t}
+        \t\t\t\t\t"2916700"
+        \t\t\t\t\t{
+        \t\t\t\t\t\t"LastPlayed"\t\t"1796886138"
+        \t\t\t\t\t}
+        \t\t\t\t}
+        \t\t\t}
+        \t\t}
+        \t}
+        }
+        """
+        let lcURL = userCfg.appendingPathComponent("localconfig.vdf")
+        try localConfig.write(to: lcURL, atomically: true, encoding: .utf8)
+
+        let demoManifest = GameManifest(
+            id: "attack-on-titan-3-demo",
+            title: "A.O.T. 3 DEMO",
+            steamAppId: 4517540,
+            executable: "AOT3_Demo.exe",
+            supportTier: .verified,
+            graphicsBackend: "D3DMetal 4",
+            summary: "Demo",
+            strategy: .declarative,
+            defaultEnv: [
+                "WINEMSYNC": "1",
+                "WINEDEBUG": "-all",
+                "NOTPROTON_ATHENA_ENGINE": "1",
+                "STEAM_DYLD_INSERT_LIBRARIES": "",
+            ]
+        )
+        let fullManifest = GameManifest(
+            id: "attack-on-titan-3",
+            title: "Attack on Titan 3",
+            steamAppId: 2916700,
+            executable: "AOT3.exe",
+            supportTier: .testing,
+            graphicsBackend: "D3DMetal 4",
+            summary: "Full",
+            strategy: .declarative,
+            defaultEnv: demoManifest.defaultEnv
+        )
+
+        // Steam running guard must prevent writes.
+        let runningMgr = SteamConfigManager(steamRoot: tmp, isSteamRunning: { true })
+        XCTAssertThrowsError(try runningMgr.applyMinimalLaunchOptions(for: demoManifest, useAthenaHook: true)) { err in
+            XCTAssertEqual(err as? SteamConfigError, .steamIsRunning)
+        }
+
+        let mgr = SteamConfigManager(steamRoot: tmp, isSteamRunning: { false })
+        XCTAssertFalse(mgr.hasRuntimeHookActivation(for: 4517540))
+        if case .missingTokens(_, let rec, let missing) = mgr.launchOptionsStatus(for: demoManifest, useAthenaHook: true) {
+            XCTAssertEqual(rec, "STEAM_DYLD_INSERT_LIBRARIES=\"\" WINEMSYNC=1 NOTPROTON_ATHENA_ENGINE=1 %command%")
+            XCTAssertEqual(missing, ["STEAM_DYLD_INSERT_LIBRARIES=\"\"", "WINEMSYNC=1", "NOTPROTON_ATHENA_ENGINE=1"])
+        } else {
+            XCTFail("Expected .missingTokens for empty LaunchOptions")
+        }
+
+        // Apply to existing empty "LaunchOptions" key.
+        let writtenDemo = try mgr.applyMinimalLaunchOptions(for: demoManifest, useAthenaHook: true)
+        XCTAssertEqual(writtenDemo, "STEAM_DYLD_INSERT_LIBRARIES=\"\" WINEMSYNC=1 NOTPROTON_ATHENA_ENGINE=1 %command%")
+        XCTAssertTrue(mgr.hasRuntimeHookActivation(for: 4517540))
+        if case .configured(let current, _) = mgr.launchOptionsStatus(for: demoManifest, useAthenaHook: true) {
+            XCTAssertEqual(current, writtenDemo)
+        } else {
+            XCTFail("Expected .configured after applying minimal LaunchOptions")
+        }
+
+        // Apply to app block that had no "LaunchOptions" key at all.
+        let writtenFull = try mgr.applyMinimalLaunchOptions(for: fullManifest, useAthenaHook: true)
+        XCTAssertEqual(writtenFull, "STEAM_DYLD_INSERT_LIBRARIES=\"\" WINEMSYNC=1 NOTPROTON_ATHENA_ENGINE=1 %command%")
+        XCTAssertTrue(mgr.hasRuntimeHookActivation(for: 2916700))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lcURL.path + ".athena-backup"))
+    }
 }

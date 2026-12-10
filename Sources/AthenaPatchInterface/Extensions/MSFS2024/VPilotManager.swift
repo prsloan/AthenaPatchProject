@@ -3,7 +3,7 @@
 //   - Official vPilot installer + SimConnect.dll downloaded from vpilot.rosscarlson.dev at runtime and
 //     checked against the SHA-256 hashes pinned in `VPilotPinnedRelease` before they are used
 //   - Pure-Swift Costura.Fody .NET ManifestResource DLL extractor (zero .NET 4.8 install required)
-//   - Athena's clean-room resampledmo-x86.dll proxy fixing Wine WASAPI mono->stereo / sample-rate playback
+//   - Athena's resampledmo-x86.dll proxy fixing Wine WASAPI mono->stereo / sample-rate playback
 //   - Automatic SimConnect.cfg wiring, MSFS 2024 model-matching AppData symlink, and vPilotConfig.xml preservation
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -671,7 +671,7 @@ public struct VPilotManager: Sendable {
             throw VPilotError.runnerNotFound
         }
 
-        // 1. Resolve or download Athena's clean-room resampledmo-x86.dll proxy
+        // 1. Resolve or download Athena's resampledmo-x86.dll proxy
         progress?("Resolving Athena WASAPI audio resampler proxy...")
         var resampledmoURL = payloadRepository.resolvePayload(named: Self.resampledmoPayloadName)
         if resampledmoURL == nil {
@@ -766,7 +766,7 @@ public struct VPilotManager: Sendable {
             extractedCount = extracted.count
         }
 
-        // 7. Install Athena's clean-room resampledmo-x86.dll into syswow64 (preserving stock .wine-orig)
+        // 7. Install Athena's resampledmo-x86.dll into syswow64 (preserving stock .wine-orig)
         progress?("Installing Athena WASAPI resampler proxy...")
         let origBackup = URL(fileURLWithPath: syswow64ResampledmoURL.path + ".wine-orig")
         if fs.fileExists(at: syswow64ResampledmoURL) && !fs.fileExists(at: origBackup) {

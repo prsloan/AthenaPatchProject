@@ -16,7 +16,7 @@
 ## Third-Party Flight Simulation Clients & Networks
 
 - **vPilot** — **Ross Carlson** ([vpilot.rosscarlson.dev](https://vpilot.rosscarlson.dev))
-  - Official VATSIM pilot client and Audio for VATSIM integration for Microsoft Flight Simulator. Athena Patch Project does not redistribute or modify vPilot binaries; its optional one-click installer downloads official vPilot releases and `SimConnect.dll` directly from [vpilot.rosscarlson.dev](https://vpilot.rosscarlson.dev) at runtime and runs them in an isolated Wine prefix alongside our clean-room `resampledmo.dll` audio proxy.
+  - Official VATSIM pilot client and Audio for VATSIM integration for Microsoft Flight Simulator. Athena Patch Project does not redistribute or modify vPilot binaries; its optional one-click installer downloads official vPilot releases and `SimConnect.dll` directly from [vpilot.rosscarlson.dev](https://vpilot.rosscarlson.dev) at runtime and runs them in an isolated Wine prefix alongside our `resampledmo.dll` audio proxy.
 
 ## Research & Bug Fixes
 

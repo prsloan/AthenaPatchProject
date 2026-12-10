@@ -1,5 +1,5 @@
 /*
- * athena-aot3-proxy.c — Clean-room Steamworks export-forwarding proxy for
+ * athena-aot3-proxy.c — Steamworks export-forwarding compatibility proxy for
  * Attack on Titan 3 / A.O.T. 3 (Steam AppID 2916700) and A.O.T. 3 DEMO
  * (Steam AppID 4517540) on Apple Silicon macOS under NotProton / CrossOver +
  * D3DMetal 4.
@@ -334,10 +334,20 @@ static BOOL WINAPI hook_PeekMessageA(LPMSG msg, HWND hwnd, UINT wMin, UINT wMax,
         return FALSE;
     }
 
-    LONG streak = InterlockedIncrement(&g_peek_streak);
     UINT m = msg ? msg->message : 0;
     int is_cursor_msg = (m == WM_MOUSEMOVE || m == WM_SETCURSOR || m == WM_NCMOUSEMOVE);
-    if ((is_cursor_msg && streak > 16) || streak > 128) {
+    if (!is_cursor_msg) {
+        /* Never drop non-cursor messages (WM_SIZE, WM_WINDOWPOSCHANGED, input, etc.). */
+        InterlockedExchange(&g_peek_streak, 0);
+        return TRUE;
+    }
+
+    if (!(wRemove & PM_REMOVE)) {
+        return TRUE;
+    }
+
+    LONG streak = InterlockedIncrement(&g_peek_streak);
+    if (streak > 16) {
         LONG b = InterlockedIncrement(&g_storm_breaks);
         if (b <= 5 || (b % 500) == 0) {
             logf_("CURSOR broke PeekMessageA storm #%ld (streak=%ld msg=0x%04x)",
@@ -588,11 +598,18 @@ typedef HANDLE (WINAPI *PFN_CreateFileW)(
     LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 typedef HANDLE (WINAPI *PFN_CreateFileA)(
     LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
-typedef DWORD (WINAPI *PFN_GetFileAttributesW)(LPCWSTR);
+typedef DWORD  (WINAPI *PFN_GetFileAttributesW)(LPCWSTR);
+typedef HANDLE (WINAPI *PFN_FindFirstFileW)(LPCWSTR, LPWIN32_FIND_DATAW);
+typedef HANDLE (WINAPI *PFN_FindFirstFileExW)(
+    LPCWSTR, FINDEX_INFO_LEVELS, LPVOID, FINDEX_SEARCH_OPS, LPVOID, DWORD);
+typedef BOOL   (WINAPI *PFN_FindNextFileW)(HANDLE, LPWIN32_FIND_DATAW);
 
 static PFN_CreateFileW        real_CreateFileW;
 static PFN_CreateFileA        real_CreateFileA;
 static PFN_GetFileAttributesW real_GetFileAttributesW;
+static PFN_FindFirstFileW     real_FindFirstFileW;
+static PFN_FindFirstFileExW   real_FindFirstFileExW;
+static PFN_FindNextFileW      real_FindNextFileW;
 static volatile LONG g_pso_bin_blocked = 0;
 
 static int is_pso_bin_path_w(LPCWSTR path)
@@ -655,13 +672,71 @@ static HANDLE WINAPI hook_CreateFileA(
 static DWORD WINAPI hook_GetFileAttributesW(LPCWSTR name)
 {
     if (g_skip_pso_bin && is_pso_bin_path_w(name)) {
-        if (InterlockedIncrement(&g_pso_bin_blocked) <= 4) {
+        if (InterlockedIncrement(&g_pso_bin_blocked) <= 8) {
             logf_("PSO_BYPASS blocked GetFileAttributesW(pso.bin) -> ERROR_FILE_NOT_FOUND");
         }
         SetLastError(ERROR_FILE_NOT_FOUND);
         return INVALID_FILE_ATTRIBUTES;
     }
     return real_GetFileAttributesW(name);
+}
+
+static HANDLE WINAPI hook_FindFirstFileW(LPCWSTR name, LPWIN32_FIND_DATAW data)
+{
+    if (g_skip_pso_bin && is_pso_bin_path_w(name)) {
+        if (InterlockedIncrement(&g_pso_bin_blocked) <= 8) {
+            logf_("PSO_BYPASS blocked FindFirstFileW(pso.bin) -> ERROR_FILE_NOT_FOUND");
+        }
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
+    HANDLE h = real_FindFirstFileW(name, data);
+    if (g_skip_pso_bin && h != INVALID_HANDLE_VALUE && data && is_pso_bin_path_w(data->cFileName)) {
+        while (real_FindNextFileW && real_FindNextFileW(h, data)) {
+            if (!is_pso_bin_path_w(data->cFileName)) return h;
+        }
+        FindClose(h);
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
+    return h;
+}
+
+static HANDLE WINAPI hook_FindFirstFileExW(
+    LPCWSTR name, FINDEX_INFO_LEVELS info_level, LPVOID data,
+    FINDEX_SEARCH_OPS search_op, LPVOID filter, DWORD flags)
+{
+    if (g_skip_pso_bin && is_pso_bin_path_w(name)) {
+        if (InterlockedIncrement(&g_pso_bin_blocked) <= 8) {
+            logf_("PSO_BYPASS blocked FindFirstFileExW(pso.bin) -> ERROR_FILE_NOT_FOUND");
+        }
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
+    HANDLE h = real_FindFirstFileExW(name, info_level, data, search_op, filter, flags);
+    if (g_skip_pso_bin && h != INVALID_HANDLE_VALUE && data &&
+        (info_level == FindExInfoStandard || info_level == FindExInfoBasic))
+    {
+        LPWIN32_FIND_DATAW fd = (LPWIN32_FIND_DATAW)data;
+        if (is_pso_bin_path_w(fd->cFileName)) {
+            while (real_FindNextFileW && real_FindNextFileW(h, fd)) {
+                if (!is_pso_bin_path_w(fd->cFileName)) return h;
+            }
+            FindClose(h);
+            SetLastError(ERROR_FILE_NOT_FOUND);
+            return INVALID_HANDLE_VALUE;
+        }
+    }
+    return h;
+}
+
+static BOOL WINAPI hook_FindNextFileW(HANDLE h, LPWIN32_FIND_DATAW data)
+{
+    BOOL ok = real_FindNextFileW(h, data);
+    while (g_skip_pso_bin && ok && data && is_pso_bin_path_w(data->cFileName)) {
+        ok = real_FindNextFileW(h, data);
+    }
+    return ok;
 }
 
 /* ---- Entry Point --------------------------------------------------------- */
@@ -721,8 +796,12 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
             real_CreateFileW        = (PFN_CreateFileW)hook_iat_in_module(exe, "KERNEL32.dll", "CreateFileW", (void *)hook_CreateFileW);
             real_CreateFileA        = (PFN_CreateFileA)hook_iat_in_module(exe, "KERNEL32.dll", "CreateFileA", (void *)hook_CreateFileA);
             real_GetFileAttributesW = (PFN_GetFileAttributesW)hook_iat_in_module(exe, "KERNEL32.dll", "GetFileAttributesW", (void *)hook_GetFileAttributesW);
-            logf_("IAT PSO_BYPASS: CreateFileW=%d CreateFileA=%d GetFileAttributesW=%d",
-                  real_CreateFileW != NULL, real_CreateFileA != NULL, real_GetFileAttributesW != NULL);
+            real_FindFirstFileW     = (PFN_FindFirstFileW)hook_iat_in_module(exe, "KERNEL32.dll", "FindFirstFileW", (void *)hook_FindFirstFileW);
+            real_FindFirstFileExW   = (PFN_FindFirstFileExW)hook_iat_in_module(exe, "KERNEL32.dll", "FindFirstFileExW", (void *)hook_FindFirstFileExW);
+            real_FindNextFileW      = (PFN_FindNextFileW)hook_iat_in_module(exe, "KERNEL32.dll", "FindNextFileW", (void *)hook_FindNextFileW);
+            logf_("IAT PSO_BYPASS: CreateW=%d CreateA=%d AttrW=%d FindW=%d FindExW=%d NextW=%d",
+                  real_CreateFileW != NULL, real_CreateFileA != NULL, real_GetFileAttributesW != NULL,
+                  real_FindFirstFileW != NULL, real_FindFirstFileExW != NULL, real_FindNextFileW != NULL);
         }
     }
     return TRUE;

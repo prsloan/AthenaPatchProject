@@ -32,6 +32,15 @@ public struct LaunchOptionsMigrationResult: Equatable, Sendable {
     public let localConfigPath: String
 }
 
+public enum LaunchOptionsStatus: Equatable, Sendable {
+    /// Manifest declares no pre-Wine Launch Options tokens.
+    case notRequired
+    /// Steam's Launch Options already contain all required pre-Wine tokens.
+    case configured(current: String, recommended: String)
+    /// Steam's Launch Options are missing one or more required pre-Wine tokens.
+    case missingTokens(current: String?, recommended: String, missing: [String])
+}
+
 public enum SteamConfigError: Error, Equatable, Sendable, LocalizedError {
     case steamIsRunning
     case configFileMissing(String)
@@ -254,6 +263,156 @@ public struct SteamConfigManager: Sendable {
     }
 
     // MARK: - Legacy Steam Launch Options Inspection & Migration
+
+    /// Reads the raw `LaunchOptions` string for `appId` from `localconfig.vdf`, returning `""`
+    /// when the key exists and is empty, or `nil` when no `localconfig.vdf` contains `appId`.
+    public func rawLaunchOptions(for appId: UInt32) -> (url: URL, raw: String?)? {
+        for url in localConfigFiles() {
+            guard let text = readText(at: url),
+                  let appRange = Self.findAppBlockBodyRange(appId: appId, in: text) else {
+                continue
+            }
+            let raw = Self.extractKeyValue(key: "LaunchOptions", in: String(text[appRange]))
+            return (url, raw)
+        }
+        return nil
+    }
+
+    /// Returns `true` when Steam's `LaunchOptions` for `appId` already activate `athena-engine.dylib`
+    /// (or the legacy MacGameFix engine hook) so `.env` profiles and toggles like Metal HUD take effect.
+    public func hasRuntimeHookActivation(for appId: UInt32) -> Bool {
+        guard let entry = rawLaunchOptions(for: appId), let raw = entry.raw, !raw.isEmpty else {
+            return false
+        }
+        let tokens = Self.tokenizeShellLine(raw)
+        let perGameToken = "\(AthenaHookManager.profileConfToken(for: appId))=1"
+        return tokens.contains { token in
+            if token == "\(AthenaHookManager.envToken)=1"
+                || token == perGameToken
+                || token == "NOTPROTON_MGF_ENGINE=1" {
+                return true
+            }
+            if token.hasPrefix("NOTPROTON_PLUGIN_LIBS="),
+               token.contains(AthenaHookManager.dylibName) || token.contains("mgf-engine.dylib") {
+                return true
+            }
+            return false
+        }
+    }
+
+    /// Checks whether Steam's `LaunchOptions` already satisfy `manifest`'s minimal pre-Wine tokens.
+    public func launchOptionsStatus(for manifest: GameManifest, useAthenaHook: Bool = false) -> LaunchOptionsStatus {
+        guard let appId = manifest.steamAppId else { return .notRequired }
+        let recommended = Self.minimalLaunchOptions(for: manifest, useAthenaHook: useAthenaHook)
+        guard recommended != Self.launchCommandPlaceholder else { return .notRequired }
+
+        let required = Self.tokenizeShellLine(recommended)
+            .filter { $0 != Self.launchCommandPlaceholder }
+        let current = rawLaunchOptions(for: appId)?.raw
+        let existingTokens = Self.tokenizeShellLine(current ?? "")
+
+        let missing = required.filter { req in
+            !Self.launchToken(req, isSatisfiedBy: existingTokens, appId: appId)
+        }
+        if missing.isEmpty, let current, !current.isEmpty {
+            return .configured(current: current, recommended: recommended)
+        }
+        return .missingTokens(current: current, recommended: recommended, missing: missing)
+    }
+
+    /// Writes or merges `manifest`'s required minimal pre-Wine tokens into Steam's `localconfig.vdf`,
+    /// preserving any existing user tokens and arguments. Refuses while Steam is running.
+    @discardableResult
+    public func applyMinimalLaunchOptions(
+        for manifest: GameManifest,
+        useAthenaHook: Bool = false
+    ) throws -> String {
+        if steamRunningCheck() {
+            throw SteamConfigError.steamIsRunning
+        }
+        guard let appId = manifest.steamAppId else {
+            throw SteamConfigError.appEntryNotFound(0)
+        }
+        let recommended = Self.minimalLaunchOptions(for: manifest, useAthenaHook: useAthenaHook)
+        guard recommended != Self.launchCommandPlaceholder else { return recommended }
+
+        guard let found = rawLaunchOptions(for: appId),
+              let text = readText(at: found.url),
+              let appRange = Self.findAppBlockBodyRange(appId: appId, in: text) else {
+            throw SteamConfigError.appEntryNotFound(appId)
+        }
+
+        let required = Self.tokenizeShellLine(recommended)
+            .filter { $0 != Self.launchCommandPlaceholder }
+        let current = (found.raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var finalLine: String
+        if current.isEmpty {
+            finalLine = recommended
+        } else {
+            var tokens = Self.tokenizeShellLine(current)
+            let missing = required.filter { !Self.launchToken($0, isSatisfiedBy: tokens, appId: appId) }
+            if missing.isEmpty {
+                return current
+            }
+            if let cmdIdx = tokens.firstIndex(of: Self.launchCommandPlaceholder) {
+                tokens.insert(contentsOf: missing, at: cmdIdx)
+            } else {
+                tokens.insert(contentsOf: missing, at: 0)
+                tokens.append(Self.launchCommandPlaceholder)
+            }
+            finalLine = tokens.joined(separator: " ")
+        }
+
+        let updated: String
+        if let replaced = Self.replaceKeyValue(
+            key: "LaunchOptions",
+            newValue: finalLine,
+            within: appRange,
+            of: text
+        ) {
+            updated = replaced
+        } else {
+            // Insert a new `"LaunchOptions"` key inside the existing app block.
+            var copy = text
+            let indent = "\t\t\t\t\t\t"
+            let insertionPoint = appRange.upperBound
+            let needsLeadingNewline = !copy[..<insertionPoint].hasSuffix("\n")
+            let line = "\(needsLeadingNewline ? "\n" : "")\(indent)\"LaunchOptions\"\t\t\"\(Self.escapeVDF(finalLine))\"\n"
+            copy.insert(contentsOf: line, at: insertionPoint)
+            updated = copy
+        }
+
+        let backupURL = URL(fileURLWithPath: found.url.path + ".athena-backup")
+        if !fs.fileExists(at: backupURL) {
+            try fs.copyItem(from: found.url, to: backupURL)
+        }
+        guard let data = updated.data(using: .utf8) else {
+            throw SteamConfigError.sectionNotFound("UTF-8 encoding failed")
+        }
+        try fs.writeDataAtomically(data, to: found.url)
+        return finalLine
+    }
+
+    private static func launchToken(_ required: String, isSatisfiedBy existing: [String], appId: UInt32) -> Bool {
+        if existing.contains(required) { return true }
+        // Accept either "" or '' quoting for empty-string tokens such as STEAM_DYLD_INSERT_LIBRARIES="".
+        if required.hasSuffix("=\"\"") {
+            let prefix = String(required.dropLast(2))
+            if existing.contains(prefix + "''") { return true }
+        }
+        // Accept any equivalent Athena/MGF engine hook activation for NOTPROTON_ATHENA_ENGINE=1.
+        if required == "\(AthenaHookManager.envToken)=1" || required == "NOTPROTON_MGF_ENGINE=1" {
+            let perGame = "\(AthenaHookManager.profileConfToken(for: appId))=1"
+            return existing.contains { tok in
+                tok == "\(AthenaHookManager.envToken)=1"
+                    || tok == "NOTPROTON_MGF_ENGINE=1"
+                    || tok == perGame
+                    || (tok.hasPrefix("NOTPROTON_PLUGIN_LIBS=")
+                        && (tok.contains(AthenaHookManager.dylibName) || tok.contains("mgf-engine.dylib")))
+            }
+        }
+        return false
+    }
 
     /// Scans Steam `userdata/*/config/localconfig.vdf` for legacy in-process env vars in `LaunchOptions`
     /// that can be cleanly migrated into Athena's `.env` profile.

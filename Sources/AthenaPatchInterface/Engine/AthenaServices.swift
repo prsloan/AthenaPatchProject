@@ -323,6 +323,33 @@ public struct AthenaServices: Sendable {
         return status
     }
 
+    private var isAthenaHookInstalled: Bool {
+        switch hookManager.status() {
+        case .upToDate, .updateAvailable:
+            return true
+        case .notProtonMissing, .sourceMissing, .notInstalled:
+            return false
+        }
+    }
+
+    /// Checks whether Steam's `LaunchOptions` already satisfy `manifest`'s minimal pre-Wine tokens.
+    public func launchOptionsStatus(for manifest: GameManifest) -> LaunchOptionsStatus {
+        steamConfig.launchOptionsStatus(for: manifest, useAthenaHook: isAthenaHookInstalled)
+    }
+
+    /// Returns `true` when Steam's `LaunchOptions` already activate `athena-engine.dylib` for `manifest`.
+    public func hasRuntimeHookActivation(for manifest: GameManifest) -> Bool {
+        guard let appId = manifest.steamAppId else { return false }
+        return steamConfig.hasRuntimeHookActivation(for: appId)
+    }
+
+    /// Writes or merges `manifest`'s minimal Steam Launch Options into `localconfig.vdf`.
+    /// - Throws: `SteamConfigError.steamIsRunning` if Steam is open.
+    @discardableResult
+    public func applyRecommendedLaunchOptions(for manifest: GameManifest) throws -> String {
+        try steamConfig.applyMinimalLaunchOptions(for: manifest, useAthenaHook: isAthenaHookInstalled)
+    }
+
     /// Registers the opt-in daily background update check, run by whichever `athena-patch` executable
     /// `AthenaLocations.locateCLIExecutable` finds.
     ///

@@ -1,5 +1,5 @@
 /*
- * Athena Patch — Clean-Room IMediaObject Audio Resampler DMO (resampledmo.dll)
+ * Athena Patch — IMediaObject Audio Resampler DMO (resampledmo.dll)
  *
  * Fixes Wine's stubbed IMediaObject::GetInputStatus (E_NOTIMPL) in
  * CLSID_CResamplerMediaObject ({f447b69e-1884-4a7e-8055-346f74d6edb3}),

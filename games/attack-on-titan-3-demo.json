@@ -41,22 +41,27 @@
     }
   ],
   "defaultEnv": {
-    "WINEDEBUG": "-all"
+    "WINEMSYNC": "1",
+    "WINEDEBUG": "-all",
+    "NOTPROTON_ATHENA_ENGINE": "1",
+    "STEAM_DYLD_INSERT_LIBRARIES": ""
   },
   "hardwareRules": [],
   "tips": [
     "Reference specs & performance: tested on a MacBook Pro M5 Pro (48 GB unified memory, macOS 27.3, NotProton CrossOver Preview 27.0.0.41303 Rosetta / D3DMetal 4.0b3). Runs at 47-60 fps in Trial Battle on High settings (~11.5 GB Metal / ~16 GB App footprint).",
+    "Keep the minimal Steam Launch Options configured (STEAM_DYLD_INSERT_LIBRARIES=\"\" WINEMSYNC=1 NOTPROTON_ATHENA_ENGINE=1 %command%): disabling Steam's injected overlay prevents overlay-shim from forcing Metal 4 frames through a Metal 3 compositing buffer (which causes combat hitches and resolution-change freezes), and NOTPROTON_ATHENA_ENGINE=1 activates live Athena .env toggles such as the Metal Performance HUD.",
     "Recommended Graphics settings: open Options -> Graphics from the Title Screen, select Quality Presets -> High (or press U for Defaults), and tune Upscaling Quality to taste — AMD FSR Quality or Balanced gives locked 60 fps, while Native AA delivers sharper detail at 45-60 fps on M5 Pro. On 16-24 GB or base M-series Macs, start with Medium + FSR Balanced/Performance and adjust upward.",
     "Notice the cosmetic 'GPU Memory: -' readout in Options -> Graphics: Katana reads that display bar exclusively from vendor-specific AMD ADLX / NVAPI / Intel IGCL drivers that do not exist under macOS. It is display-only; Athena's GPU tier fix unlocks all quality presets and settings regardless.",
     "First battle load compiles shaders on demand (with pso.bin pre-warm skipped to save ~5 GB of unified memory); brief shader-compile hitches on the first run disappear once Metal caches the compiled pipelines.",
     "Keep Metal 4 enabled via NotProton CrossOver Preview (Rosetta) — CrossOver 26.3 (D3DMetal 3.0) uses ~4x more Metal memory (~46 GB), and FEX + MoltenVK/vkd3d-proton runs out of memory on Katana's 30x 2 GB sparse reserved buffers.",
+    "Known minor quirk: selecting Exit from the in-game menu can hang during teardown; if the window stays open, click Stop in Steam to close the game cleanly.",
     "Have a different Mac, chip, or RAM configuration? Please share your specs, graphics settings, and frame rates by opening a feedback issue at https://github.com/prsloan/AthenaPatchProject/issues — community reports help tune hardware presets for more Macs."
   ],
   "credits": [
     {
       "name": "Athena Patch Project",
       "url": "https://github.com/prsloan/AthenaPatchProject",
-      "note": "Original clean-room steam_api64-aot3.dll proxy (WASAPI Spatial Audio fix, winemac.so cursor-storm deadlock fix, D3DMetal GPU tier unlock, and virtual pso.bin pre-warm bypass)."
+      "note": "Original steam_api64-aot3.dll proxy (WASAPI Spatial Audio fix, winemac.so cursor-storm deadlock fix, D3DMetal GPU tier unlock, and virtual pso.bin pre-warm bypass)."
     },
     {
       "name": "MacGameFix (MathiasKowoll)",

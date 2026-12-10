@@ -27,6 +27,8 @@ struct GameStallResult: Equatable {
 struct GameDetailSnapshot: Equatable, Sendable {
     var compatTool: CompatToolStatus = .notApplicable
     var launchOptions: LaunchOptionsInspection?
+    var launchOptionsStatus: LaunchOptionsStatus = .notRequired
+    var isRuntimeHookActiveInSteam: Bool = false
     var payloads: [PayloadAvailability] = []
 }
 
@@ -197,6 +199,8 @@ final class AthenaClientViewModel: GameExtensionHost {
             GameDetailSnapshot(
                 compatTool: services.steamConfig.compatToolStatus(for: entry.manifest),
                 launchOptions: entry.manifest.steamAppId.flatMap { services.steamConfig.inspectLaunchOptions(for: $0) },
+                launchOptionsStatus: services.launchOptionsStatus(for: entry.manifest),
+                isRuntimeHookActiveInSteam: services.hasRuntimeHookActivation(for: entry.manifest),
                 payloads: services.payloadReadiness(for: entry)
             )
         }
@@ -367,6 +371,16 @@ final class AthenaClientViewModel: GameExtensionHost {
             let result = try await runOffMain { [services] in try services.migrateLaunchOptions(for: entry) }
             await refreshLibrary()
             return "Migrated \(result.importedKeys.count) setting(s) (\(result.importedKeys.joined(separator: ", "))) from Steam Launch Options into Athena .env."
+        }
+    }
+
+    func applyRecommendedLaunchOptions(for entry: LibraryEntry) async {
+        await run { [self] in
+            let line = try await runOffMain { [services] in
+                try services.applyRecommendedLaunchOptions(for: entry.manifest)
+            }
+            await refreshLibrary()
+            return "Configured Steam Launch Options for \(entry.manifest.title) → \(line)"
         }
     }
 
