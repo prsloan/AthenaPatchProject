@@ -198,7 +198,8 @@ public struct AthenaServices: Sendable {
         let runnerStack = RunnerStackStrategy(
             runtimeDirectory: runtimeDir,
             fallbackRuntimeDirectory: cacheDir,
-            notProtonLaunchersDirectory: RunnerStackStrategy.defaultNotProtonLaunchersDirectory(home: home)
+            notProtonLaunchersDirectory: RunnerStackStrategy.defaultNotProtonLaunchersDirectory(home: home),
+            darwinUserCacheDirectory: RunnerStackStrategy.defaultDarwinUserCacheDirectory(home: home)
         )
         let coordinator = InstallCoordinator(strategies: [
             .declarative: DeclarativeManifestStrategy(

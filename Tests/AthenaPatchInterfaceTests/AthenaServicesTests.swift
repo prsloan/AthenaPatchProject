@@ -129,6 +129,104 @@ final class AthenaServicesTests: XCTestCase {
         )
     }
 
+    // MARK: - Darwin user cache folder (MoltenVK shader cache)
+
+    func testDarwinUserCacheDirectoryIsTheSystemFolderForTheRealHome() {
+        let realHome = URL(fileURLWithPath: "/Users/someone", isDirectory: true)
+        let system = URL(fileURLWithPath: "/var/folders/ab/cdef/C", isDirectory: true)
+
+        XCTAssertEqual(
+            AthenaIdentity.darwinUserCacheDirectory(home: realHome, realHome: realHome, systemDirectory: system),
+            system
+        )
+        // The same home spelled differently is still the real home.
+        XCTAssertEqual(
+            AthenaIdentity.darwinUserCacheDirectory(
+                home: URL(fileURLWithPath: "/Users/someone/./", isDirectory: true),
+                realHome: realHome,
+                systemDirectory: system
+            ),
+            system
+        )
+        // If the system cannot report the folder, the real home has none. It is not redirected.
+        XCTAssertNil(AthenaIdentity.darwinUserCacheDirectory(home: realHome, realHome: realHome, systemDirectory: nil))
+
+        // With the defaults, the real home resolves to exactly what the system reports.
+        XCTAssertEqual(
+            AthenaIdentity.darwinUserCacheDirectory(home: FileManager.default.homeDirectoryForCurrentUser)?.path,
+            AthenaIdentity.systemDarwinUserCacheDirectory()?.path
+        )
+    }
+
+    func testDarwinUserCacheDirectoryStaysInsideAScratchHome() throws {
+        let home = try makeDirectory("home")
+        let resolved = try XCTUnwrap(AthenaIdentity.darwinUserCacheDirectory(home: home))
+
+        XCTAssertEqual(
+            resolved.path,
+            home.appendingPathComponent(AthenaIdentity.scratchDarwinUserCacheRelativePath, isDirectory: true).path
+        )
+        XCTAssertTrue(resolved.path.hasPrefix(home.path + "/"))
+        XCTAssertNotEqual(
+            resolved.standardizedFileURL.path,
+            AthenaIdentity.systemDarwinUserCacheDirectory()?.standardizedFileURL.path
+        )
+
+        // A scratch home is redirected even when the system folder is unknown.
+        XCTAssertEqual(
+            AthenaIdentity.darwinUserCacheDirectory(home: home, systemDirectory: nil)?.path,
+            resolved.path
+        )
+        // The ATHENA_PATCH_HOME override and the strategy's own default go through the same rule.
+        let viaEnvironment = AthenaIdentity.homeDirectory(environment: ["ATHENA_PATCH_HOME": home.path])
+        XCTAssertEqual(AthenaIdentity.darwinUserCacheDirectory(home: viaEnvironment)?.path, resolved.path)
+        XCTAssertEqual(RunnerStackStrategy.defaultDarwinUserCacheDirectory(home: home)?.path, resolved.path)
+    }
+
+    func testWiredRunnerStackReadsTheShaderCacheFromTheScratchHome() throws {
+        let home = try makeDirectory("home")
+        let subpath = "highball/FlightSimulator2024.exe"
+        let scratchCache = home
+            .appendingPathComponent(AthenaIdentity.scratchDarwinUserCacheRelativePath, isDirectory: true)
+            .appendingPathComponent(subpath, isDirectory: true)
+        try FileManager.default.createDirectory(at: scratchCache, withIntermediateDirectories: true)
+        try Data("cache-a".utf8).write(to: scratchCache.appendingPathComponent("moltenvk-test-hb5-01.bin"))
+        try Data("cache-b".utf8).write(to: scratchCache.appendingPathComponent("moltenvk-test-hb5-02.bin"))
+
+        let game = GameManifest(
+            id: "msfs-2024",
+            title: "Test Game",
+            steamAppId: 2537590,
+            executable: "FlightSimulator2024.exe",
+            supportTier: SupportTier.allCases[0],
+            graphicsBackend: "vkd3d-proton + MoltenVK",
+            summary: "test",
+            strategy: .runnerStack,
+            runnerStack: RunnerStackConfig(
+                materializePaths: [],
+                moltenVKCacheFormat: "hb5",
+                moltenVKCacheSubpath: subpath
+            )
+        )
+        let locations = AthenaLocations(
+            root: try makeDirectory("root"),
+            payloadCacheDirectory: try makeDirectory("cache")
+        )
+        let services = AthenaServices(locations: locations, catalog: GameCatalog(manifests: [game]), home: home)
+        let installation = InstalledGame(
+            steamAppId: 2537590,
+            name: "Test Game",
+            installDirectory: try makeDirectory("game"),
+            compatDataPrefix: try makeDirectory("pfx")
+        )
+
+        let inspection = services.runnerStack.inspect(manifest: game, installation: installation)
+
+        // Exactly the two files staged in the scratch home, whatever the real cache holds.
+        XCTAssertEqual(inspection.activeCacheFileCount, 2)
+        XCTAssertEqual(inspection.moltenVKCacheDirectory, scratchCache.path)
+    }
+
     // MARK: - Lenient catalog loading
 
     func testLoadSkippingInvalidKeepsValidManifestsAndReportsTheRest() throws {

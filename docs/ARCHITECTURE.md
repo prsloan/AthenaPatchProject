@@ -53,7 +53,7 @@ Operations that need more than one service are methods on `AthenaServices` itsel
 
 Set `ATHENA_PATCH_HOME` to run against a scratch home directory. Profiles, payload caches, the Steam library and LaunchAgents are all read from under it. This is how the app and CLI are tested without touching a real Steam install.
 
-One thing is not under the home directory. The MoltenVK shader cache lives in the per-user Darwin cache folder, so the runner stack inspection reads the real one even with `ATHENA_PATCH_HOME` set.
+The MoltenVK shader cache is the one path that needs care. It normally lives in the per-user Darwin cache folder, which is outside the home directory. `AthenaIdentity.darwinUserCacheDirectory(home:)` returns that real folder for the real home, and `Library/Caches/DarwinUserCache` under the home for any other. So a scratch run never reads or writes the real shader cache.
 
 ## Testing seams
 
