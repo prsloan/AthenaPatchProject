@@ -5,6 +5,11 @@
 #   dist/athena-engine.dylib                 (universal arm64 + x86_64)
 #   dist/d3d12-fh6.dll, dist/d3d12-fh5.dll   (Windows x86_64 PE via llvm-mingw)
 #   dist/steam_api64-buckshot.dll            (Windows x86_64 PE via llvm-mingw)
+#   dist/steam_api64-aot3.dll                (Windows x86_64 PE via llvm-mingw)
+#   dist/amd_ags_x64-katana.dll              (Windows x86_64 PE via llvm-mingw; upstream MacGameFix)
+#   dist/mgvf-asf-reader.dll                 (Windows x86_64 PE + static FFmpeg; upstream MacGameFix)
+#   dist/mgvf-asf-reader-LICENCES.md         (LGPL/FFmpeg notice; placed by build-mgvf-asf-reader.sh)
+#   dist/mgvf-own-decoder-first.txt          (bridge marker file; placed by build-katana-video-bridge.sh)
 #   dist/resampledmo-x86.dll                 (Windows x86 PE via llvm-mingw)
 #   dist/msfs2024-fex-stack.tar.gz           (MSFS 2024 runner stack; see ATHENA_MSFS2024_STACK)
 #   dist/athena-patch-v<VER>-macos.tar.gz    (headless CLI + games/ manifests)
@@ -16,7 +21,7 @@
 #   RELEASE_TAG              (default: v<contents of VERSION>)
 #   GITHUB_REPOSITORY        (default: prsloan/AthenaPatchProject)
 #   ATHENA_DIST_DIR          (default: <repo>/dist; the directory is emptied first)
-#   ATHENA_BUILD_NUMBER      (default: <contents of VERSION>; becomes CFBundleVersion)
+#   ATHENA_BUILD_NUMBER      (default: numeric prefix of VERSION, e.g. 0.2.0 for 0.2.0-rc.1; becomes CFBundleVersion)
 #   ATHENA_MSFS2024_STACK    Where msfs2024-fex-stack.tar.gz comes from. The stack is prebuilt and
 #                            cannot be compiled here.
 #                              auto    (default) pack runtime/build/msfs2024 when it is staged,
@@ -53,7 +58,7 @@ VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 TAG="${RELEASE_TAG:-v$VERSION}"
 REPO="${GITHUB_REPOSITORY:-prsloan/AthenaPatchProject}"
 SIGN_ID="${APPLE_SIGNING_IDENTITY:--}"
-BUILD_NUMBER="${ATHENA_BUILD_NUMBER:-$VERSION}"
+BUILD_NUMBER="${ATHENA_BUILD_NUMBER:-${VERSION%%-*}}"
 OUT="${ATHENA_DIST_DIR:-$ROOT/dist}"
 MSFS_STACK_MODE="${ATHENA_MSFS2024_STACK:-auto}"
 case "$MSFS_STACK_MODE" in
@@ -133,6 +138,9 @@ fi
 bash "$ROOT/scripts/build-fh6-d3d12.sh" "$OUT/d3d12-fh6.dll"
 bash "$ROOT/scripts/build-fh5-d3d12.sh" "$OUT/d3d12-fh5.dll"
 bash "$ROOT/scripts/build-buckshot-proxy.sh" "$OUT/steam_api64-buckshot.dll"
+bash "$ROOT/scripts/build-aot3-proxy.sh" "$OUT/steam_api64-aot3.dll"
+bash "$ROOT/scripts/build-katana-video-bridge.sh" "$OUT/amd_ags_x64-katana.dll"
+bash "$ROOT/scripts/build-mgvf-asf-reader.sh" "$OUT/mgvf-asf-reader.dll"
 bash "$ROOT/scripts/build-resampledmo-proxy.sh" "$OUT/resampledmo-x86.dll"
 MSFS_STACK_ARCHIVE="$OUT/msfs2024-fex-stack.tar.gz"
 if [[ "$MSFS_STACK_MODE" == "skip" ]]; then
@@ -257,7 +265,18 @@ import datetime, hashlib, json, pathlib, sys
 
 out = pathlib.Path(sys.argv[1])
 version, tag, repo = sys.argv[2], sys.argv[3], sys.argv[4]
-payload_names = ["athena-engine.dylib", "d3d12-fh6.dll", "d3d12-fh5.dll", "steam_api64-buckshot.dll", "resampledmo-x86.dll"]
+payload_names = [
+    "athena-engine.dylib",
+    "d3d12-fh6.dll",
+    "d3d12-fh5.dll",
+    "steam_api64-buckshot.dll",
+    "steam_api64-aot3.dll",
+    "amd_ags_x64-katana.dll",
+    "mgvf-asf-reader.dll",
+    "mgvf-asf-reader-LICENCES.md",
+    "mgvf-own-decoder-first.txt",
+    "resampledmo-x86.dll",
+]
 if (out / "msfs2024-fex-stack.tar.gz").is_file():
     payload_names.append("msfs2024-fex-stack.tar.gz")
 

@@ -113,7 +113,7 @@ struct DiagnosticsView: View {
         switch viewModel.hookStatus {
         case .notInstalled, .updateAvailable:
             return true
-        case .notProtonMissing, .sourceMissing, .upToDate:
+        case .notProtonMissing, .notProtonOutdated, .sourceMissing, .upToDate:
             return false
         }
     }

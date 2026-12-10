@@ -311,9 +311,22 @@ final class FixStrategiesTests: XCTestCase {
             XCTFail("Expected .error when NotProton is missing, got \(missingStatus)")
         }
 
-        // 2. Provision fake NotProton with a pre-existing third-party plugin
+        // 2. Outdated NotProton (< 1.3.0) reports an actionable error and refuses install
         try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
         try Data("macho-host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
+        try Data("1.2.9\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+        if case .error(let msg) = await strategy.status(for: manifest, installation: install) {
+            XCTAssertTrue(msg.contains("Update NotProton to 1.3.0+"), msg)
+        } else {
+            XCTFail("Expected .error when NotProton is < 1.3.0")
+        }
+        let outdatedInstall = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertFalse(outdatedInstall.succeeded)
+        XCTAssertTrue(outdatedInstall.message.contains("Update NotProton to 1.3.0+"), outdatedInstall.message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: strategy.installedConfURL(for: pluginConfig).path))
+
+        // 3. Provision supported NotProton 1.3.0 with a pre-existing third-party plugin
+        try Data("1.3.0\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
         let thirdPartyConf = pluginsDir.appendingPathComponent("40-unreal-video.conf")
         try Data("[NOTPROTON_UNREAL_VIDEO]\nlabel = Third party\n".utf8).write(to: thirdPartyConf)
 
@@ -347,5 +360,73 @@ final class FixStrategiesTests: XCTestCase {
         let afterRestore = await strategy.status(for: manifest, installation: install)
         XCTAssertEqual(afterRestore, .notInstalled)
         XCTAssertTrue(FileManager.default.fileExists(atPath: thirdPartyConf.path))
+    }
+
+    func testDualForwarderAndDropInPayloadsLifecycle() async throws {
+        let stockSteam = Data("STOCK-AOT3-STEAM-API64".utf8)
+        let stockAgs = Data("STOCK-AOT3-AMD-AGS".utf8)
+        let proxySteam = Data("ATHENA-AOT3-PROXY".utf8)
+        let proxyAgs = Data("KATANA-VIDEO-BRIDGE".utf8)
+        let readerDll = Data("MGVF-ASF-READER".utf8)
+        let readerLic = Data("FFMPEG-LGPL-NOTICE".utf8)
+        let markerTxt = Data("Ask the fix's own reader before the engine's decoder.\n".utf8)
+
+        try stockSteam.write(to: gameDir.appendingPathComponent("steam_api64.dll"))
+        try stockAgs.write(to: gameDir.appendingPathComponent("amd_ags_x64.dll"))
+        try proxySteam.write(to: runtimeDir.appendingPathComponent("steam_api64-aot3.dll"))
+        try proxyAgs.write(to: runtimeDir.appendingPathComponent("amd_ags_x64-katana.dll"))
+        try readerDll.write(to: runtimeDir.appendingPathComponent("mgvf-asf-reader.dll"))
+        try readerLic.write(to: runtimeDir.appendingPathComponent("mgvf-asf-reader-LICENCES.md"))
+        try markerTxt.write(to: runtimeDir.appendingPathComponent("mgvf-own-decoder-first.txt"))
+
+        let manifest = GameManifest(
+            id: "attack-on-titan-3-demo",
+            title: "A.O.T. 3 DEMO",
+            steamAppId: 4517540,
+            executable: "AOT3_Demo.exe",
+            supportTier: .verified,
+            graphicsBackend: "D3DMetal 4 (Katana Engine · D3D12)",
+            summary: "Test AOT3 dual forwarder + drop-in companion files",
+            strategy: .declarative,
+            payloads: [
+                FilePayload(source: "steam_api64-aot3.dll", destination: "steam_api64.dll", forwardOriginalTo: "steam_api64_real.dll"),
+                FilePayload(source: "amd_ags_x64-katana.dll", destination: "amd_ags_x64.dll", forwardOriginalTo: "amd_ags_x64_real.dll"),
+                FilePayload(source: "mgvf-asf-reader.dll", destination: "mgvf-asf-reader.dll"),
+                FilePayload(source: "mgvf-asf-reader-LICENCES.md", destination: "mgvf-asf-reader-LICENCES.md"),
+                FilePayload(source: "mgvf-own-decoder-first.txt", destination: "mgvf-own-decoder-first.txt"),
+            ]
+        )
+        try manifest.validate()
+
+        let install = InstalledGame(steamAppId: 4517540, name: manifest.title, installDirectory: gameDir)
+        let fs = LocalFileSystem()
+        let strategy = DeclarativeManifestStrategy(runtimeDirectory: runtimeDir, fs: fs)
+
+        let preStatus = await strategy.status(for: manifest, installation: install)
+        XCTAssertEqual(preStatus, .notInstalled)
+
+        let installRes = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertTrue(installRes.succeeded, installRes.message)
+        let postInstall = await strategy.status(for: manifest, installation: install)
+        XCTAssertEqual(postInstall, .installed)
+        XCTAssertEqual(try Data(contentsOf: gameDir.appendingPathComponent("steam_api64.dll")), proxySteam)
+        XCTAssertEqual(try Data(contentsOf: gameDir.appendingPathComponent("steam_api64_real.dll")), stockSteam)
+        XCTAssertEqual(try Data(contentsOf: gameDir.appendingPathComponent("amd_ags_x64.dll")), proxyAgs)
+        XCTAssertEqual(try Data(contentsOf: gameDir.appendingPathComponent("amd_ags_x64_real.dll")), stockAgs)
+        XCTAssertTrue(fs.fileExists(at: gameDir.appendingPathComponent("mgvf-asf-reader.dll")))
+        XCTAssertTrue(fs.fileExists(at: gameDir.appendingPathComponent("mgvf-asf-reader-LICENCES.md")))
+        XCTAssertTrue(fs.fileExists(at: gameDir.appendingPathComponent("mgvf-own-decoder-first.txt")))
+
+        let restoreRes = await strategy.restore(manifest: manifest, installation: install)
+        XCTAssertTrue(restoreRes.succeeded, restoreRes.message)
+        let postRestore = await strategy.status(for: manifest, installation: install)
+        XCTAssertEqual(postRestore, .notInstalled)
+        XCTAssertEqual(try Data(contentsOf: gameDir.appendingPathComponent("steam_api64.dll")), stockSteam)
+        XCTAssertEqual(try Data(contentsOf: gameDir.appendingPathComponent("amd_ags_x64.dll")), stockAgs)
+        XCTAssertFalse(fs.fileExists(at: gameDir.appendingPathComponent("steam_api64_real.dll")))
+        XCTAssertFalse(fs.fileExists(at: gameDir.appendingPathComponent("amd_ags_x64_real.dll")))
+        XCTAssertFalse(fs.fileExists(at: gameDir.appendingPathComponent("mgvf-asf-reader.dll")))
+        XCTAssertFalse(fs.fileExists(at: gameDir.appendingPathComponent("mgvf-asf-reader-LICENCES.md")))
+        XCTAssertFalse(fs.fileExists(at: gameDir.appendingPathComponent("mgvf-own-decoder-first.txt")))
     }
 }

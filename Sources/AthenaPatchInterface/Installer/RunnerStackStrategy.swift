@@ -66,17 +66,12 @@ public struct RunnerStackStrategy: FixStrategy {
         home.appendingPathComponent("Library/Application Support/notproton/launchers", isDirectory: true)
     }
 
-    public static func defaultDarwinUserCacheDirectory() -> URL? {
-        #if canImport(Darwin)
-        let len = confstr(_CS_DARWIN_USER_CACHE_DIR, nil, 0)
-        guard len > 1 else { return nil }
-        var buf = [CChar](repeating: 0, count: len)
-        guard confstr(_CS_DARWIN_USER_CACHE_DIR, &buf, len) > 0 else { return nil }
-        let path = String(cString: buf)
-        return URL(fileURLWithPath: path, isDirectory: true)
-        #else
-        return nil
-        #endif
+    /// Where MoltenVK's shader cache lives for `home`. A scratch home gets its own folder, so the
+    /// real cache is never read or written. See `AthenaIdentity.darwinUserCacheDirectory(home:)`.
+    public static func defaultDarwinUserCacheDirectory(
+        home: URL = AthenaIdentity.homeDirectory()
+    ) -> URL? {
+        AthenaIdentity.darwinUserCacheDirectory(home: home)
     }
 
     public static func defaultIsProcessRunning(pattern: String) -> Bool {

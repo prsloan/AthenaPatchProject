@@ -5,17 +5,40 @@
 import Foundation
 
 public enum AthenaHookStatus: Equatable, Sendable {
+    /// NotProton is not installed, or its `plugin-host.dylib` is gone, so no plugin can load.
     case notProtonMissing
+    /// NotProton is older than `NotProtonRequirement.minimumVersion`. `hookInstalled` says whether
+    /// `athena-engine.dylib` is nevertheless in place and loadable (a plugin host is present), as on
+    /// a NotProton development build that still reports the previous version.
+    case notProtonOutdated(installedVersion: String, hookInstalled: Bool)
     case sourceMissing(expectedPath: String)
     case notInstalled(legacyMGFActive: Bool)
     case updateAvailable(installedPrefix: String?, availablePrefix: String, confNeedsUpdate: Bool)
     case upToDate(sha256Prefix: String)
+
+    /// Whether `athena-engine.dylib` is in NotProton's plugins folder, whether or not it is current.
+    ///
+    /// Frontends and services both use this to choose between Athena's activation token and the
+    /// legacy MacGameFix one, so the line a frontend shows is the line that gets written.
+    public var isInstalled: Bool {
+        switch self {
+        case .upToDate, .updateAvailable:
+            return true
+        case .notProtonOutdated(_, let hookInstalled):
+            return hookInstalled
+        case .notProtonMissing, .sourceMissing, .notInstalled:
+            return false
+        }
+    }
 }
 
 public struct AthenaHookManager: Sendable {
     public static let dylibName = "athena-engine.dylib"
     public static let confName = "athena.conf"
     public static let envToken = "NOTPROTON_ATHENA_ENGINE"
+    /// MacGameFix's engine hook and its activation token, which Athena still recognises when installed.
+    public static let legacyDylibName = "mgf-engine.dylib"
+    public static let legacyEnvToken = "NOTPROTON_MGF_ENGINE"
 
     /// Early FEX / Wine / Windows PE DLL (DXVK, vkd3d-proton) variables read before `npload.so`
     /// loads `athena-engine.dylib` on FEX runners (Windows PE DLLs read Wine's PEB snapshot of
@@ -69,7 +92,7 @@ public struct AthenaHookManager: Sendable {
     }
 
     public var notProtonDirectory: URL {
-        home.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        NotProtonRequirement.notProtonDirectory(home: home)
     }
 
     public var pluginsDirectory: URL {
@@ -91,7 +114,7 @@ public struct AthenaHookManager: Sendable {
             let cached = fallback.appendingPathComponent(Self.dylibName)
             if fs.fileExists(at: cached) { return cached }
         }
-        let legacy = runtimeBuildDirectory.appendingPathComponent("mgf-engine.dylib")
+        let legacy = runtimeBuildDirectory.appendingPathComponent(Self.legacyDylibName)
         if fs.fileExists(at: legacy) { return legacy }
         return primary
     }
@@ -116,9 +139,19 @@ public struct AthenaHookManager: Sendable {
     }
 
     public func status() -> AthenaHookStatus {
-        let pluginHost = notProtonDirectory.appendingPathComponent("plugin-host.dylib")
-        guard fs.directoryExists(at: notProtonDirectory) && fs.fileExists(at: pluginHost) else {
+        let notProton = NotProtonRequirement.probe(home: home, fs: fs)
+        switch notProton.status {
+        case .notInstalled, .pluginHostMissing:
             return .notProtonMissing
+        case .outdated(let installed):
+            // Still report the hook, so the activation token frontends show and write stays the
+            // one that works on this Mac.
+            return .notProtonOutdated(
+                installedVersion: installed,
+                hookInstalled: notProton.pluginHostPresent && fs.fileExists(at: installedDylibURL)
+            )
+        case .supported, .unverified:
+            break
         }
 
         let dylibInstalled = fs.fileExists(at: installedDylibURL)
@@ -130,7 +163,7 @@ public struct AthenaHookManager: Sendable {
             if !srcExists {
                 return .sourceMissing(expectedPath: srcURL.path)
             }
-            let legacyPresent = fs.fileExists(at: pluginsDirectory.appendingPathComponent("mgf-engine.dylib"))
+            let legacyPresent = fs.fileExists(at: pluginsDirectory.appendingPathComponent(Self.legacyDylibName))
             return .notInstalled(legacyMGFActive: legacyPresent)
         }
 
@@ -160,12 +193,8 @@ public struct AthenaHookManager: Sendable {
     /// Atomically installs or updates `athena-engine.dylib` and `athena.conf` in NotProton's plugins folder.
     /// Never modifies or deletes third-party plugins (such as MacGameFix's `mgf-engine.dylib` / `mgf-shared.conf`).
     public func installOrUpdate() throws -> FixOperationResult {
-        let pluginHost = notProtonDirectory.appendingPathComponent("plugin-host.dylib")
-        guard fs.directoryExists(at: notProtonDirectory) && fs.fileExists(at: pluginHost) else {
-            return FixOperationResult(
-                succeeded: false,
-                message: "NotProton plugin-host.dylib was not found in \(notProtonDirectory.path). Install NotProton first."
-            )
+        if let failure = NotProtonRequirement.probe(home: home, fs: fs).failureMessage {
+            return FixOperationResult(succeeded: false, message: failure)
         }
 
         let srcURL = builtDylibURL
@@ -187,6 +216,19 @@ public struct AthenaHookManager: Sendable {
             succeeded: true,
             message: "Installed \(Self.dylibName) (\(hashPrefix)) and registered \(Self.confName) in NotProton."
         )
+    }
+
+    /// A caution to show after saving a change for `manifest`, when its fix relies on NotProton
+    /// plugins and NotProton is missing, broken or older than `NotProtonRequirement.minimumVersion`.
+    /// `nil` when the game does not rely on plugins or NotProton is usable.
+    public func notProtonPluginWarning(for manifest: GameManifest) -> String? {
+        manifest.reliesOnNotProtonPlugins ? notProtonPluginWarning(subject: manifest.title) : nil
+    }
+
+    /// The same caution for a change that always relies on NotProton plugins, whatever the game:
+    /// an `.env` profile is only ever applied by the runtime hook.
+    public func notProtonPluginWarning(subject: String) -> String? {
+        NotProtonRequirement.probe(home: home, fs: fs).pluginDependencyWarning(subject: subject)
     }
 
     public func installedProfileConfURL(for appId: UInt32) -> URL {
@@ -229,11 +271,13 @@ public struct AthenaHookManager: Sendable {
         return lines.joined(separator: "\n") + "\n"
     }
 
-    /// Writes or updates `plugins/athena-<appId>.conf` if NotProton is installed on this Mac.
-    /// No-op when NotProton is not installed so headless/test setups remain clean.
+    /// Writes or updates `plugins/athena-<appId>.conf` if a usable NotProton is installed on this Mac.
+    /// No-op when NotProton is missing or older than `NotProtonRequirement.minimumVersion`: headless
+    /// and test setups stay clean, and an older NotProton would refuse the descriptor's `group` key.
+    /// The readiness check and `installOrUpdate()` are what tell the user to update.
     public func syncGameProfilePluginConf(for manifest: GameManifest, profile: GameProfile) throws {
         guard let appId = manifest.steamAppId, manifest.strategy == .runnerStack else { return }
-        guard fs.directoryExists(at: notProtonDirectory) else { return }
+        guard NotProtonRequirement.probe(home: home, fs: fs).failureMessage == nil else { return }
         try fs.createDirectory(at: pluginsDirectory)
         let content = Self.renderGameProfileConf(for: manifest, profile: profile)
         try fs.writeDataAtomically(Data(content.utf8), to: installedProfileConfURL(for: appId))

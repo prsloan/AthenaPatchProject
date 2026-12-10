@@ -6,7 +6,9 @@
 
 > **An open-source patching interface and macOS client for Windows games on Apple Silicon.**
 
-**Athena Patch Project** makes running Windows Steam games on Apple Silicon (via CrossOver, D3DMetal, and Wine/NotProton) clean, reversible, and low-friction — without pasting fragile walls of environment variables into Steam Launch Options or quitting Steam every time you tweak a setting.
+**Athena Patch Project** makes running Windows Steam games on Apple Silicon (via CrossOver, D3DMetal, and Wine/[NotProton](https://github.com/NotProtonNot/NotProton) **1.3.0+**) clean, reversible, and low-friction — without pasting fragile walls of environment variables into Steam Launch Options or quitting Steam every time you tweak a setting.
+
+> **Requirement:** Athena Patch integrates with Steam through NotProton's plugin interface (`plugin-host.dylib`) and requires **NotProton 1.3.0 or newer**.
 
 ## Why make another patching tool?
 
@@ -47,7 +49,7 @@ AthenaPatchProject/
 │   ├── common/profile_loader.h        # Stack-only C .env loader for dyld constructors
 │   ├── d3d12-proxy/                   # D3D12 proxy C sources (Forza Horizon 6, Forza Horizon 5)
 │   ├── engine-hooks/                  # Native Wine/dyld hook C sources (built as athena-engine.dylib)
-│   ├── proxies/                       # Windows proxy DLL sources (resampledmo audio resampler)
+│   ├── proxies/                       # Windows proxy DLL sources (aot3, buckshot, katana-video-bridge, resampledmo)
 │   ├── msfs2024/                      # MSFS 2024 runner stack patches, tools, and pinned checksums
 │   └── tests/                         # Native ASan/UBSan tests, dyld E2E tests, & Wine PE mock-COM tests
 ├── assets/                            # App icon and logo SVG sources

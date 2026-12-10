@@ -198,7 +198,8 @@ public struct AthenaServices: Sendable {
         let runnerStack = RunnerStackStrategy(
             runtimeDirectory: runtimeDir,
             fallbackRuntimeDirectory: cacheDir,
-            notProtonLaunchersDirectory: RunnerStackStrategy.defaultNotProtonLaunchersDirectory(home: home)
+            notProtonLaunchersDirectory: RunnerStackStrategy.defaultNotProtonLaunchersDirectory(home: home),
+            darwinUserCacheDirectory: RunnerStackStrategy.defaultDarwinUserCacheDirectory(home: home)
         )
         let coordinator = InstallCoordinator(strategies: [
             .declarative: DeclarativeManifestStrategy(
@@ -320,6 +321,31 @@ public struct AthenaServices: Sendable {
             try steamConfig.setCompatTool(targetTool, for: appId)
         }
         return status
+    }
+
+    /// Whether Steam's Launch Options hold `manifest`'s minimal pre-Wine tokens and activate the
+    /// runtime hook.
+    ///
+    /// Reads `localconfig.vdf` and hashes the installed hook, so call it off the main thread.
+    public func launchOptionsReport(for manifest: GameManifest) -> LaunchOptionsReport {
+        steamConfig.launchOptionsReport(for: manifest, useAthenaHook: hookManager.status().isInstalled)
+    }
+
+    /// Adds `manifest`'s minimal pre-Wine tokens to Steam's Launch Options, keeping the user's own
+    /// tokens and arguments.
+    ///
+    /// - Returns: The line Steam now holds.
+    /// - Throws: `SteamConfigError.steamIsRunning` if Steam is open.
+    @discardableResult
+    public func applyMinimalLaunchOptions(for manifest: GameManifest) throws -> String {
+        guard let appId = manifest.steamAppId else {
+            throw AthenaServicesError.missingSteamAppId(gameId: manifest.id)
+        }
+        let minimalLine = SteamConfigManager.minimalLaunchOptions(
+            for: manifest,
+            useAthenaHook: hookManager.status().isInstalled
+        )
+        return try steamConfig.applyMinimalLaunchOptions(minimalLine, for: appId)
     }
 
     /// Registers the opt-in daily background update check, run by whichever `athena-patch` executable

@@ -29,12 +29,7 @@ struct CompatToolCard: View {
                         .foregroundStyle(AthenaTheme.muted)
                 }
                 Spacer()
-                Text("Configured")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(AthenaTheme.emerald)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(AthenaTheme.emerald.opacity(0.16)))
+                ConfiguredBadge()
             }
             .athenaCard()
 
@@ -52,16 +47,9 @@ struct CompatToolCard: View {
                             .foregroundStyle(AthenaTheme.amber)
                     }
                     Spacer()
-                    Button {
+                    ConfigureInSteamButton(isDisabled: viewModel.isBusy) {
                         Task { await viewModel.applyRecommendedCompatTool(for: entry) }
-                    } label: {
-                        Label("Configure in Steam", systemImage: "wand.and.stars")
-                            .font(.caption.weight(.semibold))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AthenaTheme.gold)
-                    .foregroundStyle(.black)
-                    .disabled(viewModel.isBusy)
                 }
                 Text("\(reason) (Quit Steam first so Steam doesn't overwrite config.vdf on exit.)")
                     .font(.caption)
@@ -117,5 +105,82 @@ struct LaunchOptionsMigrationCard: View {
                 .foregroundStyle(AthenaTheme.muted)
         }
         .athenaCard(elevated: true)
+    }
+}
+
+/// Shows the one line Steam Launch Options must hold, whether Steam already holds it, and offers to add it.
+struct MinimalLaunchOptionsCard: View {
+    let entry: LibraryEntry
+    let launchLine: String
+    let viewModel: AthenaClientViewModel
+
+    var body: some View {
+        // `nil` until Steam's config has been read; the card then shows the line without judging it.
+        let status = viewModel.detailSnapshot(for: entry).launchOptionsReport?.status
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                statusIcon(for: status)
+                Text("Minimal Steam Launch Options (One-Time)")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Spacer()
+                switch status {
+                case .configured?:
+                    ConfiguredBadge()
+                case .missingTokens?:
+                    ConfigureInSteamButton(isDisabled: viewModel.isBusy) {
+                        Task { await viewModel.applyMinimalLaunchOptions(for: entry) }
+                    }
+                case .notRequired?, nil:
+                    EmptyView()
+                }
+                Button {
+                    viewModel.copyToClipboard(launchLine, label: "Steam Launch Options")
+                } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+            }
+            Text(caption(for: status))
+                .font(.caption)
+                .foregroundStyle(AthenaTheme.muted)
+            Text(launchLine)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(AthenaTheme.canvas)
+                )
+        }
+        .athenaCard()
+    }
+
+    @ViewBuilder
+    private func statusIcon(for status: LaunchOptionsStatus?) -> some View {
+        switch status {
+        case .configured?:
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(AthenaTheme.emerald)
+        case .missingTokens?:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(AthenaTheme.amber)
+        case .notRequired?, nil:
+            EmptyView()
+        }
+    }
+
+    private func caption(for status: LaunchOptionsStatus?) -> String {
+        switch status {
+        case .configured?:
+            return "Steam Launch Options include all required pre-Wine runner/overlay tokens; all GPU, D3DMetal, HUD, and proxy variables live in your Athena Patch .env profile."
+        case .missingTokens(_, _, let missing)?:
+            return "Steam Launch Options are missing \(missing.joined(separator: " ")). NotProton reads these before Wine starts, so they cannot come from the .env profile. Click Configure in Steam (quit Steam first), or paste the line below into Steam → Properties → Launch Options."
+        case .notRequired?, nil:
+            return "Only pre-Wine runner/overlay tokens stay in Steam; all GPU, D3DMetal, HUD, and proxy variables live in your Athena Patch .env profile."
+        }
     }
 }

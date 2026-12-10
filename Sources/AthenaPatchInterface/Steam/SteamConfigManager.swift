@@ -32,6 +32,24 @@ public struct LaunchOptionsMigrationResult: Equatable, Sendable {
     public let localConfigPath: String
 }
 
+public enum LaunchOptionsStatus: Equatable, Sendable {
+    /// Manifest declares no pre-Wine Launch Options tokens.
+    case notRequired
+    /// Steam's Launch Options already contain all required pre-Wine tokens.
+    case configured(current: String, recommended: String)
+    /// Steam's Launch Options are missing one or more required pre-Wine tokens.
+    case missingTokens(current: String?, recommended: String, missing: [String])
+}
+
+/// What Steam's Launch Options for one game currently provide.
+public struct LaunchOptionsReport: Equatable, Sendable {
+    /// Whether the manifest's minimal pre-Wine tokens are present.
+    public let status: LaunchOptionsStatus
+    /// Whether the line makes NotProton load the Athena runtime hook (or the legacy MacGameFix one).
+    /// Without it, `.env` profiles and toggles such as the Metal HUD have no effect in-game.
+    public let activatesRuntimeHook: Bool
+}
+
 public enum SteamConfigError: Error, Equatable, Sendable, LocalizedError {
     case steamIsRunning
     case configFileMissing(String)
@@ -52,8 +70,10 @@ public enum SteamConfigError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
-/// Manages Steam's `CompatToolMapping` (`config/config.vdf`) and legacy `LaunchOptions` migration
-/// (`userdata/<id>/config/localconfig.vdf`). All host dependencies are injectable for full testability.
+/// Manages Steam's `CompatToolMapping` (`config/config.vdf`) and per-game `LaunchOptions`
+/// (`userdata/<id>/config/localconfig.vdf`): the minimal pre-Wine line a game needs, and the migration
+/// of legacy in-process variables into its `.env` profile. All host dependencies are injectable for
+/// full testability.
 public struct SteamConfigManager: Sendable {
     private let steamRoot: URL
     private let fs: FileSystemProtocol
@@ -117,8 +137,8 @@ public struct SteamConfigManager: Sendable {
                 tokens.append("\(perGameToken)=1")
             }
         }
-        if env["NOTPROTON_MGF_ENGINE"] == "1" || env[AthenaHookManager.envToken] == "1" {
-            tokens.append(useAthenaHook ? "\(AthenaHookManager.envToken)=1" : "NOTPROTON_MGF_ENGINE=1")
+        if env[AthenaHookManager.legacyEnvToken] == "1" || env[AthenaHookManager.envToken] == "1" {
+            tokens.append(runtimeHookActivationToken(useAthenaHook: useAthenaHook))
         }
         if env["NOTPROTON_ROSETTA_TRAP_BOOST"] == "1" {
             tokens.append("NOTPROTON_ROSETTA_TRAP_BOOST=1")
@@ -129,6 +149,16 @@ public struct SteamConfigManager: Sendable {
 
     /// Steam's placeholder for the game's own command line inside Launch Options.
     public static let launchCommandPlaceholder = "%command%"
+
+    /// The Launch Options token that makes NotProton load the runtime hook: Athena's own when
+    /// `athena-engine.dylib` is installed, otherwise the legacy MacGameFix one.
+    public static func runtimeHookActivationToken(useAthenaHook: Bool) -> String {
+        useAthenaHook ? athenaHookActivationToken : legacyHookActivationToken
+    }
+
+    private static let athenaHookActivationToken = "\(AthenaHookManager.envToken)=1"
+    private static let legacyHookActivationToken = "\(AthenaHookManager.legacyEnvToken)=1"
+    private static let launchOptionsKey = "LaunchOptions"
 
     public init(
         steamRoot: URL = AthenaIdentity.homeDirectory()
@@ -243,14 +273,155 @@ public struct SteamConfigManager: Sendable {
             toolName: toolName
         )
 
-        let backupURL = URL(fileURLWithPath: configVDFURL.path + ".athena-backup")
-        if !fs.fileExists(at: backupURL) {
-            try fs.copyItem(from: configVDFURL, to: backupURL)
+        try writeKeepingFirstBackup(updatedText, to: configVDFURL)
+    }
+
+    // MARK: - Minimal Steam Launch Options
+
+    /// One game's `LaunchOptions` entry as found in a `localconfig.vdf`.
+    private struct LocatedLaunchOptions {
+        let localConfigURL: URL
+        let text: String
+        let appBlockRange: Range<String.Index>
+        /// `""` when the key is present but empty; `nil` when the app block has no `LaunchOptions` key.
+        let rawValue: String?
+    }
+
+    /// Finds the first `localconfig.vdf` holding a block for `appId`, or `nil` when none does.
+    private func locateLaunchOptions(for appId: UInt32) -> LocatedLaunchOptions? {
+        for url in localConfigFiles() {
+            guard let text = readText(at: url),
+                  let appBlockRange = Self.findAppBlockBodyRange(appId: appId, in: text) else {
+                continue
+            }
+            return LocatedLaunchOptions(
+                localConfigURL: url,
+                text: text,
+                appBlockRange: appBlockRange,
+                rawValue: Self.extractKeyValue(key: Self.launchOptionsKey, in: String(text[appBlockRange]))
+            )
         }
-        guard let data = updatedText.data(using: .utf8) else {
-            throw SteamConfigError.sectionNotFound("UTF-8 encoding failed")
+        return nil
+    }
+
+    /// Reports whether Steam's `LaunchOptions` hold `manifest`'s minimal pre-Wine tokens and whether
+    /// they activate the runtime hook, reading `localconfig.vdf` once.
+    public func launchOptionsReport(for manifest: GameManifest, useAthenaHook: Bool = false) -> LaunchOptionsReport {
+        guard let appId = manifest.steamAppId else {
+            return LaunchOptionsReport(status: .notRequired, activatesRuntimeHook: false)
         }
-        try fs.writeDataAtomically(data, to: configVDFURL)
+        let current = locateLaunchOptions(for: appId)?.rawValue
+        let currentTokens = Self.tokenizeShellLine(current ?? "")
+        return LaunchOptionsReport(
+            status: Self.launchOptionsStatus(
+                minimalLine: Self.minimalLaunchOptions(for: manifest, useAthenaHook: useAthenaHook),
+                current: current,
+                currentTokens: currentTokens,
+                appId: appId
+            ),
+            activatesRuntimeHook: currentTokens.contains { Self.activatesRuntimeHook($0, appId: appId) }
+        )
+    }
+
+    /// Adds the tokens of `minimalLine` that Steam's `LaunchOptions` for `appId` lack, keeping the
+    /// user's own tokens and arguments. Refuses if Steam is running; preserves a `.athena-backup`
+    /// on first write and writes atomically.
+    ///
+    /// - Parameter minimalLine: The line from `minimalLaunchOptions(for:useAthenaHook:)`.
+    /// - Returns: The line Steam now holds.
+    @discardableResult
+    public func applyMinimalLaunchOptions(_ minimalLine: String, for appId: UInt32) throws -> String {
+        if steamRunningCheck() {
+            throw SteamConfigError.steamIsRunning
+        }
+        guard minimalLine != Self.launchCommandPlaceholder else { return minimalLine }
+        guard let located = locateLaunchOptions(for: appId) else {
+            throw SteamConfigError.appEntryNotFound(appId)
+        }
+
+        let current = (located.rawValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentTokens = Self.tokenizeShellLine(current)
+        let missing = Self.missingLaunchTokens(from: minimalLine, in: currentTokens, appId: appId)
+        if missing.isEmpty {
+            return current
+        }
+        let mergedLine = current.isEmpty
+            ? minimalLine
+            : Self.insertingLaunchTokens(missing, beforeCommandIn: currentTokens)
+
+        let updatedText = Self.upsertKeyValue(
+            key: Self.launchOptionsKey,
+            newValue: mergedLine,
+            within: located.appBlockRange,
+            of: located.text
+        )
+        try writeKeepingFirstBackup(updatedText, to: located.localConfigURL)
+        return mergedLine
+    }
+
+    private static func launchOptionsStatus(
+        minimalLine: String,
+        current: String?,
+        currentTokens: [String],
+        appId: UInt32
+    ) -> LaunchOptionsStatus {
+        guard minimalLine != launchCommandPlaceholder else { return .notRequired }
+        let missing = missingLaunchTokens(from: minimalLine, in: currentTokens, appId: appId)
+        if missing.isEmpty, let current, !current.isEmpty {
+            return .configured(current: current, recommended: minimalLine)
+        }
+        return .missingTokens(current: current, recommended: minimalLine, missing: missing)
+    }
+
+    /// The tokens of `minimalLine` that `currentTokens` do not already provide (`%command%` aside).
+    private static func missingLaunchTokens(
+        from minimalLine: String,
+        in currentTokens: [String],
+        appId: UInt32
+    ) -> [String] {
+        tokenizeShellLine(minimalLine).filter { required in
+            required != launchCommandPlaceholder
+                && !launchToken(required, isSatisfiedBy: currentTokens, appId: appId)
+        }
+    }
+
+    /// Places `missing` just before `%command%`, or leads with them and appends `%command%` when
+    /// the line has none.
+    private static func insertingLaunchTokens(_ missing: [String], beforeCommandIn currentTokens: [String]) -> String {
+        var tokens = currentTokens
+        if let commandIndex = tokens.firstIndex(of: launchCommandPlaceholder) {
+            tokens.insert(contentsOf: missing, at: commandIndex)
+        } else {
+            tokens.insert(contentsOf: missing, at: 0)
+            tokens.append(launchCommandPlaceholder)
+        }
+        return tokens.joined(separator: " ")
+    }
+
+    private static func launchToken(_ required: String, isSatisfiedBy existing: [String], appId: UInt32) -> Bool {
+        if existing.contains(required) { return true }
+        // Accept either "" or '' quoting for empty-string tokens such as STEAM_DYLD_INSERT_LIBRARIES="".
+        if required.hasSuffix("=\"\"") {
+            let keyAndEquals = String(required.dropLast(2))
+            if existing.contains(keyAndEquals + "''") { return true }
+        }
+        // Either engine token is met by any equivalent activation of the Athena or MacGameFix hook.
+        if required == athenaHookActivationToken || required == legacyHookActivationToken {
+            return existing.contains { activatesRuntimeHook($0, appId: appId) }
+        }
+        return false
+    }
+
+    /// Whether `token` makes NotProton load the Athena runtime hook, or the legacy MacGameFix one,
+    /// for `appId`.
+    private static func activatesRuntimeHook(_ token: String, appId: UInt32) -> Bool {
+        if token == athenaHookActivationToken
+            || token == legacyHookActivationToken
+            || token == "\(AthenaHookManager.profileConfToken(for: appId))=1" {
+            return true
+        }
+        return token.hasPrefix("NOTPROTON_PLUGIN_LIBS=")
+            && (token.contains(AthenaHookManager.dylibName) || token.contains(AthenaHookManager.legacyDylibName))
     }
 
     // MARK: - Legacy Steam Launch Options Inspection & Migration
@@ -261,7 +432,7 @@ public struct SteamConfigManager: Sendable {
         for url in localConfigFiles() {
             guard let text = readText(at: url),
                   let appRange = Self.findAppBlockBodyRange(appId: appId, in: text),
-                  let raw = Self.extractKeyValue(key: "LaunchOptions", in: String(text[appRange])),
+                  let raw = Self.extractKeyValue(key: Self.launchOptionsKey, in: String(text[appRange])),
                   !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 continue
             }
@@ -321,7 +492,7 @@ public struct SteamConfigManager: Sendable {
         guard let text = readText(at: inspection.localConfigURL),
               let appRange = Self.findAppBlockBodyRange(appId: appId, in: text),
               let updated = Self.replaceKeyValue(
-                key: "LaunchOptions",
+                key: Self.launchOptionsKey,
                 newValue: finalLaunchOptions,
                 within: appRange,
                 of: text
@@ -329,14 +500,7 @@ public struct SteamConfigManager: Sendable {
             throw SteamConfigError.appEntryNotFound(appId)
         }
 
-        let backupURL = URL(fileURLWithPath: inspection.localConfigURL.path + ".athena-backup")
-        if !fs.fileExists(at: backupURL) {
-            try fs.copyItem(from: inspection.localConfigURL, to: backupURL)
-        }
-        guard let data = updated.data(using: .utf8) else {
-            throw SteamConfigError.sectionNotFound("UTF-8 encoding failed")
-        }
-        try fs.writeDataAtomically(data, to: inspection.localConfigURL)
+        try writeKeepingFirstBackup(updated, to: inspection.localConfigURL)
 
         return LaunchOptionsMigrationResult(
             importedKeys: inspection.migratableEnv.keys.sorted(),
@@ -362,6 +526,16 @@ public struct SteamConfigManager: Sendable {
     private func readText(at url: URL) -> String? {
         guard let data = try? fs.readData(at: url) else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+
+    /// Saves `text` to `url` atomically, first keeping the file Steam wrote as `<name>.athena-backup`
+    /// unless an earlier write already did.
+    private func writeKeepingFirstBackup(_ text: String, to url: URL) throws {
+        let backupURL = URL(fileURLWithPath: url.path + ".athena-backup")
+        if !fs.fileExists(at: backupURL) {
+            try fs.copyItem(from: url, to: backupURL)
+        }
+        try fs.writeDataAtomically(Data(text.utf8), to: url)
     }
 
     /// Simple glob matching supporting `*` wildcards (case-insensitive).
@@ -585,6 +759,28 @@ public struct SteamConfigManager: Sendable {
         copy.replaceSubrange(absStart..<absEnd, with: escapeVDF(newValue))
         return copy
     }
+
+    /// Replaces `key`'s value inside the block body at `range`, or appends the key to that block
+    /// when it has none.
+    private static func upsertKeyValue(
+        key: String,
+        newValue: String,
+        within range: Range<String.Index>,
+        of text: String
+    ) -> String {
+        if let replaced = replaceKeyValue(key: key, newValue: newValue, within: range, of: text) {
+            return replaced
+        }
+        var copy = text
+        let insertionPoint = range.upperBound
+        let needsLeadingNewline = !copy[..<insertionPoint].hasSuffix("\n")
+        let line = "\(needsLeadingNewline ? "\n" : "")\(appBlockKeyIndent)\"\(key)\"\t\t\"\(escapeVDF(newValue))\"\n"
+        copy.insert(contentsOf: line, at: insertionPoint)
+        return copy
+    }
+
+    /// Indentation of a key inside `UserLocalConfigStore/Software/Valve/Steam/apps/<appId>`.
+    private static let appBlockKeyIndent = String(repeating: "\t", count: 6)
 
     private static func upsertCompatToolEntry(
         in text: String,
