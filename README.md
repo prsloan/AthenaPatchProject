@@ -12,7 +12,7 @@
 
 Well, this grew out of work helping patch Forza Horizon 6 for the great project [github.com/MathiasKowoll/MacGameFix](https://github.com/MathiasKowoll/MacGameFix). Mainly I wanted to centralize the work I was beginning on MSFS 2024 and keep it useful for work I could do to help contribute elsewhere. As I wanted more control over the design for MSFS (helpers for add-ons, SimConnect, VATSIM, etc.), I realized I needed a space for that to live. Hence this project. MSFS is the focus, but I've ported over many of the fixes MacGameFix has in their project as well for my own convenience. Use this tool, don't use this tool. I've tried to carry engineering principles from my career as a software engineer over into this project. That probably makes it over-engineered. Oh well, it's open-source and done in my spare time.
 
-Why the name? Athena is the goddess of wisdom.
+Why the name? Athena is the goddess of wisdom, and her symbol is an owl. I like Owls.
 
 ## Two-Layer Architecture
 
