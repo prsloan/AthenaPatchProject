@@ -6,7 +6,7 @@
 #   dist/d3d12-fh6.dll, dist/d3d12-fh5.dll   (Windows x86_64 PE via llvm-mingw)
 #   dist/steam_api64-buckshot.dll            (Windows x86_64 PE via llvm-mingw)
 #   dist/resampledmo-x86.dll                 (Windows x86 PE via llvm-mingw)
-#   dist/msfs2024-fex-stack.tar.gz           (only when runtime/build/msfs2024 has been staged)
+#   dist/msfs2024-fex-stack.tar.gz           (MSFS 2024 runner stack; see ATHENA_MSFS2024_STACK)
 #   dist/athena-patch-v<VER>-macos.tar.gz    (headless CLI + games/ manifests)
 #   dist/AthenaPatchClient-v<VER>.zip        (packaged Athena Patch Client.app, CLI embedded)
 #   dist/payloads-manifest.json              (SHA-256 index read by PayloadRepository)
@@ -17,6 +17,16 @@
 #   GITHUB_REPOSITORY        (default: prsloan/AthenaPatchProject)
 #   ATHENA_DIST_DIR          (default: <repo>/dist; the directory is emptied first)
 #   ATHENA_BUILD_NUMBER      (default: <contents of VERSION>; becomes CFBundleVersion)
+#   ATHENA_MSFS2024_STACK    Where msfs2024-fex-stack.tar.gz comes from. The stack is prebuilt and
+#                            cannot be compiled here.
+#                              auto    (default) pack runtime/build/msfs2024 when it is staged,
+#                                      otherwise download the archive pinned in
+#                                      runtime/msfs2024/stack-archive.pin. If that download fails
+#                                      the build continues without the archive.
+#                              pinned  always ship the pinned archive, byte for byte, and fail the
+#                                      build if it cannot be downloaded and verified. Releases use
+#                                      this so a release is never published without the stack.
+#                              skip    leave the archive out.
 #
 # Code signing:
 #   APPLE_SIGNING_IDENTITY   Unset or "-" produces an ad-hoc signature for local use. Set it to a
@@ -45,6 +55,11 @@ REPO="${GITHUB_REPOSITORY:-prsloan/AthenaPatchProject}"
 SIGN_ID="${APPLE_SIGNING_IDENTITY:--}"
 BUILD_NUMBER="${ATHENA_BUILD_NUMBER:-$VERSION}"
 OUT="${ATHENA_DIST_DIR:-$ROOT/dist}"
+MSFS_STACK_MODE="${ATHENA_MSFS2024_STACK:-auto}"
+case "$MSFS_STACK_MODE" in
+    auto|pinned|skip) ;;
+    *) echo "error: ATHENA_MSFS2024_STACK must be auto, pinned or skip (got '$MSFS_STACK_MODE')." >&2; exit 2 ;;
+esac
 ENTITLEMENTS="$ROOT/packaging/macos/AthenaPatchClient.entitlements"
 CLIENT_BUNDLE_ID="com.prsloan.athena-patch-client"
 CLI_BUNDLE_ID="com.prsloan.athena-patch"
@@ -119,13 +134,23 @@ bash "$ROOT/scripts/build-fh6-d3d12.sh" "$OUT/d3d12-fh6.dll"
 bash "$ROOT/scripts/build-fh5-d3d12.sh" "$OUT/d3d12-fh5.dll"
 bash "$ROOT/scripts/build-buckshot-proxy.sh" "$OUT/steam_api64-buckshot.dll"
 bash "$ROOT/scripts/build-resampledmo-proxy.sh" "$OUT/resampledmo-x86.dll"
-if [[ -d "$ROOT/runtime/build/msfs2024" ]]; then
-    echo "Packaging staged MSFS 2024 runner stack -> $OUT/msfs2024-fex-stack.tar.gz"
+MSFS_STACK_ARCHIVE="$OUT/msfs2024-fex-stack.tar.gz"
+if [[ "$MSFS_STACK_MODE" == "skip" ]]; then
+    echo "note: ATHENA_MSFS2024_STACK=skip; this build will NOT contain msfs2024-fex-stack.tar.gz." >&2
+elif [[ "$MSFS_STACK_MODE" == "pinned" ]]; then
+    # A failure here ends the build (set -e): a release must not go out without the stack.
+    bash "$ROOT/scripts/fetch-msfs2024-stack.sh" "$MSFS_STACK_ARCHIVE"
+elif [[ -d "$ROOT/runtime/build/msfs2024" ]]; then
+    echo "Packaging staged MSFS 2024 runner stack -> $MSFS_STACK_ARCHIVE"
     (cd "$ROOT/runtime/build/msfs2024" && shasum -a 256 -c --quiet "$ROOT/runtime/msfs2024/stack-checksums.sha256")
-    tar -czf "$OUT/msfs2024-fex-stack.tar.gz" -C "$ROOT/runtime/build" msfs2024
-else
-    echo "note: runtime/build/msfs2024 is not staged; this release will NOT contain msfs2024-fex-stack.tar.gz." >&2
-    echo "      Run scripts/stage-msfs2024-stack.sh first to include the MSFS 2024 runner stack." >&2
+    # Neutral owner and no macOS metadata, so the archive does not carry the builder's account name.
+    COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 --uname root --gname wheel \
+        -czf "$MSFS_STACK_ARCHIVE" -C "$ROOT/runtime/build" msfs2024
+elif ! bash "$ROOT/scripts/fetch-msfs2024-stack.sh" "$MSFS_STACK_ARCHIVE"; then
+    rm -f "$MSFS_STACK_ARCHIVE"
+    echo "note: the pinned MSFS 2024 runner stack could not be downloaded and runtime/build/msfs2024 is" >&2
+    echo "      not staged; this build will NOT contain msfs2024-fex-stack.tar.gz." >&2
+    echo "      Set ATHENA_MSFS2024_STACK=pinned to make this an error." >&2
 fi
 
 echo "=== [2/5] Building release Swift products (athena-patch + AthenaPatchClient) ==="
