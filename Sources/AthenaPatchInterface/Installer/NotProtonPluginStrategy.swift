@@ -19,15 +19,11 @@ public struct NotProtonPluginStrategy: FixStrategy, Sendable {
     }
 
     public var notProtonDirectory: URL {
-        home.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        NotProtonRequirement.notProtonDirectory(home: home)
     }
 
     public var pluginsDirectory: URL {
         notProtonDirectory.appendingPathComponent("plugins", isDirectory: true)
-    }
-
-    public var pluginHostURL: URL {
-        notProtonDirectory.appendingPathComponent("plugin-host.dylib")
     }
 
     public func installedConfURL(for config: NotProtonPluginConfig) -> URL {
@@ -87,8 +83,7 @@ public struct NotProtonPluginStrategy: FixStrategy, Sendable {
         guard let config = manifest.notProtonPlugin else {
             return .error("Manifest \(manifest.id) is missing its notProtonPlugin configuration.")
         }
-        let npStatus = NotProtonRequirement.evaluate(home: home, fs: fs)
-        if let failure = NotProtonRequirement.failureMessage(for: npStatus, directory: notProtonDirectory) {
+        if let failure = NotProtonRequirement.probe(home: home, fs: fs).failureMessage {
             return .error(failure)
         }
 
@@ -113,8 +108,7 @@ public struct NotProtonPluginStrategy: FixStrategy, Sendable {
                 message: "Manifest \(manifest.id) is missing its notProtonPlugin configuration."
             )
         }
-        let npStatus = NotProtonRequirement.evaluate(home: home, fs: fs)
-        if let failure = NotProtonRequirement.failureMessage(for: npStatus, directory: notProtonDirectory) {
+        if let failure = NotProtonRequirement.probe(home: home, fs: fs).failureMessage {
             return FixOperationResult(succeeded: false, message: failure)
         }
 

@@ -316,13 +316,14 @@ final class FixStrategiesTests: XCTestCase {
         try Data("macho-host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
         try Data("1.2.9\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
         if case .error(let msg) = await strategy.status(for: manifest, installation: install) {
-            XCTAssertTrue(msg.contains("1.3.0"), msg)
+            XCTAssertTrue(msg.contains("Update NotProton to 1.3.0+"), msg)
         } else {
             XCTFail("Expected .error when NotProton is < 1.3.0")
         }
         let outdatedInstall = await strategy.install(manifest: manifest, installation: install)
         XCTAssertFalse(outdatedInstall.succeeded)
-        XCTAssertTrue(outdatedInstall.message.contains("1.3.0"), outdatedInstall.message)
+        XCTAssertTrue(outdatedInstall.message.contains("Update NotProton to 1.3.0+"), outdatedInstall.message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: strategy.installedConfURL(for: pluginConfig).path))
 
         // 3. Provision supported NotProton 1.3.0 with a pre-existing third-party plugin
         try Data("1.3.0\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))

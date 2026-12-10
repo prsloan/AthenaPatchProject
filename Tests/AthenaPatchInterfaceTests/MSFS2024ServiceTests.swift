@@ -39,10 +39,10 @@ final class MSFS2024ServiceTests: XCTestCase {
             isDirectory: true
         )
         try fm.createDirectory(at: appData, withIntermediateDirectories: true)
-        try fm.createDirectory(
-            at: home.appendingPathComponent("Library/Application Support/notproton", isDirectory: true),
-            withIntermediateDirectories: true
-        )
+        let notProton = home.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        try fm.createDirectory(at: notProton, withIntermediateDirectories: true)
+        try Data("host".utf8).write(to: notProton.appendingPathComponent("plugin-host.dylib"))
+        try Data("1.3.0\n".utf8).write(to: notProton.appendingPathComponent("dylib.version"))
         userCfgURL = MSFSUserCfgManager.userCfgURL(for: prefix)
         simConnectXMLURL = appData.appendingPathComponent("SimConnect.xml")
         try Data(Self.sampleUserCfg.utf8).write(to: userCfgURL)

@@ -5,77 +5,125 @@
 
 import Foundation
 
+/// What Athena Patch found in NotProton's support folder, measured against the minimum version.
+///
+/// Only a version that was read *and* compares below the minimum is `.outdated`. A version that
+/// cannot be read or parsed is `.unverified`, never "too old": NotProton built from source installs
+/// `plugin-host.dylib` without writing any version file.
 public enum NotProtonInstallationStatus: Equatable, Sendable {
-    case missing
-    case outdated(installedVersion: String?, minimumVersion: String)
+    /// No NotProton support folder, or nothing recognisable inside it.
+    case notInstalled
+    /// The recorded version is new enough but `plugin-host.dylib` is gone, so the install needs repair.
+    case pluginHostMissing(version: String)
+    /// The recorded version is below the minimum.
+    case outdated(installedVersion: String)
+    /// `plugin-host.dylib` is present but no version could be read. `rawVersion` is the text that
+    /// did not parse, or `nil` when no version file exists. Plugin installs are allowed.
+    case unverified(rawVersion: String?)
     case supported(version: String)
+}
 
-    public var isSupported: Bool {
-        if case .supported = self { return true }
+/// The result of probing one NotProton support folder.
+public struct NotProtonInstallation: Equatable, Sendable {
+    public let directory: URL
+    public let status: NotProtonInstallationStatus
+    /// Whether `plugin-host.dylib` is in `directory`, whatever the version says.
+    public let pluginHostPresent: Bool
+
+    public init(directory: URL, status: NotProtonInstallationStatus, pluginHostPresent: Bool) {
+        self.directory = directory
+        self.status = status
+        self.pluginHostPresent = pluginHostPresent
+    }
+
+    /// Why Athena Patch must not write plugins into this install, with what the user should do
+    /// about it, or `nil` when plugin installs may go ahead (`.supported` and `.unverified`).
+    public var failureMessage: String? {
+        let minimum = NotProtonRequirement.minimumVersion
+        switch status {
+        case .supported, .unverified:
+            return nil
+        case .notInstalled:
+            return "NotProton \(minimum) or newer was not found in \(directory.path). Install NotProton \(minimum)+ first."
+        case .pluginHostMissing(let version):
+            return "NotProton \(version) is installed, but \(NotProtonRequirement.pluginHostFileName) is missing from \(directory.path). Reinstall or repair NotProton from its app."
+        case .outdated(let installed):
+            return "NotProton \(installed) is installed, but Athena Patch requires NotProton \(minimum) or newer for its Steam plugin interface. Update NotProton to \(minimum)+ first."
+        }
+    }
+
+    /// A caution for an install that is allowed but could not be confirmed as new enough.
+    public var warningMessage: String? {
+        guard case .unverified(let rawVersion) = status else { return nil }
+        let minimum = NotProtonRequirement.minimumVersion
+        let found = rawVersion.map { "its version reads \"\($0)\"" } ?? "it has no version file"
+        return "\(NotProtonRequirement.pluginHostFileName) is installed in \(directory.path), but \(found), so Athena Patch cannot confirm it is NotProton \(minimum) or newer. If Athena's plugins do not appear in Steam, update NotProton."
+    }
+}
+
+/// A NotProton version, compared number by number.
+///
+/// Deliberately tolerant: it reads the leading dotted number of whatever NotProton wrote and
+/// ignores the rest, so `v1.3.0`, `1.3`, `1.3.0.1`, `1.3.0-rc.1` and `1.3.0 (abc123)` all parse.
+struct NotProtonVersion: Equatable, Comparable, Sendable, CustomStringConvertible {
+    let components: [Int]
+
+    init(_ components: Int...) {
+        self.components = components
+    }
+
+    /// `nil` unless `raw` starts (after an optional `v`) with dot-separated ASCII numbers.
+    init?(parsing raw: String) {
+        var text = Substring(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+        if text.hasPrefix("v") || text.hasPrefix("V") {
+            text = text.dropFirst()
+        }
+        // Stop at a pre-release (`-rc.1`), build metadata (`+42`) or trailing note (` (abc123)`).
+        let core = text.prefix { $0 != "-" && $0 != "+" && !$0.isWhitespace }
+        let parts = core.split(separator: ".", omittingEmptySubsequences: false)
+        var numbers: [Int] = []
+        for part in parts {
+            guard !part.isEmpty,
+                  part.utf8.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }),
+                  let value = Int(part) else {
+                return nil
+            }
+            numbers.append(value)
+        }
+        guard !numbers.isEmpty else { return nil }
+        components = numbers
+    }
+
+    var description: String {
+        components.map(String.init).joined(separator: ".")
+    }
+
+    static func == (lhs: NotProtonVersion, rhs: NotProtonVersion) -> Bool {
+        !(lhs < rhs) && !(rhs < lhs)
+    }
+
+    /// Missing trailing components count as zero, so `1.3` equals `1.3.0`.
+    static func < (lhs: NotProtonVersion, rhs: NotProtonVersion) -> Bool {
+        for index in 0..<max(lhs.components.count, rhs.components.count) {
+            let left = index < lhs.components.count ? lhs.components[index] : 0
+            let right = index < rhs.components.count ? rhs.components[index] : 0
+            if left != right { return left < right }
+        }
         return false
     }
 }
 
-public struct NotProtonRequirement: Sendable {
-    public static let minimumVersion = "1.3.0"
+public enum NotProtonRequirement {
+    /// The first NotProton release with `plugin-host.dylib` and the plugin fields Athena writes.
+    static let minimum = NotProtonVersion(1, 3, 0)
+    public static let minimumVersion = minimum.description
     public static let releasesURL = "https://github.com/NotProtonNot/NotProton/releases"
     public static let pluginHostFileName = "plugin-host.dylib"
-    public static let dylibVersionFileName = "dylib.version"
-    public static let installBuildFileName = "install-build.json"
+    static let dylibVersionFileName = "dylib.version"
+    static let installBuildFileName = "install-build.json"
 
     private struct InstallBuildRecord: Decodable {
         let version: String?
-    }
-
-    public struct SemanticVersion: Equatable, Comparable, Sendable {
-        public let major: Int
-        public let minor: Int
-        public let patch: Int
-        public let isPrerelease: Bool
-
-        public init(major: Int, minor: Int, patch: Int, isPrerelease: Bool = false) {
-            self.major = major
-            self.minor = minor
-            self.patch = patch
-            self.isPrerelease = isPrerelease
-        }
-
-        public static func < (lhs: SemanticVersion, rhs: SemanticVersion) -> Bool {
-            if lhs.major != rhs.major { return lhs.major < rhs.major }
-            if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
-            if lhs.patch != rhs.patch { return lhs.patch < rhs.patch }
-            return lhs.isPrerelease && !rhs.isPrerelease
-        }
-
-        public static func parse(_ raw: String) -> SemanticVersion? {
-            var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
-                trimmed.removeFirst()
-            }
-            guard !trimmed.isEmpty else { return nil }
-
-            // Strip SemVer build metadata (`+...`) before inspecting pre-release (`-...`).
-            let withoutBuild = trimmed.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? trimmed
-            let preParts = withoutBuild.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
-            let core = String(preParts[0])
-            let isPrerelease = preParts.count > 1 && !preParts[1].isEmpty
-
-            let components = core.split(separator: ".", omittingEmptySubsequences: false)
-            guard (1...3).contains(components.count) else { return nil }
-
-            var nums: [Int] = []
-            nums.reserveCapacity(3)
-            for part in components {
-                guard !part.isEmpty, part.allSatisfy(\.isASCII), part.allSatisfy(\.isNumber),
-                      let value = Int(part) else {
-                    return nil
-                }
-                nums.append(value)
-            }
-            while nums.count < 3 { nums.append(0) }
-
-            return SemanticVersion(major: nums[0], minor: nums[1], patch: nums[2], isPrerelease: isPrerelease)
-        }
     }
 
     public static func notProtonDirectory(home: URL = AthenaIdentity.homeDirectory()) -> URL {
@@ -86,75 +134,58 @@ public struct NotProtonRequirement: Sendable {
         notProtonDirectory(home: home).appendingPathComponent(pluginHostFileName)
     }
 
-    public static func isVersion(_ installed: String, atLeast minimum: String = minimumVersion) -> Bool {
-        guard let installedVer = SemanticVersion.parse(installed),
-              let minimumVer = SemanticVersion.parse(minimum) else {
-            return false
+    /// Probes the NotProton install under `home` and measures it against `minimumVersion`.
+    public static func probe(
+        home: URL = AthenaIdentity.homeDirectory(),
+        fs: FileSystemReading = LocalFileSystem()
+    ) -> NotProtonInstallation {
+        let directory = notProtonDirectory(home: home)
+        guard fs.directoryExists(at: directory) else {
+            return NotProtonInstallation(directory: directory, status: .notInstalled, pluginHostPresent: false)
         }
-        return installedVer >= minimumVer
+
+        let hostPresent = fs.fileExists(at: directory.appendingPathComponent(pluginHostFileName))
+        let recorded = recordedVersions(in: directory, fs: fs)
+        // Nothing parsed: either no version file (a source build) or text Athena cannot read.
+        var status: NotProtonInstallationStatus = hostPresent ? .unverified(rawVersion: recorded.first) : .notInstalled
+
+        // The first source that parses wins, so a damaged `dylib.version` does not mask a good record.
+        for raw in recorded {
+            guard let version = NotProtonVersion(parsing: raw) else { continue }
+            let shown = displayVersion(raw)
+            if version < minimum {
+                status = .outdated(installedVersion: shown)
+            } else {
+                status = hostPresent ? .supported(version: shown) : .pluginHostMissing(version: shown)
+            }
+            break
+        }
+
+        return NotProtonInstallation(directory: directory, status: status, pluginHostPresent: hostPresent)
     }
 
-    /// Reads NotProton's deployed version string from `dylib.version`, falling back to `install-build.json`.
-    public static func installedVersion(
-        in notProtonDir: URL,
-        fs: FileSystemReading = LocalFileSystem()
-    ) -> String? {
-        let dylibVersionURL = notProtonDir.appendingPathComponent(dylibVersionFileName)
-        if let raw = readTrimmedText(at: dylibVersionURL, fs: fs) {
-            return raw
+    /// The version strings NotProton's installer recorded, most authoritative first: `dylib.version`,
+    /// then `install-build.json`. Its app writes both from the same value; a source build writes neither.
+    static func recordedVersions(in directory: URL, fs: FileSystemReading) -> [String] {
+        var found: [String] = []
+        if let text = trimmedText(at: directory.appendingPathComponent(dylibVersionFileName), fs: fs) {
+            found.append(text)
         }
-
-        let buildRecordURL = notProtonDir.appendingPathComponent(installBuildFileName)
-        if let data = try? fs.readData(at: buildRecordURL),
+        if let data = try? fs.readData(at: directory.appendingPathComponent(installBuildFileName)),
            let record = try? JSONDecoder().decode(InstallBuildRecord.self, from: data),
            let version = record.version?.trimmingCharacters(in: .whitespacesAndNewlines),
            !version.isEmpty {
-            return version
+            found.append(version)
         }
-
-        return nil
+        return found
     }
 
-    public static func evaluate(
-        home: URL = AthenaIdentity.homeDirectory(),
-        fs: FileSystemReading = LocalFileSystem()
-    ) -> NotProtonInstallationStatus {
-        let dir = notProtonDirectory(home: home)
-        guard fs.directoryExists(at: dir) else {
-            return .missing
-        }
-
-        let version = installedVersion(in: dir, fs: fs)
-        let hostPresent = fs.fileExists(at: dir.appendingPathComponent(pluginHostFileName))
-
-        if let version {
-            if !isVersion(version, atLeast: minimumVersion) {
-                return .outdated(installedVersion: version, minimumVersion: minimumVersion)
-            }
-            return hostPresent ? .supported(version: version) : .missing
-        }
-
-        return hostPresent
-            ? .outdated(installedVersion: nil, minimumVersion: minimumVersion)
-            : .missing
+    /// The recorded text without a leading `v`, so callers can prefix their own.
+    private static func displayVersion(_ raw: String) -> String {
+        raw.hasPrefix("v") || raw.hasPrefix("V") ? String(raw.dropFirst()) : raw
     }
 
-    /// Consistent actionable error message when NotProton is missing or below the minimum version.
-    public static func failureMessage(for status: NotProtonInstallationStatus, directory: URL) -> String? {
-        switch status {
-        case .supported:
-            return nil
-        case .missing:
-            return "NotProton \(minimumVersion) or newer (with \(pluginHostFileName)) was not found in \(directory.path). Install NotProton \(minimumVersion)+ first."
-        case .outdated(let installed, let minimum):
-            if let installed {
-                return "NotProton v\(installed) is installed, but Athena Patch requires NotProton \(minimum) or newer for its Steam plugin interface. Update NotProton to \(minimum)+ first."
-            }
-            return "Could not verify the installed NotProton version in \(directory.path). Athena Patch requires NotProton \(minimum) or newer for its Steam plugin interface."
-        }
-    }
-
-    private static func readTrimmedText(at url: URL, fs: FileSystemReading) -> String? {
+    private static func trimmedText(at url: URL, fs: FileSystemReading) -> String? {
         guard let data = try? fs.readData(at: url),
               let text = String(data: data, encoding: .utf8) else {
             return nil
