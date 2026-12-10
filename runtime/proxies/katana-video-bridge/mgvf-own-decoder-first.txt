@@ -1,0 +1,1 @@
+Ask the fix's own reader before the engine's decoder (MacGameVideoFix).

@@ -47,7 +47,7 @@ AthenaPatchProject/
 │   ├── common/profile_loader.h        # Stack-only C .env loader for dyld constructors
 │   ├── d3d12-proxy/                   # D3D12 proxy C sources (Forza Horizon 6, Forza Horizon 5)
 │   ├── engine-hooks/                  # Native Wine/dyld hook C sources (built as athena-engine.dylib)
-│   ├── proxies/                       # Windows proxy DLL sources (resampledmo audio resampler)
+│   ├── proxies/                       # Windows proxy DLL sources (aot3, buckshot, katana-video-bridge, resampledmo)
 │   ├── msfs2024/                      # MSFS 2024 runner stack patches, tools, and pinned checksums
 │   └── tests/                         # Native ASan/UBSan tests, dyld E2E tests, & Wine PE mock-COM tests
 ├── assets/                            # App icon and logo SVG sources

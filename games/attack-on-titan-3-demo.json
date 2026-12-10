@@ -1,0 +1,67 @@
+{
+  "id": "attack-on-titan-3-demo",
+  "title": "A.O.T. 3 DEMO",
+  "steamAppId": 4517540,
+  "executable": "AOT3_Demo.exe",
+  "carrierDirectory": null,
+  "supportTier": "verified",
+  "graphicsBackend": "D3DMetal 4 (Katana Engine · D3D12)",
+  "recommendedCompatTool": {
+    "pattern": "notproton-fex-rosetta-*",
+    "label": "NotProton CrossOver Preview (Rosetta)",
+    "reason": "Required for D3DMetal 4.0b3 Metal 4 sparse resource handling (~11-16 GB footprint vs 46 GB on D3DMetal 3.0 and OOM under MoltenVK/vkd3d-proton)."
+  },
+  "summary": "Makes Attack on Titan 3 (A.O.T. 3 DEMO) fully playable on Apple Silicon (47-60 fps in Trial Battle on High settings on M5 Pro). Athena's steam_api64 proxy fixes WASAPI/Spatial Audio crackling, eliminates the battle black screen and focus hang (caused by a CrossOver winemac.so cursor-message storm in PeekMessageA/ClipCursor/SetCursorPos), unlocks High/Custom/Native AA graphics settings (resolving D3DMetal's missing AMD ADLX TFLOPS query), and virtually skips the 192k-PSO pso.bin pre-warm (~5 GB memory savings without altering game assets). Paired with MacGameFix's Katana Engine VP9/WebM video bridge for main-menu and cutscene playback.",
+  "testedHardware": [
+    "MacBook Pro M5 Pro (48 GB unified memory, macOS 27.3, NotProton CrossOver Preview 27.0.0.41303 Rosetta, D3DMetal 4.0b3)"
+  ],
+  "strategy": "declarative",
+  "payloads": [
+    {
+      "source": "steam_api64-aot3.dll",
+      "destination": "steam_api64.dll",
+      "forwardOriginalTo": "steam_api64_real.dll"
+    },
+    {
+      "source": "amd_ags_x64-katana.dll",
+      "destination": "amd_ags_x64.dll",
+      "forwardOriginalTo": "amd_ags_x64_real.dll"
+    },
+    {
+      "source": "mgvf-asf-reader.dll",
+      "destination": "mgvf-asf-reader.dll"
+    },
+    {
+      "source": "mgvf-asf-reader-LICENCES.md",
+      "destination": "mgvf-asf-reader-LICENCES.md"
+    },
+    {
+      "source": "mgvf-own-decoder-first.txt",
+      "destination": "mgvf-own-decoder-first.txt"
+    }
+  ],
+  "defaultEnv": {
+    "WINEDEBUG": "-all"
+  },
+  "hardwareRules": [],
+  "tips": [
+    "Reference specs & performance: tested on a MacBook Pro M5 Pro (48 GB unified memory, macOS 27.3, NotProton CrossOver Preview 27.0.0.41303 Rosetta / D3DMetal 4.0b3). Runs at 47-60 fps in Trial Battle on High settings (~11.5 GB Metal / ~16 GB App footprint).",
+    "Recommended Graphics settings: open Options -> Graphics from the Title Screen, select Quality Presets -> High (or press U for Defaults), and tune Upscaling Quality to taste — AMD FSR Quality or Balanced gives locked 60 fps, while Native AA delivers sharper detail at 45-60 fps on M5 Pro. On 16-24 GB or base M-series Macs, start with Medium + FSR Balanced/Performance and adjust upward.",
+    "Notice the cosmetic 'GPU Memory: -' readout in Options -> Graphics: Katana reads that display bar exclusively from vendor-specific AMD ADLX / NVAPI / Intel IGCL drivers that do not exist under macOS. It is display-only; Athena's GPU tier fix unlocks all quality presets and settings regardless.",
+    "First battle load compiles shaders on demand (with pso.bin pre-warm skipped to save ~5 GB of unified memory); brief shader-compile hitches on the first run disappear once Metal caches the compiled pipelines.",
+    "Keep Metal 4 enabled via NotProton CrossOver Preview (Rosetta) — CrossOver 26.3 (D3DMetal 3.0) uses ~4x more Metal memory (~46 GB), and FEX + MoltenVK/vkd3d-proton runs out of memory on Katana's 30x 2 GB sparse reserved buffers.",
+    "Have a different Mac, chip, or RAM configuration? Please share your specs, graphics settings, and frame rates by opening a feedback issue at https://github.com/prsloan/AthenaPatchProject/issues — community reports help tune hardware presets for more Macs."
+  ],
+  "credits": [
+    {
+      "name": "Athena Patch Project",
+      "url": "https://github.com/prsloan/AthenaPatchProject",
+      "note": "Original clean-room steam_api64-aot3.dll proxy (WASAPI Spatial Audio fix, winemac.so cursor-storm deadlock fix, D3DMetal GPU tier unlock, and virtual pso.bin pre-warm bypass)."
+    },
+    {
+      "name": "MacGameFix (MathiasKowoll)",
+      "url": "https://github.com/MathiasKowoll/MacGameFix",
+      "note": "Katana Engine D3D11/Media Foundation video bridge (dwo-video-bridge.c -> amd_ags_x64-katana.dll) and static FFmpeg 9.0.2 WebM/VP9 software reader (mgvf-asf-reader.dll, GPL-3.0 / LGPL-2.1+)."
+    }
+  ]
+}
