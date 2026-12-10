@@ -10,12 +10,28 @@ public enum AthenaHookStatus: Equatable, Sendable {
     case notInstalled(legacyMGFActive: Bool)
     case updateAvailable(installedPrefix: String?, availablePrefix: String, confNeedsUpdate: Bool)
     case upToDate(sha256Prefix: String)
+
+    /// Whether `athena-engine.dylib` is in NotProton's plugins folder, whether or not it is current.
+    ///
+    /// Frontends and services both use this to choose between Athena's activation token and the
+    /// legacy MacGameFix one, so the line a frontend shows is the line that gets written.
+    public var isInstalled: Bool {
+        switch self {
+        case .upToDate, .updateAvailable:
+            return true
+        case .notProtonMissing, .sourceMissing, .notInstalled:
+            return false
+        }
+    }
 }
 
 public struct AthenaHookManager: Sendable {
     public static let dylibName = "athena-engine.dylib"
     public static let confName = "athena.conf"
     public static let envToken = "NOTPROTON_ATHENA_ENGINE"
+    /// MacGameFix's engine hook and its activation token, which Athena still recognises when installed.
+    public static let legacyDylibName = "mgf-engine.dylib"
+    public static let legacyEnvToken = "NOTPROTON_MGF_ENGINE"
 
     /// Early FEX / Wine / Windows PE DLL (DXVK, vkd3d-proton) variables read before `npload.so`
     /// loads `athena-engine.dylib` on FEX runners (Windows PE DLLs read Wine's PEB snapshot of
@@ -91,7 +107,7 @@ public struct AthenaHookManager: Sendable {
             let cached = fallback.appendingPathComponent(Self.dylibName)
             if fs.fileExists(at: cached) { return cached }
         }
-        let legacy = runtimeBuildDirectory.appendingPathComponent("mgf-engine.dylib")
+        let legacy = runtimeBuildDirectory.appendingPathComponent(Self.legacyDylibName)
         if fs.fileExists(at: legacy) { return legacy }
         return primary
     }
@@ -130,7 +146,7 @@ public struct AthenaHookManager: Sendable {
             if !srcExists {
                 return .sourceMissing(expectedPath: srcURL.path)
             }
-            let legacyPresent = fs.fileExists(at: pluginsDirectory.appendingPathComponent("mgf-engine.dylib"))
+            let legacyPresent = fs.fileExists(at: pluginsDirectory.appendingPathComponent(Self.legacyDylibName))
             return .notInstalled(legacyMGFActive: legacyPresent)
         }
 

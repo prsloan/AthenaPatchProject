@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the clean-room 32-bit Windows IMediaObject audio resampler DMO proxy
+# Build the 32-bit Windows IMediaObject audio resampler DMO proxy
 # (resampledmo.dll) for Wine WASAPI / NAudio clients (e.g., vPilot Audio for VATSIM).
 # Output defaults to runtime/build/resampledmo-x86.dll (gitignored; never committed to Git).
 #

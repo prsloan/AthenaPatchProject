@@ -73,19 +73,7 @@ struct MSFSRunnerAndDevModeCard: View {
             .redacted(reason: isLoaded ? [] : .placeholder)
 
             if inspection.isGameRunning {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(AthenaTheme.amber)
-                    Text("FlightSimulator2024.exe is currently running. Quit the simulator before applying or restoring runner stack files.")
-                        .font(.caption)
-                        .foregroundStyle(AthenaTheme.amber)
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(AthenaTheme.amber.opacity(0.12))
-                )
+                WarningBanner(text: "FlightSimulator2024.exe is currently running. Quit the simulator before applying or restoring runner stack files.")
             }
 
             if devModeEnabled {

@@ -27,6 +27,8 @@ struct GameStallResult: Equatable {
 struct GameDetailSnapshot: Equatable, Sendable {
     var compatTool: CompatToolStatus = .notApplicable
     var launchOptions: LaunchOptionsInspection?
+    /// `nil` until Steam's config has been read, so nothing is reported missing before then.
+    var launchOptionsReport: LaunchOptionsReport?
     var payloads: [PayloadAvailability] = []
 }
 
@@ -152,10 +154,16 @@ final class AthenaClientViewModel: GameExtensionHost {
 
     /// The one-time Steam Launch Options line for `entry`, or `nil` when the game needs none.
     func minimalLaunchOptions(for entry: LibraryEntry) -> String? {
-        let isAthenaHookActive: Bool
-        if case .upToDate = hookStatus { isAthenaHookActive = true } else { isAthenaHookActive = false }
-        let line = SteamConfigManager.minimalLaunchOptions(for: entry.manifest, useAthenaHook: isAthenaHookActive)
+        let line = SteamConfigManager.minimalLaunchOptions(
+            for: entry.manifest,
+            useAthenaHook: hookStatus.isInstalled
+        )
         return line == SteamConfigManager.launchCommandPlaceholder ? nil : line
+    }
+
+    /// The Launch Options token that loads the runtime hook on this Mac.
+    var runtimeHookActivationToken: String {
+        SteamConfigManager.runtimeHookActivationToken(useAthenaHook: hookStatus.isInstalled)
     }
 
     // MARK: - Loading
@@ -197,6 +205,7 @@ final class AthenaClientViewModel: GameExtensionHost {
             GameDetailSnapshot(
                 compatTool: services.steamConfig.compatToolStatus(for: entry.manifest),
                 launchOptions: entry.manifest.steamAppId.flatMap { services.steamConfig.inspectLaunchOptions(for: $0) },
+                launchOptionsReport: services.launchOptionsReport(for: entry.manifest),
                 payloads: services.payloadReadiness(for: entry)
             )
         }
@@ -367,6 +376,16 @@ final class AthenaClientViewModel: GameExtensionHost {
             let result = try await runOffMain { [services] in try services.migrateLaunchOptions(for: entry) }
             await refreshLibrary()
             return "Migrated \(result.importedKeys.count) setting(s) (\(result.importedKeys.joined(separator: ", "))) from Steam Launch Options into Athena .env."
+        }
+    }
+
+    func applyMinimalLaunchOptions(for entry: LibraryEntry) async {
+        await run { [self] in
+            let line = try await runOffMain { [services] in
+                try services.applyMinimalLaunchOptions(for: entry.manifest)
+            }
+            await refreshLibrary()
+            return "Configured Steam Launch Options for \(entry.manifest.title) (\(line))."
         }
     }
 

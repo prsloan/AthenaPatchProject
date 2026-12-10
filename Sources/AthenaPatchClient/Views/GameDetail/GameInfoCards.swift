@@ -1,4 +1,4 @@
-// AthenaPatchClient -- Read-mostly cards of the game detail screen: store links, launch options, tips, and credits.
+// AthenaPatchClient -- Read-mostly cards of the game detail screen: store links, tips, and credits.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import AthenaPatchInterface
@@ -44,44 +44,6 @@ struct UnownedDiscoveryCard: View {
             }
         }
         .athenaCard(elevated: true)
-    }
-}
-
-/// The one line to paste into Steam Launch Options, when the game needs any.
-struct MinimalLaunchOptionsCard: View {
-    let entry: LibraryEntry
-    let launchLine: String
-    let viewModel: AthenaClientViewModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Minimal Steam Launch Options (One-Time)")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                Spacer()
-                Button {
-                    viewModel.copyToClipboard(launchLine, label: "Steam Launch Options")
-                } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-            }
-            Text("Only pre-Wine runner/overlay tokens stay in Steam; all GPU, D3DMetal, HUD, and proxy variables live in your Athena Patch .env profile.")
-                .font(.caption)
-                .foregroundStyle(AthenaTheme.muted)
-            Text(launchLine)
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(AthenaTheme.canvas)
-                )
-        }
-        .athenaCard()
     }
 }
 

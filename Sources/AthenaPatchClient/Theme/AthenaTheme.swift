@@ -90,6 +90,58 @@ struct StatusBadge: View {
     }
 }
 
+/// Marks a Steam setting that already matches what the game needs.
+struct ConfiguredBadge: View {
+    var body: some View {
+        Text("Configured")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(AthenaTheme.emerald)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(AthenaTheme.emerald.opacity(0.16)))
+    }
+}
+
+/// The primary action on a card that can write a Steam setting for the user.
+struct ConfigureInSteamButton: View {
+    let isDisabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Configure in Steam", systemImage: "wand.and.stars")
+                .font(.caption.weight(.semibold))
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(AthenaTheme.gold)
+        .foregroundStyle(.black)
+        .disabled(isDisabled)
+    }
+}
+
+/// An inline amber notice inside a card, for something the user should act on before continuing.
+struct WarningBanner: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(AthenaTheme.amber)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(AthenaTheme.amber)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(AthenaTheme.amber.opacity(0.12))
+        )
+    }
+}
+
 struct SupportTierBadge: View {
     let tier: SupportTier
 

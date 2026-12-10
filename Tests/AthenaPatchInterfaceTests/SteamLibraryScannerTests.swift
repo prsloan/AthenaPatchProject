@@ -109,5 +109,14 @@ final class SteamLibraryScannerTests: XCTestCase {
         let fh5 = try XCTUnwrap(catalog.manifest(forAppId: 1551360))
         XCTAssertEqual(fh5.id, "forza-horizon-5")
         XCTAssertEqual(fh5.steamWebStoreURL?.absoluteString, "https://store.steampowered.com/app/1551360/")
+
+        let aot3Full = try XCTUnwrap(catalog.manifest(forAppId: 2916700))
+        let aot3Demo = try XCTUnwrap(catalog.manifest(forAppId: 4517540))
+        XCTAssertEqual(aot3Full.id, "attack-on-titan-3")
+        XCTAssertEqual(aot3Demo.id, "attack-on-titan-3-demo")
+        XCTAssertEqual(aot3Full.steamWebStoreURL?.absoluteString, "https://store.steampowered.com/app/2916700/")
+        XCTAssertEqual(aot3Demo.steamWebStoreURL?.absoluteString, "https://store.steampowered.com/app/4517540/")
+        XCTAssertEqual(aot3Full.payloads, aot3Demo.payloads)
+        XCTAssertEqual(aot3Full.defaultEnv, aot3Demo.defaultEnv)
     }
 }

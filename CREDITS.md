@@ -5,7 +5,8 @@
 ## Upstream Projects
 
 - **MacGameFix** — [github.com/MathiasKowoll/MacGameFix](https://github.com/MathiasKowoll/MacGameFix) (GPL-3.0)
-  - Original collection of macOS CrossOver/Wine game fixes, `legacy/fixes/` shell installers, `runtime/engine-hooks/` native Wine hooks, and Forza Horizon 5/6 fix infrastructure from which Athena Patch Project originally forked before reorganizing into a standalone SwiftPM interface + client architecture.
+  - Original collection of macOS CrossOver/Wine game fixes, `legacy/fixes/` shell installers, `runtime/engine-hooks/` native Wine hooks, Forza Horizon 5/6 fix infrastructure, and the Katana Engine D3D11/Media Foundation video bridge (`dwo-video-bridge.c` → `amd_ags_x64-katana.dll`) plus FFmpeg 9.0.2 WebM/VP9 software reader (`mgvf-asf-reader.dll`, shipped with `mgvf-asf-reader-LICENCES.md`) used alongside Athena's *A.O.T. 3* proxy (`runtime/proxies/aot3/`). That proxy's log writer, vtable and import-table patch helpers, and `IMMDevice::Activate` refusal are adapted from MacGameFix's `godot-crossover-fix.c`.
+  - Diagnosis of the *A.O.T. 3* in-play freeze (Wine's server queues a `WM_MOUSEMOVE` for every `SetCursorPos`) and the fix for it, from `setcursorpos.c` in [MacGameFix#333](https://github.com/MathiasKowoll/MacGameFix/pull/333): a `SetCursorPos` call that would not move the cursor is not made. Athena's proxy adopts that check in place of its own earlier throttle. The server-side fix is Paul Gofman's [ValveSoftware/wine `cb7dbb5605`](https://github.com/ValveSoftware/wine/commit/cb7dbb5605).
 - **Highball (`tsshim`)** — Gauthier Piarrette ([github.com/gauthierpiarrette/highball](https://github.com/gauthierpiarrette/highball))
   - Base D3D12 proxy architecture (`runtime/d3d12-proxy/`) and D3DMetal instrumentation.
 - **NotProton** — NotProtonNot ([github.com/NotProtonNot/NotProton](https://github.com/NotProtonNot/NotProton))
@@ -16,7 +17,7 @@
 ## Third-Party Flight Simulation Clients & Networks
 
 - **vPilot** — **Ross Carlson** ([vpilot.rosscarlson.dev](https://vpilot.rosscarlson.dev))
-  - Official VATSIM pilot client and Audio for VATSIM integration for Microsoft Flight Simulator. Athena Patch Project does not redistribute or modify vPilot binaries; its optional one-click installer downloads official vPilot releases and `SimConnect.dll` directly from [vpilot.rosscarlson.dev](https://vpilot.rosscarlson.dev) at runtime and runs them in an isolated Wine prefix alongside our clean-room `resampledmo.dll` audio proxy.
+  - Official VATSIM pilot client and Audio for VATSIM integration for Microsoft Flight Simulator. Athena Patch Project does not redistribute or modify vPilot binaries; its optional one-click installer downloads official vPilot releases and `SimConnect.dll` directly from [vpilot.rosscarlson.dev](https://vpilot.rosscarlson.dev) at runtime and runs them in an isolated Wine prefix alongside our `resampledmo.dll` audio proxy.
 
 ## Research & Bug Fixes
 
