@@ -18,8 +18,8 @@ Athena Patch needs an Apple Silicon Mac on macOS 14 or newer. Install [CrossOver
 
 1. Download `AthenaPatchClient-<version>.dmg` from the [latest release](https://github.com/prsloan/AthenaPatchProject/releases/latest) and open it.
 2. Drag **Athena Patch Client** onto the Applications folder in the window that appears, then open it from Applications. The app is signed and notarized by Apple.
-3. In the app, choose **System Readiness** in the sidebar and use **Install Athena Hook**. Anything still missing is listed there with a download link.
-4. Pick a game in the sidebar and choose **Apply Latest Patch**. The app downloads the files that game needs, checks them, and applies the fix.
+3. The first time it opens, the app installs the Athena hook into NotProton, if NotProton 1.3.0 or newer is there. **System Readiness** in the sidebar lists anything still missing, with a download link.
+4. Quit Steam, then pick a game in the sidebar and choose **Apply Latest Patch**. The app downloads the files that game needs, checks them, applies the fix, and adds the game's Steam Launch Options. If Steam was open, the game shows **Needs Setup**: quit Steam and choose **Finish Setup**.
 
 **With Homebrew**
 
@@ -33,7 +33,7 @@ brew install --cask prsloan/athena/athena-patch-client
 brew install prsloan/athena/athena-patch
 ```
 
-Then run `athena-patch doctor` to see what is installed and what is missing, `athena-patch install-hook` once, and `athena-patch apply <game-id>` for each game. The app already contains the command-line tool for its own use; install the formula only if you want `athena-patch` in your terminal.
+Then run `athena-patch doctor` to see what is installed and what is missing and, with Steam closed, `athena-patch apply <game-id>` for each game. `apply` installs the Athena hook when the game needs it and adds the game's Steam Launch Options. The app already contains the command-line tool for its own use; install the formula only if you want `athena-patch` in your terminal.
 
 ## Why make another patching tool?
 
@@ -111,7 +111,7 @@ All commands (run `athena-patch --help` for the same list):
 | --- | --- |
 | `doctor [--json]` | Checks CrossOver, NotProton, and the Athena runtime hook. |
 | `status [--all] [--json]` | Lists detected Steam games. `--all` adds supported titles you don't own. |
-| `apply <game-id>` | Installs the fix and writes the recommended `.env` profile. Downloads the fix's payloads first when they are not on this Mac yet. |
+| `apply <game-id>` | Installs the fix and writes the recommended `.env` profile. Downloads the fix's payloads first when they are not on this Mac yet, installs or updates the Athena hook when the game needs it, and adds the game's Steam Launch Options when Steam is closed. |
 | `restore <game-id> [--delete-profile]` | Puts the stock files back. |
 | `profile <steamAppId> [--json]` | Prints a game's `.env` profile. |
 | `set <steamAppId> <KEY> <VALUE>` / `unset <steamAppId> <KEY>` | Edits one profile value. No Steam restart needed. |

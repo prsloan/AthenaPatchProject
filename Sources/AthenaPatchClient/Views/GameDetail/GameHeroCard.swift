@@ -82,7 +82,7 @@ struct GameHeroCard: View {
             Label("Setup incomplete before launching", systemImage: "exclamationmark.triangle.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(AthenaTheme.amber)
-            ForEach(issues) { issue in
+            ForEach(issues, id: \.id) { issue in
                 Text("• \(issue.summary)")
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.9))
@@ -117,6 +117,7 @@ struct GameHeroCard: View {
                 .disabled(viewModel.isBusy)
 
             case .upToDate:
+                // With setup left over, the Finish Setup button below takes this badge's place.
                 if setupIssues.isEmpty {
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.seal.fill")
@@ -131,17 +132,6 @@ struct GameHeroCard: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(AthenaTheme.emerald.opacity(0.15))
                     )
-                } else {
-                    Button {
-                        Task { await viewModel.finishSetup(for: entry) }
-                    } label: {
-                        Label("Finish Setup", systemImage: "exclamationmark.triangle.fill")
-                            .font(.callout.weight(.semibold))
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AthenaTheme.amber)
-                    .foregroundStyle(.black)
-                    .disabled(viewModel.isBusy)
                 }
 
             case .profileDrifted(let changedKeys):
@@ -184,6 +174,21 @@ struct GameHeroCard: View {
 
             case .unowned:
                 EmptyView()
+            }
+
+            // Offered in every patched state, since the callout above tells the user to click it.
+            // Hidden when the only thing left is something Athena cannot do, like updating NotProton.
+            if setupIssues.contains(where: \.canBeFinishedAutomatically) {
+                Button {
+                    Task { await viewModel.finishSetup(for: entry) }
+                } label: {
+                    Label("Finish Setup", systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AthenaTheme.amber)
+                .foregroundStyle(.black)
+                .disabled(viewModel.isBusy)
             }
 
             if entry.fixStatus != .notInstalled {

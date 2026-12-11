@@ -17,9 +17,7 @@ public enum AthenaHookStatus: Equatable, Sendable {
     case upToDate(sha256Prefix: String)
 
     /// Whether `athena-engine.dylib` is in NotProton's plugins folder, whether or not it is current.
-    ///
-    /// Frontends and services both use this to choose between Athena's activation token and the
-    /// legacy MacGameFix one, so the line a frontend shows is the line that gets written.
+    /// The activation token is chosen from `AthenaHookManager.hookPresence()`, not from this.
     public var isInstalled: Bool {
         switch self {
         case .upToDate, .updateAvailable:
@@ -32,7 +30,10 @@ public enum AthenaHookStatus: Equatable, Sendable {
     }
 
     /// Whether the hook can be installed or updated automatically right now (NotProton is ready,
-    /// and the hook is missing, uncached, or behind the available build).
+    /// and the hook is missing, uncached, or differs from the available build).
+    ///
+    /// `.updateAvailable` only means the installed file differs from the build on this Mac, not
+    /// that the build is newer, so act on it only when the user asked for a change, as Apply does.
     public var needsInstallOrUpdate: Bool {
         switch self {
         case .notInstalled, .sourceMissing, .updateAvailable:
@@ -40,6 +41,42 @@ public enum AthenaHookStatus: Equatable, Sendable {
         case .upToDate, .notProtonMissing, .notProtonOutdated:
             return false
         }
+    }
+
+    /// Whether NotProton is ready and no Athena hook is installed at all. This is the only state
+    /// in which the hook may be installed without the user asking: an installed hook is never
+    /// replaced behind their back.
+    public var needsFirstInstall: Bool {
+        switch self {
+        case .notInstalled, .sourceMissing:
+            return true
+        case .updateAvailable, .upToDate, .notProtonMissing, .notProtonOutdated:
+            return false
+        }
+    }
+}
+
+/// Which runtime hooks are in NotProton's plugins folder.
+///
+/// NotProton switches a plugin on only when Steam's Launch Options set the variable named after
+/// that plugin's own section, so `NOTPROTON_MGF_ENGINE=1` loads MacGameFix's engine and nothing
+/// else. This decides which activation token Athena writes and which existing tokens count.
+public struct RuntimeHookPresence: Equatable, Sendable {
+    /// `athena-engine.dylib` is installed.
+    public let athena: Bool
+    /// MacGameFix's `mgf-engine.dylib` is installed.
+    public let legacy: Bool
+
+    public init(athena: Bool, legacy: Bool) {
+        self.athena = athena
+        self.legacy = legacy
+    }
+
+    /// Whether Launch Options should carry Athena's activation token: always, unless MacGameFix's
+    /// engine is the only hook installed. With neither installed, Athena's is the one that is
+    /// about to be.
+    public var prefersAthenaToken: Bool {
+        athena || !legacy
     }
 }
 
@@ -147,6 +184,20 @@ public struct AthenaHookManager: Sendable {
         tools = notproton-*
 
         """
+    }
+
+    /// Which runtime hooks are in NotProton's plugins folder. Checks two files and hashes nothing.
+    public func hookPresence() -> RuntimeHookPresence {
+        RuntimeHookPresence(
+            athena: fs.fileExists(at: installedDylibURL),
+            legacy: fs.fileExists(at: pluginsDirectory.appendingPathComponent(Self.legacyDylibName))
+        )
+    }
+
+    /// Why NotProton cannot load Athena's plugins on this Mac, with what the user should do about
+    /// it, or `nil` when it can.
+    public var notProtonFailureMessage: String? {
+        NotProtonRequirement.probe(home: home, fs: fs).failureMessage
     }
 
     /// Whether installing the hook is held up only by `athena-engine.dylib` not being on this Mac:

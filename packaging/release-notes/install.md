@@ -6,8 +6,8 @@ Athena Patch needs an Apple Silicon Mac on macOS 14 or newer. Install [CrossOver
 
 1. Download **AthenaPatchClient-@TAG@.dmg** from the assets below and open it.
 2. Drag **Athena Patch Client** onto the Applications folder in the window that appears, then open it from Applications. The app is signed and notarized by Apple, so macOS only asks the usual "downloaded from the internet" question.
-3. In the app, choose **System Readiness** in the sidebar and use **Install Athena Hook**. Anything still missing is listed there with a download link.
-4. Pick a game in the sidebar and choose **Apply Latest Patch**. The app downloads the files that game needs, checks them, and applies the fix.
+3. The first time it opens, the app installs the Athena hook into NotProton, if NotProton 1.3.0 or newer is there. **System Readiness** in the sidebar lists anything still missing, with a download link.
+4. Quit Steam, then pick a game in the sidebar and choose **Apply Latest Patch**. The app downloads the files that game needs, checks them, applies the fix, and adds the game's Steam Launch Options. If Steam was open, the game shows **Needs Setup**: quit Steam and choose **Finish Setup**.
 
 ### With Homebrew
 

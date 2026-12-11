@@ -951,6 +951,282 @@ final class AthenaServicesTests: XCTestCase {
         XCTAssertTrue(result.warnings.isEmpty, "Unexpected warnings when Launch Options already set: \(result.warnings)")
     }
 
+    // MARK: - Setup around the game's files (hook, NotProton, Steam Launch Options)
+
+    private static let hookGameAppId: UInt32 = 4517540
+    private static let hookGameLine = "WINEMSYNC=1 NOTPROTON_ATHENA_ENGINE=1 %command%"
+
+    /// A game whose profile only loads through the runtime hook.
+    private func hookGame() -> GameManifest {
+        GameManifest(
+            id: "hook-game",
+            title: "Hook Game",
+            steamAppId: Self.hookGameAppId,
+            executable: "game.exe",
+            supportTier: .verified,
+            graphicsBackend: "D3DMetal",
+            summary: "Fixture",
+            strategy: .declarative,
+            payloads: [FilePayload(source: "proxy.dll", destination: "d3d12.dll")],
+            defaultEnv: ["WINEMSYNC": "1", "NOTPROTON_ATHENA_ENGINE": "1"]
+        )
+    }
+
+    /// The entry as the library reports it once the game's files are patched.
+    private func patchedEntry(for game: GameManifest, installedAt directory: URL) -> LibraryEntry {
+        let unpatched = entry(for: game, installedAt: directory)
+        return LibraryEntry(
+            manifest: unpatched.manifest,
+            installation: unpatched.installation,
+            fixStatus: .installed,
+            activeProfile: unpatched.activeProfile,
+            recommendedProfile: unpatched.recommendedProfile
+        )
+    }
+
+    private func launchOptionsLine(in vdfURL: URL) throws -> String {
+        let text = try String(contentsOf: vdfURL, encoding: .utf8)
+        return text.split(separator: "\n").first { $0.contains("\"LaunchOptions\"") }
+            .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+    }
+
+    func testApplyRecommendedStillPatchesTheGameWhenTheHookCannotBeDownloaded() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        let notProton = try makeNotProton(in: home, version: "1.3.0")
+        let vdfURL = try writeLocalConfig(in: home, appId: Self.hookGameAppId, launchOptions: "")
+        let game = hookGame()
+        // The release serves the game's payload but not the hook.
+        let http = RecordingHTTPFetcher(responses: try releaseResponses(["proxy.dll": Data("PROXY".utf8)]))
+        let services = try services(catalog: [game], home: home, http: http)
+
+        let result = try await services.applyRecommended(for: entry(for: game, installedAt: gameDir))
+
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertEqual(try Data(contentsOf: gameDir.appendingPathComponent("d3d12.dll")), Data("PROXY".utf8))
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: notProton.appendingPathComponent("plugins/\(AthenaHookManager.dylibName)").path)
+        )
+        XCTAssertEqual(result.warnings.count, 1, "\(result.warnings)")
+        XCTAssertTrue(result.warnings[0].contains("The Athena runtime hook was not installed"), result.warnings[0])
+        XCTAssertFalse(result.message.contains("Athena runtime hook"), result.message)
+
+        // Launch Options still get Athena's token, so nothing is left to redo once the hook arrives.
+        let line = try launchOptionsLine(in: vdfURL)
+        XCTAssertTrue(line.contains(Self.hookGameLine), line)
+        XCTAssertEqual(services.setupIssues(for: patchedEntry(for: game, installedAt: gameDir)), [.hookNotInstalled])
+    }
+
+    func testEnsureHookInstalledIfReadyLeavesADifferentInstalledHookAlone() async throws {
+        let home = try makeDirectory("home")
+        let notProton = try makeNotProton(in: home, version: "1.3.0")
+        let plugins = notProton.appendingPathComponent("plugins", isDirectory: true)
+        try FileManager.default.createDirectory(at: plugins, withIntermediateDirectories: true)
+        let http = RecordingHTTPFetcher()
+        let services = try services(catalog: [], home: home, http: http)
+        // A locally built hook is installed; the download cache holds a different, older build.
+        let installed = plugins.appendingPathComponent(AthenaHookManager.dylibName)
+        try Data("NEWER-LOCAL-BUILD".utf8).write(to: installed)
+        try Data(AthenaHookManager.renderPluginConf().utf8)
+            .write(to: plugins.appendingPathComponent(AthenaHookManager.confName))
+        try Data("OLDER-RELEASE-BUILD".utf8)
+            .write(to: services.locations.payloadCacheDirectory.appendingPathComponent(AthenaHookManager.dylibName))
+        guard case .updateAvailable = services.hookManager.status() else {
+            return XCTFail("Expected updateAvailable, got \(services.hookManager.status())")
+        }
+
+        // Nobody asked for a change, so launch must not swap the hook.
+        let unasked = try await services.ensureHookInstalledIfReady()
+        XCTAssertNil(unasked)
+        XCTAssertEqual(try Data(contentsOf: installed), Data("NEWER-LOCAL-BUILD".utf8))
+        XCTAssertEqual(http.requestedURLs, [])
+
+        // Asking for it still works.
+        let asked = try await services.installOrUpdateHook()
+        XCTAssertTrue(asked.succeeded, asked.message)
+        XCTAssertEqual(try Data(contentsOf: installed), Data("OLDER-RELEASE-BUILD".utf8))
+    }
+
+    func testOutdatedNotProtonIsReportedEvenWithAHookFileInPlace() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        let notProton = try makeNotProton(in: home, version: "1.2.9")
+        let plugins = notProton.appendingPathComponent("plugins", isDirectory: true)
+        try FileManager.default.createDirectory(at: plugins, withIntermediateDirectories: true)
+        try Data("HOOK".utf8).write(to: plugins.appendingPathComponent(AthenaHookManager.dylibName))
+        let vdfURL = try writeLocalConfig(in: home, appId: Self.hookGameAppId, launchOptions: "")
+        let game = hookGame()
+        let http = RecordingHTTPFetcher(responses: try releaseResponses(["proxy.dll": Data("PROXY".utf8)]))
+        let services = try services(catalog: [game], home: home, http: http)
+        XCTAssertEqual(services.hookManager.status(), .notProtonOutdated(installedVersion: "1.2.9", hookInstalled: true))
+
+        let result = try await services.applyRecommended(for: entry(for: game, installedAt: gameDir))
+
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertEqual(result.warnings.count, 1, "\(result.warnings)")
+        XCTAssertTrue(result.warnings[0].contains("NotProton 1.2.9 is installed"), result.warnings[0])
+        XCTAssertTrue(try launchOptionsLine(in: vdfURL).contains(Self.hookGameLine))
+
+        let issues = services.setupIssues(for: patchedEntry(for: game, installedAt: gameDir))
+        guard issues.count == 1, case .notProtonNotReady(let reason) = issues[0] else {
+            return XCTFail("Expected only notProtonNotReady, got \(issues)")
+        }
+        XCTAssertTrue(reason.contains("Update NotProton"), reason)
+        XCTAssertFalse(issues[0].canBeFinishedAutomatically)
+        // Nothing to finish for a game that is not patched yet.
+        XCTAssertEqual(services.setupIssues(for: entry(for: game, installedAt: gameDir)), [])
+    }
+
+    func testLaunchOptionsCarryTheLegacyTokenOnlyWhereMacGameFixIsTheInstalledHook() async throws {
+        let game = hookGame()
+        for (label, legacyInstalled, expectedToken) in [
+            ("no hook at all", false, "NOTPROTON_ATHENA_ENGINE=1"),
+            ("MacGameFix only", true, "NOTPROTON_MGF_ENGINE=1"),
+        ] {
+            let home = try makeDirectory("home-\(legacyInstalled)")
+            let gameDir = try makeDirectory("game-\(legacyInstalled)")
+            // NotProton is too old for Athena's hook, so Apply cannot install it first.
+            let notProton = try makeNotProton(in: home, version: "1.2.9")
+            if legacyInstalled {
+                let plugins = notProton.appendingPathComponent("plugins", isDirectory: true)
+                try FileManager.default.createDirectory(at: plugins, withIntermediateDirectories: true)
+                try Data("MGF".utf8).write(to: plugins.appendingPathComponent(AthenaHookManager.legacyDylibName))
+            }
+            let vdfURL = try writeLocalConfig(in: home, appId: Self.hookGameAppId, launchOptions: "")
+            let http = RecordingHTTPFetcher(responses: try releaseResponses(["proxy.dll": Data("PROXY".utf8)]))
+            let services = try services(catalog: [game], home: home, http: http)
+
+            let result = try await services.applyRecommended(for: entry(for: game, installedAt: gameDir))
+
+            XCTAssertTrue(result.succeeded, label)
+            let line = try launchOptionsLine(in: vdfURL)
+            XCTAssertTrue(line.contains("WINEMSYNC=1 \(expectedToken) %command%"), "\(label): \(line)")
+        }
+    }
+
+    func testAStaleLegacyTokenIsNotTakenForAWorkingSetup() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        _ = try makeNotProton(in: home, version: "1.3.0")
+        // Written by an older Athena Patch before any hook was installed; MacGameFix is not here.
+        let vdfURL = try writeLocalConfig(
+            in: home,
+            appId: Self.hookGameAppId,
+            launchOptions: "WINEMSYNC=1 NOTPROTON_MGF_ENGINE=1 %command%"
+        )
+        let game = hookGame()
+        let http = RecordingHTTPFetcher(responses: try releaseResponses([
+            "proxy.dll": Data("PROXY".utf8),
+            AthenaHookManager.dylibName: Data("HOOK".utf8),
+        ]))
+        let services = try services(catalog: [game], home: home, http: http)
+        XCTAssertFalse(services.launchOptionsReport(for: game).activatesRuntimeHook)
+
+        let result = try await services.applyRecommended(for: entry(for: game, installedAt: gameDir))
+
+        XCTAssertTrue(result.warnings.isEmpty, "\(result.warnings)")
+        let line = try launchOptionsLine(in: vdfURL)
+        XCTAssertTrue(line.contains("WINEMSYNC=1 NOTPROTON_MGF_ENGINE=1 NOTPROTON_ATHENA_ENGINE=1 %command%"), line)
+        XCTAssertTrue(services.launchOptionsReport(for: game).activatesRuntimeHook)
+        XCTAssertEqual(services.setupIssues(for: patchedEntry(for: game, installedAt: gameDir)), [])
+    }
+
+    func testApplyRecommendedCreatesTheSteamEntryForAGameThatWasNeverLaunched() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        _ = try makeNotProton(in: home, version: "1.3.0")
+        // Steam knows another game, but has no block for this one yet.
+        let vdfURL = try writeLocalConfig(in: home, appId: 730, launchOptions: "-novid %command%")
+        let game = hookGame()
+        let http = RecordingHTTPFetcher(responses: try releaseResponses([
+            "proxy.dll": Data("PROXY".utf8),
+            AthenaHookManager.dylibName: Data("HOOK".utf8),
+        ]))
+        let services = try services(catalog: [game], home: home, http: http)
+
+        let result = try await services.applyRecommended(for: entry(for: game, installedAt: gameDir))
+
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertTrue(result.warnings.isEmpty, "\(result.warnings)")
+        XCTAssertTrue(result.message.contains("Configured Steam Launch Options."), result.message)
+        XCTAssertEqual(
+            services.launchOptionsReport(for: game),
+            LaunchOptionsReport(
+                status: .configured(current: Self.hookGameLine, recommended: Self.hookGameLine),
+                activatesRuntimeHook: true
+            )
+        )
+        let text = try String(contentsOf: vdfURL, encoding: .utf8)
+        XCTAssertTrue(text.contains("-novid %command%"), text)
+        XCTAssertEqual(services.setupIssues(for: patchedEntry(for: game, installedAt: gameDir)), [])
+    }
+
+    func testFinishSetupCompletesWhatApplyHadToLeaveWhileSteamWasOpen() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        _ = try makeNotProton(in: home, version: "1.3.0")
+        let vdfURL = try writeLocalConfig(in: home, appId: Self.hookGameAppId, launchOptions: "")
+        let game = hookGame()
+        let http = RecordingHTTPFetcher(responses: try releaseResponses([
+            "proxy.dll": Data("PROXY".utf8),
+            AthenaHookManager.dylibName: Data("HOOK".utf8),
+        ]))
+        let steamOpen = try services(catalog: [game], home: home, http: http, isSteamRunning: { true })
+        let patched = patchedEntry(for: game, installedAt: gameDir)
+
+        let applied = try await steamOpen.applyRecommended(for: entry(for: game, installedAt: gameDir))
+        XCTAssertEqual(applied.warnings.count, 1, "\(applied.warnings)")
+        // The wording is for any frontend: it names no button.
+        XCTAssertFalse(applied.warnings[0].localizedCaseInsensitiveContains("click"), applied.warnings[0])
+        XCTAssertEqual(
+            steamOpen.setupIssues(for: patched),
+            [.launchOptionsMissing(missingTokens: ["WINEMSYNC=1", "NOTPROTON_ATHENA_ENGINE=1"], minimalLine: Self.hookGameLine)]
+        )
+
+        // Still open: nothing changes and the same step is reported again.
+        let blocked = await steamOpen.finishSetup(for: patched)
+        XCTAssertTrue(blocked.succeeded)
+        XCTAssertEqual(blocked.warnings.count, 1, "\(blocked.warnings)")
+        XCTAssertFalse(try launchOptionsLine(in: vdfURL).contains("NOTPROTON_ATHENA_ENGINE"))
+
+        // Steam closed: the options are written and nothing is left.
+        let steamClosed = try services(catalog: [game], home: home, http: http, isSteamRunning: { false })
+        let requestsBefore = http.requestedURLs.count
+        let finished = await steamClosed.finishSetup(for: patched)
+        XCTAssertEqual(finished.message, "Configured Steam Launch Options.")
+        XCTAssertTrue(finished.warnings.isEmpty, "\(finished.warnings)")
+        XCTAssertTrue(try launchOptionsLine(in: vdfURL).contains(Self.hookGameLine))
+        XCTAssertEqual(steamClosed.setupIssues(for: patched), [])
+        XCTAssertEqual(http.requestedURLs.count, requestsBefore)
+
+        let again = await steamClosed.finishSetup(for: patched)
+        XCTAssertEqual(again.message, "Hook Game is already set up.")
+        XCTAssertTrue(again.warnings.isEmpty)
+    }
+
+    func testFinishSetupInstallsAMissingHookWithoutTouchingTheGame() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        let notProton = try makeNotProton(in: home, version: "1.3.0")
+        _ = try writeLocalConfig(in: home, appId: Self.hookGameAppId, launchOptions: Self.hookGameLine)
+        let game = hookGame()
+        let http = RecordingHTTPFetcher(responses: try releaseResponses([AthenaHookManager.dylibName: Data("HOOK".utf8)]))
+        let services = try services(catalog: [game], home: home, http: http)
+        let patched = patchedEntry(for: game, installedAt: gameDir)
+        XCTAssertEqual(services.setupIssues(for: patched), [.hookNotInstalled])
+
+        let finished = await services.finishSetup(for: patched)
+
+        XCTAssertEqual(finished.message, "Installed Athena runtime hook.")
+        XCTAssertTrue(finished.warnings.isEmpty, "\(finished.warnings)")
+        XCTAssertEqual(
+            try Data(contentsOf: notProton.appendingPathComponent("plugins/\(AthenaHookManager.dylibName)")),
+            Data("HOOK".utf8)
+        )
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: gameDir.path), [])
+        XCTAssertEqual(services.setupIssues(for: patched), [])
+    }
+
     func testLibraryVersionMatchesVERSIONFile() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

@@ -123,13 +123,8 @@ struct AthenaPatchCLI {
                 }
                 let res = try await services.applyRecommended(for: entry)
                 print(res.message)
-                var warnings = res.warnings
-                if res.succeeded,
-                   let pluginWarning = services.hookManager.notProtonPluginWarning(for: entry.manifest),
-                   !warnings.contains(pluginWarning) {
-                    warnings.append(pluginWarning)
-                }
-                for warning in warnings {
+                // Includes the NotProton caution when the game relies on plugins it cannot load yet.
+                for warning in res.warnings {
                     printWarning(warning)
                 }
                 if res.succeeded, let appId = entry.manifest.steamAppId {
