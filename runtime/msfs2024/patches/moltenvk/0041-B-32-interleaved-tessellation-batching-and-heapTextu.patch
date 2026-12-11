@@ -1,0 +1,1828 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <6308309+prsloan@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 00:37:00 -0800
+Subject: [PATCH] B-32: interleaved tessellation batching, exact reflection
+ strides, and heapTextureSizeAndAlign cache
+
+Terrain Displacement Mapping issues ~1,000-1,300 tessellation draws per frame
+interleaved with non-tessellation draws. Stock MoltenVK restarts the
+MTLRenderCommandEncoder on every tessellation draw (~993 restarts/frame),
+allocates ~3,780 temporary MTLBuffers/frame with worst-case 512 B/cp strides,
+and triggers an AGX Mempool lock convoy on heapTextureSizeAndAlignWithDescriptor:.
+
+1. Compute compiler-exact tessellation output strides via
+   MTLComputePipelineReflection (zero hb5 pipeline cache invalidation).
+2. Reuse a single per-encoder 32 MiB Metal-tracked scratch arena (_hbTessArena)
+   plus reusable _hbTessVtxOut / _hbTessDrawID buffers, and raise
+   HB_MVK_TRIM_BUFPOOL idle caps.
+3. Batch tessellation VS+TCS compute passes across interleaved non-tessellation
+   draws and replay all draws in Vulkan order inside one MTLRenderCommandEncoder
+   while preserving Metal vertex-buffer slot coherence (default ON,
+   HB_MVK_TESS_BATCH=0 opt-out).
+4. Cache MVKDevice::hbHeapTextureSizeAndAlign() across all 10 MVKImage call
+   sites (default ON, HB_MVK_TEXSIZE_CACHE=0 opt-out).
+---
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDebug.h b/MoltenVK/MoltenVK/Commands/MVKCmdDebug.h
+index 85f6d38b..55d267bc 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdDebug.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdDebug.h
+@@ -32,6 +32,8 @@ class MVKCmdDebugMarker : public MVKCommand {
+ public:
+ 	VkResult setContent(MVKCommandBuffer* cmdBuff, const char* pMarkerName, const float color[4]);
+ 
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchDebugMarker; }
++
+ 	~MVKCmdDebugMarker() override;
+ 
+ protected:
+@@ -63,6 +65,8 @@ public:
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
+ 
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchDebugMarker; }
++
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+ 
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h
+index ad371c36..113ba36b 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.h
+@@ -45,6 +45,7 @@ public:
+ 						const VkDeviceSize* pStrides);
+ 
+     void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -77,6 +78,7 @@ public:
+ 						VkIndexType indexType);
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -88,7 +90,7 @@ protected:
+ #pragma mark -
+ #pragma mark MVKCmdDraw
+ 
+-class MVKCmdDraw : public MVKCommand {
++class MVKCmdDraw : public MVKCommand, public MVKTessBatchableDraw {
+ 
+ public:
+ 	VkResult setContent(MVKCommandBuffer* cmdBuff,
+@@ -100,6 +102,15 @@ public:
+     void encode(MVKCommandEncoder* cmdEncoder) override;
+ 	void encodeIndexedIndirect(MVKCommandEncoder* cmdEncoder);
+ 
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchDraw; }
++	MVKTessBatchableDraw* hbAsTessBatchableDraw() override { return this; }
++	bool hbCanBatchTessDraw(MVKCommandEncoder* cmdEncoder, uint64_t& outEstBytes) const override;
++	bool hbCanSkipNonTessDrawInBatch(MVKCommandEncoder* cmdEncoder) const override;
++	void hbEncodeTessCompute(MVKCommandEncoder* cmdEncoder,
++							 HBTessBatchDrawResult& outResult,
++							 uint64_t& outAllocBytes) override;
++	void hbEncodeTessRaster(MVKCommandEncoder* cmdEncoder, const HBTessBatchDrawResult& res) override;
++
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+ 
+@@ -113,7 +124,7 @@ protected:
+ #pragma mark -
+ #pragma mark MVKCmdDrawIndexed
+ 
+-class MVKCmdDrawIndexed : public MVKCommand {
++class MVKCmdDrawIndexed : public MVKCommand, public MVKTessBatchableDraw {
+ 
+ public:
+ 	VkResult setContent(MVKCommandBuffer* cmdBuff,
+@@ -125,6 +136,15 @@ public:
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
+ 
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchDraw; }
++	MVKTessBatchableDraw* hbAsTessBatchableDraw() override { return this; }
++	bool hbCanBatchTessDraw(MVKCommandEncoder* cmdEncoder, uint64_t& outEstBytes) const override;
++	bool hbCanSkipNonTessDrawInBatch(MVKCommandEncoder* cmdEncoder) const override;
++	void hbEncodeTessCompute(MVKCommandEncoder* cmdEncoder,
++							 HBTessBatchDrawResult& outResult,
++							 uint64_t& outAllocBytes) override;
++	void hbEncodeTessRaster(MVKCommandEncoder* cmdEncoder, const HBTessBatchDrawResult& res) override;
++
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+ 	void encodeIndexedIndirect(MVKCommandEncoder* cmdEncoder);
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
+index f7b99b5c..abec3879 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdDraw.mm
+@@ -226,7 +226,8 @@ void MVKCmdDraw::encode(MVKCommandEncoder* cmdEncoder) {
+             case kMVKGraphicsStageVertex: {
+                 mtlTessCtlEncoder = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseTessellationVertexTessCtl);
+                 if (pipeline->needsVertexOutputBuffer()) {
+-                    vtxOutBuff = cmdEncoder->getTempMTLBuffer(_vertexCount * _instanceCount * 4 * dvcLimits.maxVertexOutputComponents, true);
++                    uint32_t vtxStride = pipeline->getTessVertexOutputStride(4 * dvcLimits.maxVertexOutputComponents);
++                    vtxOutBuff = cmdEncoder->getTempMTLBuffer((VkDeviceSize)_vertexCount * _instanceCount * vtxStride, true);
+                     [mtlTessCtlEncoder setBuffer: vtxOutBuff->_mtlBuffer
+                                           offset: vtxOutBuff->_offset
+                                          atIndex: pipeline->getImplicitBuffers(kMVKShaderStageVertex).ids[MVKImplicitBuffer::Output]];
+@@ -253,13 +254,15 @@ void MVKCmdDraw::encode(MVKCommandEncoder* cmdEncoder) {
+             case kMVKGraphicsStageTessControl: {
+                 mtlTessCtlEncoder = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseTessellationVertexTessCtl);
+                 if (pipeline->needsTessCtlOutputBuffer()) {
+-                    tcOutBuff = cmdEncoder->getTempMTLBuffer(outControlPointCount * tessParams.patchCount * 4 * dvcLimits.maxTessellationControlPerVertexOutputComponents, true);
++                    uint32_t tcOutStride = pipeline->getTessCtlOutputStride(4 * dvcLimits.maxTessellationControlPerVertexOutputComponents);
++                    tcOutBuff = cmdEncoder->getTempMTLBuffer((VkDeviceSize)outControlPointCount * tessParams.patchCount * tcOutStride, true);
+                     [mtlTessCtlEncoder setBuffer: tcOutBuff->_mtlBuffer
+                                           offset: tcOutBuff->_offset
+                                          atIndex: pipeline->getImplicitBuffers(kMVKShaderStageTessCtl).ids[MVKImplicitBuffer::Output]];
+                 }
+                 if (pipeline->needsTessCtlPatchOutputBuffer()) {
+-                    tcPatchOutBuff = cmdEncoder->getTempMTLBuffer(tessParams.patchCount * 4 * dvcLimits.maxTessellationControlPerPatchOutputComponents, true);
++                    uint32_t tcPatchStride = pipeline->getTessCtlPatchOutputStride(4 * dvcLimits.maxTessellationControlPerPatchOutputComponents);
++                    tcPatchOutBuff = cmdEncoder->getTempMTLBuffer((VkDeviceSize)tessParams.patchCount * tcPatchStride, true);
+                     [mtlTessCtlEncoder setBuffer: tcPatchOutBuff->_mtlBuffer
+                                           offset: tcPatchOutBuff->_offset
+                                          atIndex: pipeline->getImplicitBuffers(kMVKShaderStageTessCtl).ids[MVKImplicitBuffer::PatchOutput]];
+@@ -350,6 +353,228 @@ void MVKCmdDraw::encode(MVKCommandEncoder* cmdEncoder) {
+ }
+ 
+ 
++// Highball B-32: the tessellation batching code below is shared by MVKCmdDraw and MVKCmdDrawIndexed.
++// This is everything that differs between the two.
++struct HBTessDrawParams {
++	uint32_t elementCount;		// _vertexCount, or _indexCount for an indexed draw
++	uint32_t instanceCount;
++	NSUInteger stageInFirst;	// _firstVertex, or _vertexOffset for an indexed draw
++	uint32_t firstInstance;
++	uint32_t firstIndex;		// Indexed draws only
++	bool isIndexed;
++};
++
++static bool hbTessDrawCanSkipNonTess(MVKCommandEncoder* cmdEncoder, const HBTessDrawParams& draw) {
++	auto* pipeline = cmdEncoder->getGraphicsPipeline();
++	if (!pipeline || pipeline->isTessellationPipeline() || !pipeline->hasValidMTLPipelineStates()) { return false; }
++	if (pipeline->getVkPrimitiveTopology() == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN) { return false; }
++	if (draw.isIndexed && draw.elementCount > 0 && draw.instanceCount > 0 && cmdEncoder->getVkGraphics()._indexBuffer.vkIndexType == VK_INDEX_TYPE_UINT8) { return false; }
++	return true;
++}
++
++static bool hbTessDrawCanBatch(MVKCommandEncoder* cmdEncoder, const HBTessDrawParams& draw, uint64_t& outEstBytes) {
++	outEstBytes = 0;
++	auto* pipeline = cmdEncoder->getGraphicsPipeline();
++	if (!pipeline || !pipeline->isTessellationPipeline() || !pipeline->hasValidMTLPipelineStates()) { return false; }
++	if (pipeline->getVkPrimitiveTopology() == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN) { return false; }
++	if (draw.elementCount == 0 || draw.instanceCount == 0) { return true; }
++	if (draw.isIndexed && cmdEncoder->getVkGraphics()._indexBuffer.vkIndexType == VK_INDEX_TYPE_UINT8) { return false; }
++	auto& dvcLimits = cmdEncoder->getDeviceProperties().limits;
++	uint32_t inCP = cmdEncoder->getVkGraphics().getPatchControlPoints();
++	uint32_t outCP = pipeline->getOutputControlPointCount();
++	uint64_t patchCount = (uint64_t)mvkCeilingDivide(draw.elementCount, inCP) * draw.instanceCount;
++	if (pipeline->needsTessCtlOutputBuffer()) {
++		uint32_t tcOutStride = pipeline->getTessCtlOutputStride(4 * dvcLimits.maxTessellationControlPerVertexOutputComponents);
++		outEstBytes += mvkAlignByteCount((uint64_t)outCP * patchCount * tcOutStride, 256);
++	}
++	if (pipeline->needsTessCtlPatchOutputBuffer()) {
++		uint32_t tcPatchStride = pipeline->getTessCtlPatchOutputStride(4 * dvcLimits.maxTessellationControlPerPatchOutputComponents);
++		outEstBytes += mvkAlignByteCount(patchCount * tcPatchStride, 256);
++	}
++	outEstBytes += mvkAlignByteCount(patchCount * sizeof(MTLQuadTessellationFactorsHalf), 256);
++	return true;
++}
++
++static void hbTessDrawEncodeCompute(MVKCommandEncoder* cmdEncoder,
++									const HBTessDrawParams& draw,
++									HBTessBatchDrawResult& outResult,
++									uint64_t& outAllocBytes) {
++	outResult = {};
++	outAllocBytes = 0;
++	if (draw.elementCount == 0 || draw.instanceCount == 0) { return; }
++
++	auto* pipeline = cmdEncoder->getGraphicsPipeline();
++	auto& mtlFeats = cmdEncoder->getMetalFeatures();
++	auto& dvcLimits = cmdEncoder->getDeviceProperties().limits;
++	cmdEncoder->_isIndexedDraw = draw.isIndexed;
++
++	// Indexed draws only: the index buffer the vertex stage reads its indices from.
++	MVKIndexMTLBufferBinding ibb;
++	VkDeviceSize idxBuffOffset = 0;
++	if (draw.isIndexed) {
++		ibb = cmdEncoder->getVkGraphics()._indexBuffer;
++		size_t idxSize = mvkMTLIndexTypeSizeInBytes((MTLIndexType)ibb.mtlIndexType);
++		idxBuffOffset = ibb.offset + (draw.firstIndex * idxSize);
++	}
++
++	struct {
++		uint32_t inControlPointCount = 0;
++		uint32_t patchCount = 0;
++	} tessParams;
++	tessParams.inControlPointCount = cmdEncoder->getVkGraphics().getPatchControlPoints();
++	uint32_t outControlPointCount = pipeline->getOutputControlPointCount();
++	tessParams.patchCount = mvkCeilingDivide(draw.elementCount, tessParams.inControlPointCount) * draw.instanceCount;
++
++	const MVKMTLBufferAllocation* sharedDrawID = pipeline->needsDrawIdBuffer() ? cmdEncoder->hbEnsureTessDrawID() : nullptr;
++	const MVKMTLBufferAllocation* sharedVtxOut = nullptr;
++
++	// Stage 1: Vertex (compute)
++	cmdEncoder->finalizeDrawState(kMVKGraphicsStageVertex);
++	if (!pipeline->hasValidMTLPipelineStates()) { return; }
++	id<MTLComputeCommandEncoder> mtlTessCtlEncoder = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseTessellationVertexTessCtl);
++	if (pipeline->needsVertexOutputBuffer()) {
++		uint32_t vtxStride = pipeline->getTessVertexOutputStride(4 * dvcLimits.maxVertexOutputComponents);
++		VkDeviceSize needVtxBytes = (VkDeviceSize)draw.elementCount * draw.instanceCount * vtxStride;
++		sharedVtxOut = cmdEncoder->hbEnsureTessVtxOut(needVtxBytes);
++		[mtlTessCtlEncoder setBuffer: sharedVtxOut->_mtlBuffer
++							  offset: sharedVtxOut->_offset
++							 atIndex: pipeline->getImplicitBuffers(kMVKShaderStageVertex).ids[MVKImplicitBuffer::Output]];
++	}
++	if (pipeline->needsDrawIdBuffer()) {
++		[mtlTessCtlEncoder setBuffer: sharedDrawID->_mtlBuffer
++							  offset: sharedDrawID->_offset
++							 atIndex: pipeline->getImplicitBuffers(kMVKShaderStageVertex).ids[MVKImplicitBuffer::DrawId]];
++	}
++	if (draw.isIndexed) {
++		[mtlTessCtlEncoder setBuffer: ibb.mtlBuffer
++							  offset: idxBuffOffset
++							 atIndex: pipeline->getImplicitBuffers(kMVKShaderStageVertex).ids[MVKImplicitBuffer::Index]];
++	}
++	[mtlTessCtlEncoder setStageInRegion: MTLRegionMake2D(draw.stageInFirst, draw.firstInstance, draw.elementCount, draw.instanceCount)];
++	cmdEncoder->getState().offsetZeroDivisorVertexBuffers(*cmdEncoder, kMVKGraphicsStageVertex, pipeline, draw.firstInstance);
++	id<MTLComputePipelineState> vtxState = !draw.isIndexed ? pipeline->getTessVertexStageState()
++		: ibb.mtlIndexType == MTLIndexTypeUInt16 ? pipeline->getTessVertexStageIndex16State()
++		: pipeline->getTessVertexStageIndex32State();
++	if (mtlFeats.nonUniformThreadgroups) {
++		[mtlTessCtlEncoder dispatchThreads: MTLSizeMake(draw.elementCount, draw.instanceCount, 1)
++					 threadsPerThreadgroup: MTLSizeMake(vtxState.threadExecutionWidth, 1, 1)];
++	} else {
++		[mtlTessCtlEncoder dispatchThreadgroups: MTLSizeMake(mvkCeilingDivide(draw.elementCount, vtxState.threadExecutionWidth), draw.instanceCount, 1)
++						  threadsPerThreadgroup: MTLSizeMake(vtxState.threadExecutionWidth, 1, 1)];
++	}
++
++	// Stage 2: Tessellation Control (compute)
++	cmdEncoder->finalizeDrawState(kMVKGraphicsStageTessControl);
++	if (!pipeline->hasValidMTLPipelineStates()) { return; }
++	mtlTessCtlEncoder = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseTessellationVertexTessCtl);
++	if (pipeline->needsTessCtlOutputBuffer()) {
++		uint32_t tcOutStride = pipeline->getTessCtlOutputStride(4 * dvcLimits.maxTessellationControlPerVertexOutputComponents);
++		VkDeviceSize sz = (VkDeviceSize)outControlPointCount * tessParams.patchCount * tcOutStride;
++		outResult.tcOut = cmdEncoder->hbAllocTessArenaSlice(sz);
++		outAllocBytes += sz;
++		[mtlTessCtlEncoder setBuffer: outResult.tcOut.mtlBuffer
++							  offset: outResult.tcOut.offset
++							 atIndex: pipeline->getImplicitBuffers(kMVKShaderStageTessCtl).ids[MVKImplicitBuffer::Output]];
++	}
++	if (pipeline->needsTessCtlPatchOutputBuffer()) {
++		uint32_t tcPatchStride = pipeline->getTessCtlPatchOutputStride(4 * dvcLimits.maxTessellationControlPerPatchOutputComponents);
++		VkDeviceSize sz = (VkDeviceSize)tessParams.patchCount * tcPatchStride;
++		outResult.tcPatchOut = cmdEncoder->hbAllocTessArenaSlice(sz);
++		outAllocBytes += sz;
++		[mtlTessCtlEncoder setBuffer: outResult.tcPatchOut.mtlBuffer
++							  offset: outResult.tcPatchOut.offset
++							 atIndex: pipeline->getImplicitBuffers(kMVKShaderStageTessCtl).ids[MVKImplicitBuffer::PatchOutput]];
++	}
++	{
++		VkDeviceSize sz = (VkDeviceSize)tessParams.patchCount * sizeof(MTLQuadTessellationFactorsHalf);
++		outResult.tcLevel = cmdEncoder->hbAllocTessArenaSlice(sz);
++		outAllocBytes += sz;
++		[mtlTessCtlEncoder setBuffer: outResult.tcLevel.mtlBuffer
++							  offset: outResult.tcLevel.offset
++							 atIndex: pipeline->getImplicitBuffers(kMVKShaderStageTessCtl).ids[MVKImplicitBuffer::TessLevel]];
++	}
++	cmdEncoder->setComputeBytes(mtlTessCtlEncoder,
++								&tessParams,
++								sizeof(tessParams),
++								pipeline->getImplicitBuffers(kMVKShaderStageTessCtl).ids[MVKImplicitBuffer::IndirectParams]);
++	if (pipeline->needsVertexOutputBuffer()) {
++		[mtlTessCtlEncoder setBuffer: sharedVtxOut->_mtlBuffer
++							  offset: sharedVtxOut->_offset
++							 atIndex: cmdEncoder->getDevice()->getMetalBufferIndexForVertexAttributeBinding(kMVKTessCtlInputBufferBinding)];
++	}
++	NSUInteger sgSize = pipeline->getTessControlStageState().threadExecutionWidth;
++	NSUInteger wgSize = mvkLeastCommonMultiple(outControlPointCount, sgSize);
++	while (wgSize > dvcLimits.maxComputeWorkGroupSize[0]) {
++		sgSize >>= 1;
++		wgSize = mvkLeastCommonMultiple(outControlPointCount, sgSize);
++	}
++	if (mtlFeats.nonUniformThreadgroups) {
++		[mtlTessCtlEncoder dispatchThreads: MTLSizeMake(tessParams.patchCount * outControlPointCount, 1, 1)
++					 threadsPerThreadgroup: MTLSizeMake(wgSize, 1, 1)];
++	} else {
++		[mtlTessCtlEncoder dispatchThreadgroups: MTLSizeMake(mvkCeilingDivide(tessParams.patchCount * outControlPointCount, wgSize), 1, 1)
++						  threadsPerThreadgroup: MTLSizeMake(wgSize, 1, 1)];
++	}
++
++	outResult.outControlPointCount = outControlPointCount;
++	outResult.patchCount = tessParams.patchCount;
++	outResult.valid = true;
++}
++
++static void hbTessDrawEncodeRaster(MVKCommandEncoder* cmdEncoder, bool isIndexed, const HBTessBatchDrawResult& res) {
++	if (!res.valid) { return; }
++	auto* pipeline = cmdEncoder->getGraphicsPipeline();
++	cmdEncoder->_isIndexedDraw = isIndexed;
++	cmdEncoder->finalizeDrawState(kMVKGraphicsStageRasterization);
++	if (!pipeline->hasValidMTLPipelineStates()) { return; }
++
++	if (pipeline->needsTessCtlOutputBuffer()) {
++		cmdEncoder->getMtlGraphics().bindVertexBuffer(cmdEncoder->_mtlRenderEncoder,
++													  res.tcOut.mtlBuffer,
++													  res.tcOut.offset,
++													  cmdEncoder->getDevice()->getMetalBufferIndexForVertexAttributeBinding(kMVKTessEvalInputBufferBinding));
++	}
++	if (pipeline->needsTessCtlPatchOutputBuffer()) {
++		cmdEncoder->getMtlGraphics().bindVertexBuffer(cmdEncoder->_mtlRenderEncoder,
++													  res.tcPatchOut.mtlBuffer,
++													  res.tcPatchOut.offset,
++													  cmdEncoder->getDevice()->getMetalBufferIndexForVertexAttributeBinding(kMVKTessEvalPatchInputBufferBinding));
++	}
++	cmdEncoder->getMtlGraphics().bindVertexBuffer(cmdEncoder->_mtlRenderEncoder,
++												  res.tcLevel.mtlBuffer,
++												  res.tcLevel.offset,
++												  cmdEncoder->getDevice()->getMetalBufferIndexForVertexAttributeBinding(kMVKTessEvalLevelBufferBinding));
++	[cmdEncoder->_mtlRenderEncoder setTessellationFactorBuffer: res.tcLevel.mtlBuffer
++														offset: res.tcLevel.offset
++												instanceStride: 0];
++	[cmdEncoder->_mtlRenderEncoder drawPatches: res.outControlPointCount
++									patchStart: 0
++									patchCount: res.patchCount
++							  patchIndexBuffer: nil
++						patchIndexBufferOffset: 0
++								 instanceCount: 1
++								  baseInstance: 0];
++}
++
++bool MVKCmdDraw::hbCanSkipNonTessDrawInBatch(MVKCommandEncoder* cmdEncoder) const {
++	return hbTessDrawCanSkipNonTess(cmdEncoder, { _vertexCount, _instanceCount, _firstVertex, _firstInstance, 0, false });
++}
++
++bool MVKCmdDraw::hbCanBatchTessDraw(MVKCommandEncoder* cmdEncoder, uint64_t& outEstBytes) const {
++	return hbTessDrawCanBatch(cmdEncoder, { _vertexCount, _instanceCount, _firstVertex, _firstInstance, 0, false }, outEstBytes);
++}
++
++void MVKCmdDraw::hbEncodeTessCompute(MVKCommandEncoder* cmdEncoder,
++									 HBTessBatchDrawResult& outResult,
++									 uint64_t& outAllocBytes) {
++	hbTessDrawEncodeCompute(cmdEncoder, { _vertexCount, _instanceCount, _firstVertex, _firstInstance, 0, false }, outResult, outAllocBytes);
++}
++
++void MVKCmdDraw::hbEncodeTessRaster(MVKCommandEncoder* cmdEncoder, const HBTessBatchDrawResult& res) {
++	hbTessDrawEncodeRaster(cmdEncoder, false, res);
++}
++
++
+ #pragma mark -
+ #pragma mark MVKCmdDrawIndexed
+ 
+@@ -511,7 +736,8 @@ void MVKCmdDrawIndexed::encode(MVKCommandEncoder* cmdEncoder) {
+             case kMVKGraphicsStageVertex: {
+                 mtlTessCtlEncoder = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseTessellationVertexTessCtl);
+                 if (pipeline->needsVertexOutputBuffer()) {
+-                    vtxOutBuff = cmdEncoder->getTempMTLBuffer(_indexCount * _instanceCount * 4 * dvcLimits.maxVertexOutputComponents, true);
++                    uint32_t vtxStride = pipeline->getTessVertexOutputStride(4 * dvcLimits.maxVertexOutputComponents);
++                    vtxOutBuff = cmdEncoder->getTempMTLBuffer((VkDeviceSize)_indexCount * _instanceCount * vtxStride, true);
+                     [mtlTessCtlEncoder setBuffer: vtxOutBuff->_mtlBuffer
+                                           offset: vtxOutBuff->_offset
+                                          atIndex: pipeline->getImplicitBuffers(kMVKShaderStageVertex).ids[MVKImplicitBuffer::Output]];
+@@ -541,13 +767,15 @@ void MVKCmdDrawIndexed::encode(MVKCommandEncoder* cmdEncoder) {
+             case kMVKGraphicsStageTessControl: {
+                 mtlTessCtlEncoder = cmdEncoder->getMTLComputeEncoder(kMVKCommandUseTessellationVertexTessCtl);
+                 if (pipeline->needsTessCtlOutputBuffer()) {
+-                    tcOutBuff = cmdEncoder->getTempMTLBuffer(outControlPointCount * tessParams.patchCount * 4 * dvcLimits.maxTessellationControlPerVertexOutputComponents, true);
++                    uint32_t tcOutStride = pipeline->getTessCtlOutputStride(4 * dvcLimits.maxTessellationControlPerVertexOutputComponents);
++                    tcOutBuff = cmdEncoder->getTempMTLBuffer((VkDeviceSize)outControlPointCount * tessParams.patchCount * tcOutStride, true);
+                     [mtlTessCtlEncoder setBuffer: tcOutBuff->_mtlBuffer
+                                           offset: tcOutBuff->_offset
+                                          atIndex: pipeline->getImplicitBuffers(kMVKShaderStageTessCtl).ids[MVKImplicitBuffer::Output]];
+                 }
+                 if (pipeline->needsTessCtlPatchOutputBuffer()) {
+-                    tcPatchOutBuff = cmdEncoder->getTempMTLBuffer(tessParams.patchCount * 4 * dvcLimits.maxTessellationControlPerPatchOutputComponents, true);
++                    uint32_t tcPatchStride = pipeline->getTessCtlPatchOutputStride(4 * dvcLimits.maxTessellationControlPerPatchOutputComponents);
++                    tcPatchOutBuff = cmdEncoder->getTempMTLBuffer((VkDeviceSize)tessParams.patchCount * tcPatchStride, true);
+                     [mtlTessCtlEncoder setBuffer: tcPatchOutBuff->_mtlBuffer
+                                           offset: tcPatchOutBuff->_offset
+                                          atIndex: pipeline->getImplicitBuffers(kMVKShaderStageTessCtl).ids[MVKImplicitBuffer::PatchOutput]];
+@@ -646,6 +874,25 @@ void MVKCmdDrawIndexed::encode(MVKCommandEncoder* cmdEncoder) {
+ }
+ 
+ 
++bool MVKCmdDrawIndexed::hbCanSkipNonTessDrawInBatch(MVKCommandEncoder* cmdEncoder) const {
++	return hbTessDrawCanSkipNonTess(cmdEncoder, { _indexCount, _instanceCount, (NSUInteger)_vertexOffset, _firstInstance, _firstIndex, true });
++}
++
++bool MVKCmdDrawIndexed::hbCanBatchTessDraw(MVKCommandEncoder* cmdEncoder, uint64_t& outEstBytes) const {
++	return hbTessDrawCanBatch(cmdEncoder, { _indexCount, _instanceCount, (NSUInteger)_vertexOffset, _firstInstance, _firstIndex, true }, outEstBytes);
++}
++
++void MVKCmdDrawIndexed::hbEncodeTessCompute(MVKCommandEncoder* cmdEncoder,
++											HBTessBatchDrawResult& outResult,
++											uint64_t& outAllocBytes) {
++	hbTessDrawEncodeCompute(cmdEncoder, { _indexCount, _instanceCount, (NSUInteger)_vertexOffset, _firstInstance, _firstIndex, true }, outResult, outAllocBytes);
++}
++
++void MVKCmdDrawIndexed::hbEncodeTessRaster(MVKCommandEncoder* cmdEncoder, const HBTessBatchDrawResult& res) {
++	hbTessDrawEncodeRaster(cmdEncoder, true, res);
++}
++
++
+ // This is totally arbitrary, but we're forced to do this because we don't know how many vertices
+ // there are at encoding time. And this will probably be inadequate for large instanced draws.
+ // TODO: Consider breaking up such draws using different base instance values. But this will
+@@ -765,6 +1012,7 @@ void MVKCmdDrawIndirect::encode(MVKCommandEncoder* cmdEncoder) {
+     NSUInteger tcWorkgroupSize = 0;
+ 
+     if (pipeline->isTessellationPipeline()) {
++        if (mvkHighballBarrierStat()) { mvkHighballTessBatchStat(0, 0, 0, _drawCount); }
+         // We can't read the indirect buffer CPU-side, since it may change between
+         // encoding and execution. So we don't know how big to make the buffers.
+         // We must assume an arbitrarily large number of vertices may be submitted.
+@@ -1087,6 +1335,7 @@ void MVKCmdDrawIndexedIndirect::encode(MVKCommandEncoder* cmdEncoder, const MVKI
+     NSUInteger tcWorkgroupSize = 0;
+ 
+     if (pipeline->isTessellationPipeline()) {
++        if (mvkHighballBarrierStat()) { mvkHighballTessBatchStat(0, 0, 0, _drawCount); }
+         // We can't read the indirect buffer CPU-side, since it may change between
+         // encoding and execution. So we don't know how big to make the buffers.
+         // We must assume an arbitrarily large number of vertices may be submitted.
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.h b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.h
+index 5119f856..7c23818f 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.h
+@@ -125,6 +125,8 @@ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
+ 
+ 	bool isTessellationPipeline() override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchBindPipeline; }
++	bool hbIsBatchableGraphicsPipeline(bool& outIsTess) const override;
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -166,6 +168,10 @@ public:
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
+ 
++	MVKTessBatchRole hbTessBatchRole() const override {
++		return (_pipelineBindPoint == VK_PIPELINE_BIND_POINT_GRAPHICS) ? kMVKTessBatchState : kMVKTessBatchBarrier;
++	}
++
+ 	~MVKCmdBindDescriptorSetsStatic() override;
+ 
+ protected:
+@@ -237,6 +243,8 @@ public:
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
+ 
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
++
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+ 
+@@ -266,6 +274,10 @@ public:
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
+ 
++	MVKTessBatchRole hbTessBatchRole() const override {
++		return (_pipelineBindPoint == VK_PIPELINE_BIND_POINT_GRAPHICS) ? kMVKTessBatchState : kMVKTessBatchBarrier;
++	}
++
+ 	~MVKCmdPushDescriptorSet() override;
+ 
+ protected:
+@@ -293,6 +305,8 @@ public:
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
+ 
++	MVKTessBatchRole hbTessBatchRole() const override;
++
+ 	~MVKCmdPushDescriptorSetWithTemplate() override;
+ 
+ protected:
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+index 455a6137..8659bd67 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdPipeline.mm
+@@ -338,6 +338,13 @@ bool MVKCmdBindGraphicsPipeline::isTessellationPipeline() {
+ 	return ((MVKGraphicsPipeline*)_pipeline)->isTessellationPipeline();
+ }
+ 
++bool MVKCmdBindGraphicsPipeline::hbIsBatchableGraphicsPipeline(bool& outIsTess) const {
++	auto* gpl = static_cast<MVKGraphicsPipeline*>(_pipeline);
++	if (!gpl || !gpl->hasValidMTLPipelineStates() || gpl->hasRemappedAttachmentLocations()) { return false; }
++	outIsTess = gpl->isTessellationPipeline();
++	return true;
++}
++
+ 
+ #pragma mark -
+ #pragma mark MVKCmdBindComputePipeline
+@@ -582,6 +589,11 @@ void MVKCmdPushDescriptorSetWithTemplate::encode(MVKCommandEncoder* cmdEncoder)
+ 	cmdEncoder->getState().pushDescriptorSet(_descUpdateTemplate, _pipelineLayout, _set, _pData);
+ }
+ 
++MVKTessBatchRole MVKCmdPushDescriptorSetWithTemplate::hbTessBatchRole() const {
++	return (_descUpdateTemplate && _descUpdateTemplate->getBindPoint() == VK_PIPELINE_BIND_POINT_GRAPHICS)
++		? kMVKTessBatchState : kMVKTessBatchBarrier;
++}
++
+ MVKCmdPushDescriptorSetWithTemplate::~MVKCmdPushDescriptorSetWithTemplate() {
+ 	if (_pipelineLayout) { _pipelineLayout->release(); }
+ 	free(_pData);
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h b/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h
+index 55132e2a..ed3825f8 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCmdRendering.h
+@@ -250,6 +250,7 @@ class MVKCmdSetSampleLocationsEnable : public MVKSingleValueCommand<VkBool32> {
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchBarrier; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -273,6 +274,7 @@ public:
+ 						const VkViewport* pViewports);
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -303,6 +305,7 @@ public:
+ 						const VkRect2D* pScissors);
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -323,6 +326,7 @@ class MVKCmdSetDepthBias : public MVKSingleValueCommand<MVKDepthBias> {
+ 
+ public:
+     void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -336,6 +340,7 @@ class MVKCmdSetDepthBiasEnable : public MVKSingleValueCommand<VkBool32> {
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -349,6 +354,7 @@ class MVKCmdSetBlendConstants : public MVKSingleValueCommand<MVKColor32> {
+ 
+ public:
+     void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -362,6 +368,7 @@ class MVKCmdSetDepthTestEnable : public MVKSingleValueCommand<VkBool32> {
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -375,6 +382,7 @@ class MVKCmdSetDepthWriteEnable : public MVKSingleValueCommand<VkBool32> {
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -388,6 +396,7 @@ class MVKCmdSetDepthClipEnable : public MVKSingleValueCommand<VkBool32> {
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -401,6 +410,7 @@ class MVKCmdSetDepthCompareOp : public MVKSingleValueCommand<VkCompareOp> {
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -414,6 +424,7 @@ class MVKCmdSetDepthBounds : public MVKSingleValueCommand<MVKDepthBounds> {
+ 
+ public:
+     void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+     MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -427,6 +438,7 @@ class MVKCmdSetDepthBoundsTestEnable : public MVKSingleValueCommand<VkBool32> {
+ 
+ public:
+     void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+     MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -440,6 +452,7 @@ class MVKCmdSetStencilTestEnable : public MVKSingleValueCommand<VkBool32> {
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -460,6 +473,7 @@ public:
+ 						VkCompareOp compareOp);
+ 
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -483,6 +497,7 @@ public:
+ 						uint32_t stencilCompareMask);
+ 
+     void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -503,6 +518,7 @@ public:
+ 						uint32_t stencilWriteMask);
+ 
+     void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -523,6 +539,7 @@ public:
+ 						uint32_t stencilReference);
+ 
+     void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -539,6 +556,7 @@ class MVKCmdSetCullMode : public MVKSingleValueCommand<VkCullModeFlags> {
+ 
+ public:
+     void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+     MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -552,6 +570,7 @@ class MVKCmdSetFrontFace : public MVKSingleValueCommand<VkFrontFace> {
+ 
+ public:
+     void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+     MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -565,6 +584,7 @@ class MVKCmdSetPatchControlPoints : public MVKSingleValueCommand<uint32_t> {
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -578,6 +598,7 @@ class MVKCmdSetPolygonMode : public MVKSingleValueCommand<VkPolygonMode> {
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -591,6 +612,7 @@ class MVKCmdSetLineRasterizationMode : public MVKSingleValueCommand<VkLineRaster
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchBarrier; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -604,6 +626,7 @@ class MVKCmdSetLineWidth : public MVKSingleValueCommand<float> {
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -617,6 +640,7 @@ class MVKCmdSetPrimitiveTopology : public MVKSingleValueCommand<VkPrimitiveTopol
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -630,6 +654,7 @@ class MVKCmdSetPrimitiveRestartEnable : public MVKSingleValueCommand<VkBool32> {
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -643,6 +668,7 @@ class MVKCmdSetRasterizerDiscardEnable : public MVKSingleValueCommand<VkBool32>
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+@@ -656,6 +682,7 @@ class MVKCmdSetProvokingVertexMode : public MVKSingleValueCommand<VkProvokingVer
+ 
+ public:
+ 	void encode(MVKCommandEncoder* cmdEncoder) override;
++	MVKTessBatchRole hbTessBatchRole() const override { return kMVKTessBatchState; }
+ 
+ protected:
+ 	MVKCommandTypePool<MVKCommand>* getTypePool(MVKCommandPool* cmdPool) override;
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommand.h b/MoltenVK/MoltenVK/Commands/MVKCommand.h
+index ca029013..89e6522e 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommand.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommand.h
+@@ -24,6 +24,53 @@
+ class MVKCommandBuffer;
+ class MVKCommandEncoder;
+ class MVKCommandPool;
++struct MVKMTLBufferAllocation;
++
++/** Highball B-32: classification of an MVKCommand for contiguous tessellation batching. */
++enum MVKTessBatchRole : uint8_t {
++	kMVKTessBatchBarrier = 0,       // Default: ends any active tessellation batch.
++	kMVKTessBatchState,             // Pure Vulkan graphics state mutation; safe to replay in both passes.
++	kMVKTessBatchBindPipeline,      // MVKCmdBindGraphicsPipeline; batchable if the pipeline is a tessellation pipeline.
++	kMVKTessBatchDebugMarker,       // Debug marker; skipped in compute pass, emitted once in render pass.
++	kMVKTessBatchDraw,              // Tessellation-capable direct draw command.
++};
++
++/** Highball B-32: sub-allocated slice inside the per-encoder reusable tessellation scratch arena. */
++struct HBTessArenaSlice {
++	id<MTLBuffer> mtlBuffer = nil;
++	NSUInteger offset = 0;
++};
++
++/** Highball B-32: per-draw outputs handed from Pass 1 (Compute VS+TCS) to Pass 2 (Render TES+FS). */
++struct HBTessBatchDrawResult {
++	HBTessArenaSlice tcOut;
++	HBTessArenaSlice tcPatchOut;
++	HBTessArenaSlice tcLevel;
++	uint32_t outControlPointCount = 0;
++	uint32_t patchCount = 0;
++	bool valid = false;
++};
++
++/**
++ * Highball B-32: what a direct draw command implements to take part in tessellation batching.
++ * A command exposes it through MVKCommand::hbAsTessBatchableDraw().
++ */
++class MVKTessBatchableDraw {
++public:
++	/** Returns whether this tessellation draw can join a batch, and the scratch arena bytes it will need. */
++	virtual bool hbCanBatchTessDraw(MVKCommandEncoder* cmdEncoder, uint64_t& outEstBytes) const = 0;
++	/** Returns whether this non-tessellation draw can stay inside a batch, to be encoded in Pass 2. */
++	virtual bool hbCanSkipNonTessDrawInBatch(MVKCommandEncoder* cmdEncoder) const = 0;
++	/** Pass 1: encodes the vertex and tessellation-control compute stages of this draw. */
++	virtual void hbEncodeTessCompute(MVKCommandEncoder* cmdEncoder,
++									 HBTessBatchDrawResult& outResult,
++									 uint64_t& outAllocBytes) = 0;
++	/** Pass 2: encodes the tessellation-evaluation draw from the Pass 1 outputs. */
++	virtual void hbEncodeTessRaster(MVKCommandEncoder* cmdEncoder, const HBTessBatchDrawResult& res) = 0;
++
++protected:
++	~MVKTessBatchableDraw() = default;
++};
+ 
+ 
+ #pragma mark -
+@@ -67,6 +114,15 @@ public:
+ 	/** Encodes this command on the specified command encoder. */
+ 	virtual void encode(MVKCommandEncoder* cmdEncoder) = 0;
+ 
++	/**
++	 * Highball B-32: tessellation batching hooks. A command is a batch barrier unless it says otherwise:
++	 * a command that is safe to replay in both passes must override hbTessBatchRole() itself.
++	 */
++	virtual MVKTessBatchRole hbTessBatchRole() const { return kMVKTessBatchBarrier; }
++	virtual bool hbIsBatchableGraphicsPipeline(bool& outIsTess) const { return false; }
++	/** The batching interface of a kMVKTessBatchDraw command; null for every other command. */
++	virtual MVKTessBatchableDraw* hbAsTessBatchableDraw() { return nullptr; }
++
+ protected:
+ 	friend MVKCommandBuffer;
+ 
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+index 880a5d1c..2aac24d6 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.h
+@@ -522,6 +522,11 @@ public:
+ 	/** Highball compute barrier merge: returns true if the barrier was folded into the open dispatch compute encoder. */
+ 	bool hbTryMergeComputeBarrier(uint64_t sourceStageMask, uint64_t destStageMask);
+ 
++	/** Highball B-32: reusable per-encoder tessellation scratch arena helpers (reset to offset 0 each batch). */
++	HBTessArenaSlice hbAllocTessArenaSlice(VkDeviceSize size);
++	const MVKMTLBufferAllocation* hbEnsureTessVtxOut(VkDeviceSize size);
++	const MVKMTLBufferAllocation* hbEnsureTessDrawID();
++
+ protected:
+     void addActivatedQueries(MVKQueryPool* pQueryPool, uint32_t query, uint32_t queryCount);
+     void finishQueries();
+@@ -531,6 +536,11 @@ protected:
+ 	bool hasMoreMultiviewPasses();
+ 	void beginNextMultiviewPass();
+ 	void encodeCommandsImpl(MVKCommand* command);
++	struct HBTessBatch;
++	bool hbTryEncodeTessellationBatch(MVKCommand* firstCmd, MVKCommand*& outNextCmd);
++	bool hbHasSecondTessDrawAhead(MVKCommand* firstCmd);
++	void hbEncodeTessBatchCompute(HBTessBatch& batch);
++	void hbEncodeTessBatchRaster(const HBTessBatch& batch);
+ 	void encodeGPUCounterSample(MVKGPUCounterQueryPool* mvkQryPool, uint32_t sampleIndex, MVKCounterSamplingFlags samplingPoints);
+ 	void encodeTimestampStageCounterSamples();
+ 	id<MTLFence> getStageCountersMTLFence();
+@@ -564,6 +574,12 @@ protected:
+ 	uint32_t _hbMergedWaitedMask = 0;	// Highball B-05 debug check (HB_MVK_BARRIERSTAT=1): stages waited on by active merged encoder
+ 	uint32_t _hbMergedWaitedSlots[kMVKBarrierStageCount] = {};
+ 	std::vector<MVKMTLBufferAllocation*>* _hbTempBuffers = nullptr;	// Highball B-29: batched temp-buffer pool returns per MTLCommandBuffer
++	const MVKMTLBufferAllocation* _hbTessArena = nullptr;			// Highball B-32: reusable per-encoder tessellation scratch arena
++	VkDeviceSize _hbTessArenaCapacity = 0;
++	VkDeviceSize _hbTessArenaUsed = 0;
++	const MVKMTLBufferAllocation* _hbTessVtxOut = nullptr;			// Highball B-32: reusable per-encoder VS->TCS vertex output buffer
++	VkDeviceSize _hbTessVtxOutSize = 0;
++	const MVKMTLBufferAllocation* _hbTessDrawID = nullptr;			// Highball B-32: reusable 4-byte zero draw ID buffer
+ 	MVKCommandUse _mtlBlitEncoderUse;
+ 	bool _isRenderingEntireAttachment;
+ };
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+index 21e46737..c203b6d1 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
+@@ -431,6 +431,12 @@ void MVKCommandEncoder::beginEncoding(id<MTLCommandBuffer> mtlCmdBuff, MVKComman
+     _canUseLayeredRendering = false;
+ 
+     _mtlCmdBuffer = mtlCmdBuff;        // not retained
++    _hbTessArena = nullptr;
++    _hbTessArenaCapacity = 0;
++    _hbTessArenaUsed = 0;
++    _hbTessVtxOut = nullptr;
++    _hbTessVtxOutSize = 0;
++    _hbTessDrawID = nullptr;
+ 
+ 	_cmdBuffer->setMetalObjectLabel(_mtlCmdBuffer, _cmdBuffer->_debugName);
+ }
+@@ -446,8 +452,202 @@ void MVKCommandEncoder::encodeCommands(MVKCommand* command) {
+ 	}
+ }
+ 
++HBTessArenaSlice MVKCommandEncoder::hbAllocTessArenaSlice(VkDeviceSize size) {
++	if (size == 0) { size = 16; }
++	VkDeviceSize alignedOff = mvkAlignByteCount(_hbTessArenaUsed, 256);
++	if (_hbTessArena && alignedOff + size <= _hbTessArenaCapacity) {
++		_hbTessArenaUsed = alignedOff + size;
++		return { _hbTessArena->_mtlBuffer, (NSUInteger)(_hbTessArena->_offset + alignedOff) };
++	}
++	if (_hbTessArenaUsed == 0) {
++		VkDeviceSize allocSz = std::max<VkDeviceSize>(size, mvkHighballTessBatchMaxBytes());
++		_hbTessArena = getTempMTLBuffer(allocSz, true);
++		_hbTessArenaCapacity = _hbTessArena->_length;
++		_hbTessArenaUsed = size;
++		return { _hbTessArena->_mtlBuffer, _hbTessArena->_offset };
++	}
++	// Fallback if a single draw slightly exceeded estimate: allocate a private temp buffer.
++	const MVKMTLBufferAllocation* fallback = getTempMTLBuffer(size, true);
++	return { fallback->_mtlBuffer, fallback->_offset };
++}
++
++const MVKMTLBufferAllocation* MVKCommandEncoder::hbEnsureTessVtxOut(VkDeviceSize size) {
++	if (size == 0) { size = 16; }
++	if (!_hbTessVtxOut || size > _hbTessVtxOutSize) {
++		_hbTessVtxOut = getTempMTLBuffer(size, true);
++		_hbTessVtxOutSize = _hbTessVtxOut->_length;
++	}
++	return _hbTessVtxOut;
++}
++
++const MVKMTLBufferAllocation* MVKCommandEncoder::hbEnsureTessDrawID() {
++	if (!_hbTessDrawID) {
++		_hbTessDrawID = getTempMTLBuffer(sizeof(uint32_t));
++		*(uint32_t*)_hbTessDrawID->getContents() = 0;
++	}
++	return _hbTessDrawID;
++}
++
++// Highball B-32: tessellation batching limits.
++// Commands scanned ahead for a second tessellation draw before giving up on batching.
++static constexpr uint32_t kHBTessBatchMaxLookaheadCmds = 512;
++// Tessellation draws encoded in one batch.
++static constexpr size_t kHBTessBatchMaxDraws = 1024;
++
++/** Highball B-32: working state of one tessellation batch, handed from its compute pass to its render pass. */
++struct MVKCommandEncoder::HBTessBatch {
++	MVKCommand* firstCmd = nullptr;
++	// Last tessellation draw whose compute stages were encoded in Pass 1; Pass 2 stops after it.
++	MVKCommand* lastDrawCmd = nullptr;
++	// One result per tessellation draw, in command order.
++	MVKSmallVector<HBTessBatchDrawResult, 64> results;
++	uint64_t bytes = 0;
++	MVKTessBatchStopReason stopReason = kMVKTessBatchStopEnd;
++};
++
++// Fast read-only lookahead: returns whether there is at least one more tessellation draw after
++// firstCmd before the next barrier (allowing interleaved non-tess draws).
++bool MVKCommandEncoder::hbHasSecondTessDrawAhead(MVKCommand* firstCmd) {
++	bool lookIsTess = true;
++	uint32_t lookSteps = 0;
++	for (MVKCommand* p = firstCmd->_next; p != nullptr && lookSteps < kHBTessBatchMaxLookaheadCmds; p = p->_next, lookSteps++) {
++		MVKTessBatchRole role = p->hbTessBatchRole();
++		if (role == kMVKTessBatchDraw) {
++			if (lookIsTess) { return true; }
++		} else if (role == kMVKTessBatchBindPipeline) {
++			if (!p->hbIsBatchableGraphicsPipeline(lookIsTess)) { return false; }
++		} else if (role != kMVKTessBatchState && role != kMVKTessBatchDebugMarker) {
++			return false;
++		}
++	}
++	return false;
++}
++
++// Pass 1: flush the active render pass ONCE and execute all tessellation VS+TCS compute stages in
++// ONE ComputeEncoder, skipping interleaved non-tessellation draws (which have no compute stage and
++// execute in exact original API order during Pass 2).
++void MVKCommandEncoder::hbEncodeTessBatchCompute(HBTessBatch& batch) {
++	if (_mtlRenderEncoder) { encodeStoreActions(true); }
++	getMTLComputeEncoder(kMVKCommandUseTessellationVertexTessCtl);
++
++	// Reset per-encoder scratch arena to offset 0 for this batch (previous batch's RenderEncoder
++	// has already ended, and the arena buffer is Metal-tracked so Compute waits for prior Render).
++	const uint64_t maxBatchBytes = mvkHighballTessBatchMaxBytes();
++	if (!_hbTessArena) {
++		_hbTessArena = getTempMTLBuffer(maxBatchBytes, true);
++		_hbTessArenaCapacity = _hbTessArena->_length;
++	}
++	_hbTessArenaUsed = 0;
++	const uint64_t effectiveCap = std::max<uint64_t>(maxBatchBytes, _hbTessArenaCapacity);
++
++	for (MVKCommand* c = batch.firstCmd; c != nullptr; c = c->_next) {
++		MVKTessBatchRole role = c->hbTessBatchRole();
++		if (role == kMVKTessBatchDraw) {
++			MVKTessBatchableDraw* draw = c->hbAsTessBatchableDraw();
++			if (!draw) { batch.stopReason = kMVKTessBatchStopUnbatchableDraw; break; }
++			auto* curPipe = getGraphicsPipeline();
++			if (curPipe && curPipe->isTessellationPipeline()) {
++				uint64_t estBytes = 0;
++				if (!draw->hbCanBatchTessDraw(this, estBytes)) { batch.stopReason = kMVKTessBatchStopUnbatchableDraw; break; }
++				if (!batch.results.empty() && (batch.results.size() >= kHBTessBatchMaxDraws || _hbTessArenaUsed + estBytes > effectiveCap)) {
++					batch.stopReason = kMVKTessBatchStopCap;
++					break;
++				}
++				if (!batch.results.empty()) {
++					// Reset cached Metal compute bindings so direct setBuffer calls from the prior
++					// draw's VS/TCS cannot cause stale cache hits, without ending _mtlComputeEncoder.
++					_state.beginComputeEncoding();
++				}
++				HBTessBatchDrawResult res{};
++				uint64_t allocBytes = 0;
++				draw->hbEncodeTessCompute(this, res, allocBytes);
++				batch.results.push_back(res);
++				batch.bytes += allocBytes;
++				batch.lastDrawCmd = c;
++			} else {
++				if (!draw->hbCanSkipNonTessDrawInBatch(this)) { batch.stopReason = kMVKTessBatchStopUnbatchableDraw; break; }
++			}
++		} else if (role == kMVKTessBatchBindPipeline) {
++			bool isTess = false;
++			if (!c->hbIsBatchableGraphicsPipeline(isTess)) { batch.stopReason = kMVKTessBatchStopNonTessPipeline; break; }
++			c->encode(this);
++		} else if (role == kMVKTessBatchState) {
++			c->encode(this);
++		} else if (role == kMVKTessBatchDebugMarker) {
++			// Emitted once in Pass 2 to keep debug groups balanced.
++		} else {
++			batch.stopReason = kMVKTessBatchStopBarrier;
++			break;
++		}
++	}
++}
++
++// Pass 2: transition ONCE from ComputeEncoder -> RenderEncoder and replay the same slice up to
++// batch.lastDrawCmd in exact original order inside ONE RenderEncoder.
++void MVKCommandEncoder::hbEncodeTessBatchRaster(const HBTessBatch& batch) {
++	beginMetalRenderPass(kMVKCommandUseRestartSubpass);
++
++	size_t drawIdx = 0;
++	for (MVKCommand* c = batch.firstCmd; ; c = c->_next) {
++		MVKTessBatchableDraw* draw = (c->hbTessBatchRole() == kMVKTessBatchDraw) ? c->hbAsTessBatchableDraw() : nullptr;
++		auto* curPipe = draw ? getGraphicsPipeline() : nullptr;
++		if (curPipe && curPipe->isTessellationPipeline()) {
++			draw->hbEncodeTessRaster(this, batch.results[drawIdx++]);
++		} else {
++			c->encode(this);
++		}
++		if (c == batch.lastDrawCmd) { break; }
++	}
++}
++
++bool MVKCommandEncoder::hbTryEncodeTessellationBatch(MVKCommand* firstCmd, MVKCommand*& outNextCmd) {
++	if (!mvkHighballTessBatch()) { return false; }
++	if (!firstCmd || firstCmd->hbTessBatchRole() != kMVKTessBatchDraw) { return false; }
++	MVKTessBatchableDraw* firstDraw = firstCmd->hbAsTessBatchableDraw();
++	if (!firstDraw) { return false; }
++	auto* firstPipeline = getGraphicsPipeline();
++	if (!firstPipeline || !firstPipeline->isTessellationPipeline() || !firstPipeline->hasValidMTLPipelineStates()) {
++		return false;
++	}
++	uint64_t firstEstBytes = 0;
++	if (!firstDraw->hbCanBatchTessDraw(this, firstEstBytes)) { return false; }
++
++	// Only take the batching path if there is a second tessellation draw to batch with.
++	if (!hbHasSecondTessDrawAhead(firstCmd)) { return false; }
++
++	// Ensure the render pass has started (handles pending initial clear / load before flushing).
++	restartMetalRenderPassIfNeeded();
++
++	// Snapshot Vulkan state prior to Pass 1 so Pass 2 replays the exact same state mutations.
++	MVKVulkanSharedCommandEncoderState savedVkShared = _state.vkShared();
++	MVKVulkanGraphicsCommandEncoderState savedVkGraphics = _state.vkGraphics();
++
++	// firstCmd was validated above, so Pass 1 always encodes at least that draw and sets batch.lastDrawCmd.
++	HBTessBatch batch;
++	batch.firstCmd = firstCmd;
++	hbEncodeTessBatchCompute(batch);
++
++	_state.hbRestoreVulkanGraphicsState(savedVkShared, savedVkGraphics);
++	hbEncodeTessBatchRaster(batch);
++
++	if (mvkHighballBarrierStat()) {
++		uint32_t validDraws = 0;
++		for (const auto& r : batch.results) { if (r.valid) { validDraws++; } }
++		uint32_t savedRestarts = validDraws > 1 ? (validDraws - 1) : 0;
++		mvkHighballTessBatchStat(validDraws, savedRestarts, batch.bytes, 0, batch.stopReason);
++	}
++
++	outNextCmd = batch.lastDrawCmd->_next;
++	return true;
++}
++
+ void MVKCommandEncoder::encodeCommandsImpl(MVKCommand* command) {
+     while(command) {
++        MVKCommand* nextAfterBatch = nullptr;
++        if (hbTryEncodeTessellationBatch(command, nextAfterBatch)) {
++            command = nextAfterBatch;
++            continue;
++        }
+         uint32_t prevMVPassIdx = _multiviewPassIndex;
+         command->encode(this);
+ 
+@@ -465,6 +665,12 @@ void MVKCommandEncoder::encodeCommandsImpl(MVKCommand* command) {
+ void MVKCommandEncoder::endEncoding() {
+ 	endCurrentMetalEncoding();
+ 	finishQueries();
++	_hbTessArena = nullptr;
++	_hbTessArenaCapacity = 0;
++	_hbTessArenaUsed = 0;
++	_hbTessVtxOut = nullptr;
++	_hbTessVtxOutSize = 0;
++	_hbTessDrawID = nullptr;
+ 	hbFinishTempMTLBuffers();
+ }
+ 
+@@ -472,6 +678,11 @@ void MVKCommandEncoder::encodeSecondary(MVKCommandBuffer* secondaryCmdBuffer) {
+ 	secondaryCmdBuffer->beginSecondaryEncoding(this);
+ 	MVKCommand* cmd = secondaryCmdBuffer->_head;
+ 	while (cmd) {
++		MVKCommand* nextAfterBatch = nullptr;
++		if (hbTryEncodeTessellationBatch(cmd, nextAfterBatch)) {
++			cmd = nextAfterBatch;
++			continue;
++		}
+ 		cmd->encode(this);
+ 		cmd = cmd->_next;
+ 	}
+@@ -1015,7 +1226,7 @@ void MVKCommandEncoder::updateAttachmentInputIndices(const MVKArrayRef<uint32_t>
+ }
+ 
+ void MVKCommandEncoder::finalizeDrawState(MVKGraphicsStage stage) {
+-    if (stage == kMVKGraphicsStageVertex) {
++    if (stage == kMVKGraphicsStageVertex && _mtlRenderEncoder) {
+         // Must happen before switching encoders.
+         encodeStoreActions(true);
+     }
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+index 25e6017b..6ff9081c 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.h
+@@ -118,6 +118,16 @@ struct MVKVertexBufferBinder {
+ /** Tracks state that's shared across both render and compute bind points. */
+ struct MVKVulkanSharedCommandEncoderState {
+ 	MVKSmallVector<uint8_t, 128> _pushConstants;
++	MVKVulkanSharedCommandEncoderState() = default;
++	MVKVulkanSharedCommandEncoderState(const MVKVulkanSharedCommandEncoderState& other) {
++		_pushConstants.assign(other._pushConstants.begin(), other._pushConstants.end());
++	}
++	MVKVulkanSharedCommandEncoderState& operator=(const MVKVulkanSharedCommandEncoderState& other) {
++		if (this != &other) {
++			_pushConstants.assign(other._pushConstants.begin(), other._pushConstants.end());
++		}
++		return *this;
++	}
+ };
+ 
+ struct MVKImplicitBufferData {
+@@ -125,6 +135,17 @@ struct MVKImplicitBufferData {
+ 	MVKSmallVector<uint32_t, 8> bufferSizes;
+ 	MVKSmallVector<uint32_t, 8> dynamicOffsets;
+ 	uint32_t emulatedReversedDepthViewportMask = 0;
++	MVKImplicitBufferData() = default;
++	MVKImplicitBufferData(const MVKImplicitBufferData& other) { *this = other; }
++	MVKImplicitBufferData& operator=(const MVKImplicitBufferData& other) {
++		if (this != &other) {
++			textureSwizzles.assign(other.textureSwizzles.begin(), other.textureSwizzles.end());
++			bufferSizes.assign(other.bufferSizes.begin(), other.bufferSizes.end());
++			dynamicOffsets.assign(other.dynamicOffsets.begin(), other.dynamicOffsets.end());
++			emulatedReversedDepthViewportMask = other.emulatedReversedDepthViewportMask;
++		}
++		return *this;
++	}
+ };
+ 
+ enum class MVKResourceUsageStages : uint8_t {
+@@ -505,6 +526,12 @@ public:
+ 	void beginGraphicsEncoding(VkSampleCountFlags sampleCount);
+ 	/** Begins tracking for a fresh MTLComputeCommandEncoder. */
+ 	void beginComputeEncoding();
++	/** Highball B-32: restores snapshotted Vulkan graphics+shared state between tessellation batch Pass 1 and Pass 2. */
++	void hbRestoreVulkanGraphicsState(const MVKVulkanSharedCommandEncoderState& shared,
++									  const MVKVulkanGraphicsCommandEncoderState& graphics) {
++		_vkShared = shared;
++		_vkGraphics = graphics;
++	}
+ 
+ 	/**
+ 	 * Calls the given function on either the Metal graphics or compute state tracker, whichever one is active (or neither if neither is active).
+diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+index 1f41f1be..fc649cc9 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
+@@ -965,16 +965,31 @@ void MVKVulkanCommonEncoderState::setLayout(MVKPipelineLayout* layout) {
+ 
+ MVKVulkanCommonEncoderState::MVKVulkanCommonEncoderState(const MVKVulkanCommonEncoderState& other) {
+ 	memcpy(_descriptorSets, other._descriptorSets, sizeof(_descriptorSets));
++	for (auto*& ds : _descriptorSets) {
++		if (ds == &other._pushDescriptor) { ds = &_pushDescriptor; }
++	}
+ 	_pushDescriptor = other._pushDescriptor;
+ 	setLayout(other._layout);
+-	memcpy(_pushDescriptor.cpuBuffer, other._pushDescriptor.cpuBuffer, _pushDescriptor.cpuBufferSize);
++	// Highball B-32: keep the push-descriptor bytes in this object's own _pushDescData and never keep
++	// other's pointer: a snapshot restored through operator= is destroyed right afterwards.
++	size_t pushDataSize = other._pushDescData.size();
++	if (_pushDescData.size() < pushDataSize) { _pushDescData.resize(pushDataSize); }
++	_pushDescriptor.cpuBuffer = _pushDescData.size() ? reinterpret_cast<char*>(_pushDescData.data()) : nullptr;
++	if (pushDataSize) { memcpy(_pushDescData.data(), other._pushDescData.data(), pushDataSize); }
+ }
+ 
+ MVKVulkanCommonEncoderState& MVKVulkanCommonEncoderState::operator=(const MVKVulkanCommonEncoderState& other) {
+ 	memmove(_descriptorSets, other._descriptorSets, sizeof(_descriptorSets));
++	for (auto*& ds : _descriptorSets) {
++		if (ds == &other._pushDescriptor) { ds = &_pushDescriptor; }
++	}
+ 	_pushDescriptor = other._pushDescriptor;
+ 	setLayout(other._layout);
+-	memmove(_pushDescriptor.cpuBuffer, other._pushDescriptor.cpuBuffer, _pushDescriptor.cpuBufferSize);
++	// Highball B-32: as in the copy constructor, own the bytes instead of aliasing other's storage.
++	size_t pushDataSize = other._pushDescData.size();
++	if (_pushDescData.size() < pushDataSize) { _pushDescData.resize(pushDataSize); }
++	_pushDescriptor.cpuBuffer = _pushDescData.size() ? reinterpret_cast<char*>(_pushDescData.data()) : nullptr;
++	if (pushDataSize) { memmove(_pushDescData.data(), other._pushDescData.data(), pushDataSize); }
+ 	return *this;
+ }
+ 
+diff --git a/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm b/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm
+index bc54057a..67c0175b 100644
+--- a/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm
++++ b/MoltenVK/MoltenVK/Commands/MVKMTLBufferAllocation.mm
+@@ -100,8 +100,9 @@ id<MTLBuffer> MVKMTLBufferAllocationPool::returnAllocationUnlocked(MVKMTLBufferA
+     if (!--tracker.allocationCount) {
+         if (mvkHighballTrimBufPool()) {
+             if (_mtlBufferLength == _allocationLength) {
+-                uint64_t maxIdle = (_allocationLength >= (32u << 20)) ? 2 :
+-                                   (_allocationLength >= (16u << 20)) ? 6 :
++                uint64_t maxIdle = (_allocationLength >= (64u << 20)) ? 4 :
++                                   (_allocationLength >= (32u << 20)) ? 6 :
++                                   (_allocationLength >= (16u << 20)) ? 8 :
+                                    (_allocationLength >= (4u << 20))  ? 16 : 32;
+                 if (_counts.resident >= maxIdle) {
+                     id<MTLBuffer> evictBuf = tracker.mtlBuffer;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+index 1194d409..d1b6a192 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.h
+@@ -1008,6 +1008,12 @@ public:
+ 	}
+ #endif
+ 
++	/**
++	 * Highball B-32: thread-safe cached wrapper around [MTLDevice heapTextureSizeAndAlignWithDescriptor:].
++	 * Avoids acquiring AGX::Mempool<TextureHeapElem>'s global unfair lock on repeated VkImage memory queries.
++	 */
++	MTLSizeAndAlign hbHeapTextureSizeAndAlign(MTLTextureDescriptor* desc);
++
+ 	/**
+ 	 * Highball deferred-release: keeps a Metal object the app just destroyed retained (and resident, if it is in the
+ 	 * residency set) until the GPU work submitted before the destroy is surely done. The caller still releases its
+@@ -1150,6 +1156,8 @@ protected:
+ 	bool _isPerformanceTracking = false;
+ 	void hbInitImplicitPipelineCache();
+ 	void hbTearDownImplicitPipelineCache();
++	struct HBMTLTexSizeCache;
++	HBMTLTexSizeCache* _hbTexSizeCache = nullptr;
+ 	MVKPipelineCache* _implicitPipelineCache = nullptr;
+ 	std::string _implicitPipelineCachePath;
+ 	uint64_t _implicitPipelineCacheWritten = 0;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 59d9cbe5..65cb7123 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -39,6 +39,8 @@
+ 
+ #include <sys/stat.h>
+ #include <cmath>
++#include <shared_mutex>
++#include <unordered_map>
+ 
+ using namespace std;
+ 
+@@ -56,6 +58,48 @@ static const uint32_t kAppleVendorId = 0x106b;
+ static const uint32_t kIntelVendorId = 0x8086;
+ static const uint32_t kNVVendorId = 0x10de;
+ 
++// Highball B-32: cache [MTLDevice heapTextureSizeAndAlignWithDescriptor:] to avoid AGX::Mempool lock contention.
++struct HBMTLTexSizeKey {
++	uint32_t pixelFormat;
++	uint32_t width;
++	uint32_t height;
++	uint32_t depth;
++	uint32_t resourceOptions;
++	uint32_t usage;
++	uint16_t mipmapLevelCount;
++	uint16_t arrayLength;
++	uint16_t sampleCount;
++	uint8_t textureType;
++	uint8_t flags; // bit0: allowGPUOptimizedContents, bits1..7: compressionType
++
++	bool operator==(const HBMTLTexSizeKey& o) const {
++		return memcmp(this, &o, sizeof(*this)) == 0;
++	}
++};
++
++struct HBMTLTexSizeKeyHash {
++	size_t operator()(const HBMTLTexSizeKey& k) const {
++		const uint64_t* p = reinterpret_cast<const uint64_t*>(&k);
++		uint64_t h = 14695981039346656037ull;
++		for (size_t i = 0; i < sizeof(k) / 8; i++) {
++			h ^= p[i];
++			h *= 1099511628211ull;
++		}
++		return (size_t)h;
++	}
++};
++
++// Entries the texture size cache will hold. Once full, lookups still hit but new sizes are not stored.
++static constexpr size_t kHBTexSizeCacheMaxEntries = 16384;
++
++struct MVKDevice::HBMTLTexSizeCache {
++	std::shared_mutex lock;
++	std::unordered_map<HBMTLTexSizeKey, MTLSizeAndAlign, HBMTLTexSizeKeyHash> map;
++	std::atomic<uint64_t> hits{0};
++	std::atomic<uint64_t> misses{0};
++	std::atomic<uint64_t> lastLogNs{0};
++};
++
+ // These appear in conditional code, and may be unused on some platform builds.
+ [[maybe_unused]] static const uint32_t kAMDRadeonRX5700DeviceId = 0x731f;
+ [[maybe_unused]] static const uint32_t kAMDRadeonRX5500DeviceId = 0x7340;
+@@ -5260,6 +5304,7 @@ MVKDevice::MVKDevice(MVKPhysicalDevice* physicalDevice, const VkDeviceCreateInfo
+ 		_dedicatedTempBufferAllocator = new MVKMTLBufferAllocator(this, _physicalDevice->_metalFeatures.maxQueryBufferSize, true, true, MTLStorageModePrivate);
+ 	}
+ 
++	_hbTexSizeCache = new HBMTLTexSizeCache();
+ 	hbInitImplicitPipelineCache();
+ 
+ 	MVKLogInfo("Created VkDevice to run on GPU %s with the following %d Vulkan extensions enabled:%s",
+@@ -5500,6 +5545,71 @@ void MVKDevice::enableExtensions(const VkDeviceCreateInfo* pCreateInfo) {
+ 													 &_physicalDevice->_supportedExtensions));
+ }
+ 
++MTLSizeAndAlign MVKDevice::hbHeapTextureSizeAndAlign(MTLTextureDescriptor* desc) {
++	static const bool enabled = [] {
++		const char* env = getenv("HB_MVK_TEXSIZE_CACHE");
++		return !env || env[0] != '0';
++	}();
++	if (!enabled || !_hbTexSizeCache || !desc) {
++		return [_physicalDevice->getMTLDevice() heapTextureSizeAndAlignWithDescriptor: desc];
++	}
++
++	uint8_t flags = desc.allowGPUOptimizedContents ? 1u : 0u;
++#if MVK_MACOS
++	if (@available(macOS 12.5, *)) {
++		flags |= (uint8_t)((desc.compressionType & 0x7fu) << 1);
++	}
++#endif
++	HBMTLTexSizeKey key{};
++	key.pixelFormat = (uint32_t)desc.pixelFormat;
++	key.width = (uint32_t)desc.width;
++	key.height = (uint32_t)desc.height;
++	key.depth = (uint32_t)desc.depth;
++	key.resourceOptions = (uint32_t)desc.resourceOptions;
++	key.usage = (uint32_t)desc.usage;
++	key.mipmapLevelCount = (uint16_t)desc.mipmapLevelCount;
++	key.arrayLength = (uint16_t)desc.arrayLength;
++	key.sampleCount = (uint16_t)desc.sampleCount;
++	key.textureType = (uint8_t)desc.textureType;
++	key.flags = flags;
++
++	{
++		std::shared_lock<std::shared_mutex> rlock(_hbTexSizeCache->lock);
++		auto it = _hbTexSizeCache->map.find(key);
++		if (it != _hbTexSizeCache->map.end()) {
++			MTLSizeAndAlign res = it->second;
++			rlock.unlock();
++			if (mvkHighballBarrierStat()) {
++				_hbTexSizeCache->hits.fetch_add(1, std::memory_order_relaxed);
++				uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++				uint64_t prev = _hbTexSizeCache->lastLogNs.load(std::memory_order_relaxed);
++				if (prev == 0) {
++					_hbTexSizeCache->lastLogNs.compare_exchange_strong(prev, now, std::memory_order_relaxed);
++				} else if (now - prev >= 1000000000ull && _hbTexSizeCache->lastLogNs.compare_exchange_strong(prev, now, std::memory_order_relaxed)) {
++					uint64_t h = _hbTexSizeCache->hits.exchange(0, std::memory_order_relaxed);
++					uint64_t m = _hbTexSizeCache->misses.exchange(0, std::memory_order_relaxed);
++					if (h + m >= 100) {
++						fprintf(stderr, "hb-texsize: %.2fs hits=%llu misses=%llu\n", (double)(now - prev) / 1e9, (unsigned long long)h, (unsigned long long)m);
++					}
++				}
++			}
++			return res;
++		}
++	}
++
++	MTLSizeAndAlign res = [_physicalDevice->getMTLDevice() heapTextureSizeAndAlignWithDescriptor: desc];
++	{
++		std::unique_lock<std::shared_mutex> wlock(_hbTexSizeCache->lock);
++		if (_hbTexSizeCache->map.size() < kHBTexSizeCacheMaxEntries) {
++			_hbTexSizeCache->map.emplace(key, res);
++		}
++	}
++	if (mvkHighballBarrierStat()) {
++		_hbTexSizeCache->misses.fetch_add(1, std::memory_order_relaxed);
++	}
++	return res;
++}
++
+ // Create the command queues
+ // Highball deferred-release (gin-19 experiment): see MVKDevice::deferRelease() in MVKDevice.h.
+ __attribute__((used)) static const char* const kHighballDeferredRelease = "HIGHBALL deferred-release";
+@@ -5679,6 +5789,8 @@ void MVKDevice::reservePrivateData(const VkDeviceCreateInfo* pCreateInfo) {
+ }
+ 
+ MVKDevice::~MVKDevice() {
++	delete _hbTexSizeCache;
++	_hbTexSizeCache = nullptr;
+ 	hbTearDownImplicitPipelineCache();
+ 	if (_isPerformanceTracking) {
+ 		auto perfLogStyle = getMVKConfig().activityPerformanceLoggingStyle;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+index 7cdcacd3..d17996ee 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -106,7 +106,7 @@ id<MTLTexture> MVKImagePlane::getMTLTexture() {
+             // Metal support for depth/stencil from heaps is flaky
+             _heapAllocation.heap = dvcMem->getMTLHeap();
+             _heapAllocation.offset = memoryBinding->getDeviceMemoryOffset() + _subresources[0].layout.offset;
+-            const auto texSizeAlign = [dvcMem->getMTLDevice() heapTextureSizeAndAlignWithDescriptor:mtlTexDesc];
++            const auto texSizeAlign = _image->getDevice()->hbHeapTextureSizeAndAlign(mtlTexDesc);
+             _heapAllocation.size = texSizeAlign.size;
+             _heapAllocation.align = texSizeAlign.align;
+             tex = [_heapAllocation.heap
+@@ -329,9 +329,9 @@ void MVKImagePlane::initSubresources(const VkImageCreateInfo* pCreateInfo) {
+         MTLTextureDescriptor* mtlTexDesc = newMTLTextureDescriptor(); // temp retain
+         if (mtlTexDesc.textureType == MTLTextureType2D) { mtlTexDesc.textureType = MTLTextureType2DArray; }
+         mtlTexDesc.arrayLength = 1;
+-        NSUInteger oneLayer = [_image->getMTLDevice() heapTextureSizeAndAlignWithDescriptor: mtlTexDesc].size;
++        NSUInteger oneLayer = _image->getDevice()->hbHeapTextureSizeAndAlign(mtlTexDesc).size;
+         mtlTexDesc.arrayLength = 2;
+-        NSUInteger layerStride = [_image->getMTLDevice() heapTextureSizeAndAlignWithDescriptor: mtlTexDesc].size - oneLayer;
++        NSUInteger layerStride = _image->getDevice()->hbHeapTextureSizeAndAlign(mtlTexDesc).size - oneLayer;
+         [mtlTexDesc release]; // temp release
+ 
+         const VkExtent2D blockSize = hbPixFmts->getBlockTexelSize(_image->getVkFormat());
+@@ -358,17 +358,17 @@ void MVKImagePlane::initSubresources(const VkImageCreateInfo* pCreateInfo) {
+         if (_planeIndex > 0 && _image->getMemoryBindingCount() == 1) {
+             // Respect device alignment requirements when determing the offset of the current plane.
+             MTLTextureDescriptor* lastPlaneMtlTexDesc = _image->_planes[_planeIndex - 1]->newMTLTextureDescriptor(); // temp retain
+-            MTLSizeAndAlign lastPlaneSizeAndAlign = [_image->getMTLDevice() heapTextureSizeAndAlignWithDescriptor: lastPlaneMtlTexDesc];
++            MTLSizeAndAlign lastPlaneSizeAndAlign = _image->getDevice()->hbHeapTextureSizeAndAlign(lastPlaneMtlTexDesc);
+             [lastPlaneMtlTexDesc release];                                                                           // temp release
+ 
+-            const MTLSizeAndAlign imgSizeAndAlign = [_image->getMTLDevice() heapTextureSizeAndAlignWithDescriptor: mtlTexDesc];
++            const MTLSizeAndAlign imgSizeAndAlign = _image->getDevice()->hbHeapTextureSizeAndAlign(mtlTexDesc);
+             const VkSubresourceLayout& firstLayout = _image->_planes[_planeIndex - 1]->_subresources[0].layout;
+             offset = mvkAlignByteRef(firstLayout.offset + lastPlaneSizeAndAlign.size, imgSizeAndAlign.align);
+         }
+ 
+         // Determine the size of each layer.
+         mtlTexDesc.arrayLength = 1;
+-        const MTLSizeAndAlign layerSizeAndAlign = [_image->getMTLDevice() heapTextureSizeAndAlignWithDescriptor: mtlTexDesc];
++        const MTLSizeAndAlign layerSizeAndAlign = _image->getDevice()->hbHeapTextureSizeAndAlign(mtlTexDesc);
+ 
+         // Determine the number of texel blocks in each direction.
+         const VkExtent2D fmtBlockSize = _image->getPixelFormats()->getBlockTexelSize(_image->getVkFormat());
+@@ -389,7 +389,7 @@ void MVKImagePlane::initSubresources(const VkImageCreateInfo* pCreateInfo) {
+             mtlTexDesc.height = mipExtent.height;
+             mtlTexDesc.depth = mipExtent.depth;
+             mtlTexDesc.mipmapLevelCount = 1;
+-            MTLSizeAndAlign levelSizeAndAlign = [_image->getMTLDevice() heapTextureSizeAndAlignWithDescriptor: mtlTexDesc];
++            MTLSizeAndAlign levelSizeAndAlign = _image->getDevice()->hbHeapTextureSizeAndAlign(mtlTexDesc);
+ 
+             // Add a padding corner tile, if necessary. This seems to be left out when querying
+             // heapTextureSizeAndAlignWithDescriptor on a single mip layer.
+@@ -1440,7 +1440,7 @@ MVKImage::MVKImage(MVKDevice* device, const VkImageCreateInfo* pCreateInfo) : MV
+         MVKImageMemoryBinding* memoryBinding = _planes[planeIndex]->getMemoryBinding();
+         if (!_isLinear && !_isLinearForAtomics && mtlFeats.placementHeaps) {
+             MTLTextureDescriptor* mtlTexDesc = _planes[planeIndex]->newMTLTextureDescriptor();    // temp retain
+-            MTLSizeAndAlign sizeAndAlign = [getMTLDevice() heapTextureSizeAndAlignWithDescriptor: mtlTexDesc];
++            MTLSizeAndAlign sizeAndAlign = getDevice()->hbHeapTextureSizeAndAlign(mtlTexDesc);
+             [mtlTexDesc release];
+             // Textures allocated on heaps must be aligned to the alignment reported here,
+             // so make sure there's enough space to hold all the planes after alignment.
+@@ -2166,13 +2166,12 @@ id<MTLTexture> MVKImageViewPlane::newMTLTextureFromBaseMTLTexture(id<MTLTexture>
+         const auto heapAllocation = image->getHeapAllocation(_planeIndex);
+         if (image->_isSlicedViewOf3DCompatible && heapAllocation) {
+             MTLTextureDescriptor* mtlTexDesc = image->newMTLTextureDescriptor(_planeIndex); // temp retain
+-            id<MTLDevice> mtlDev = image->getMTLDevice();
+             mtlTexDesc.depth = 1;
+-            NSUInteger oneSlice = [mtlDev heapTextureSizeAndAlignWithDescriptor: mtlTexDesc].size;
++            NSUInteger oneSlice = image->getDevice()->hbHeapTextureSizeAndAlign(mtlTexDesc).size;
+             mtlTexDesc.depth = 2;
+-            NSUInteger sliceStride = [mtlDev heapTextureSizeAndAlignWithDescriptor: mtlTexDesc].size - oneSlice;
++            NSUInteger sliceStride = image->getDevice()->hbHeapTextureSizeAndAlign(mtlTexDesc).size - oneSlice;
+             mtlTexDesc.depth = _imageView->_sliceCount;
+-            NSUInteger align = [mtlDev heapTextureSizeAndAlignWithDescriptor: mtlTexDesc].align;
++            NSUInteger align = image->getDevice()->hbHeapTextureSizeAndAlign(mtlTexDesc).align;
+             NSUInteger offset = heapAllocation->offset + _imageView->_sliceOffset * sliceStride;
+             if (align && (offset % align) == 0) {
+                 aliasTex = [heapAllocation->heap newTextureWithDescriptor: mtlTexDesc offset: offset];
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
+index 2f779b4e..8f69ffc9 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
+@@ -250,6 +250,9 @@ public:
+ 	/** Returns whether this pipeline has tessellation shaders. */
+ 	bool isTessellationPipeline() { return _isTessellationPipeline; }
+ 
++	/** Returns whether this pipeline remaps attachment locations when bound. */
++	bool hasRemappedAttachmentLocations() const { return _hasRemappedAttachmentLocations; }
++
+ 	/** Returns the number of output tessellation patch control points. */
+ 	uint32_t getOutputControlPointCount() { return _outputControlPointCount; }
+ 
+@@ -289,6 +292,11 @@ public:
+ 	/** Returns true if the tessellation control shader needs a buffer to store its per-patch output. */
+ 	bool needsTessCtlPatchOutputBuffer() const { return _stageResources[kMVKShaderStageTessCtl].implicitBuffers.needed.has(MVKImplicitBuffer::PatchOutput); }
+ 
++	/** Highball B-32: compiler-reflected byte strides for tessellation stage output buffers (0 -> fallback). */
++	uint32_t getTessVertexOutputStride(uint32_t fallbackBytes) const { return _hbTessVtxOutStride ? _hbTessVtxOutStride : fallbackBytes; }
++	uint32_t getTessCtlOutputStride(uint32_t fallbackBytes) const { return _hbTessCtlOutStride ? _hbTessCtlOutStride : fallbackBytes; }
++	uint32_t getTessCtlPatchOutputStride(uint32_t fallbackBytes) const { return _hbTessCtlPatchOutStride ? _hbTessCtlPatchOutStride : fallbackBytes; }
++
+ 	/** Returns the Vulkan primitive topology. */
+ 	VkPrimitiveTopology getVkPrimitiveTopology() { return _vkPrimitiveTopology; }
+ 
+@@ -338,7 +346,7 @@ protected:
+ 	typedef MVKSmallVector<mvk::SPIRVShaderInterfaceVariable, 32> SPIRVShaderInputs;
+ 
+     id<MTLRenderPipelineState> getOrCompilePipeline(MTLRenderPipelineDescriptor* plDesc, id<MTLRenderPipelineState>& plState);
+-    id<MTLComputePipelineState> getOrCompilePipeline(MTLComputePipelineDescriptor* plDesc, id<MTLComputePipelineState>& plState, const char* compilerType);
++    id<MTLComputePipelineState> getOrCompilePipeline(MTLComputePipelineDescriptor* plDesc, id<MTLComputePipelineState>& plState, const char* compilerType, MTLComputePipelineReflection** pReflection = nullptr);
+ 	bool compileTessVertexStageState(MTLComputePipelineDescriptor* vtxPLDesc, MVKMTLFunction* pVtxFunctions, VkPipelineCreationFeedback* pVertexFB);
+ 	bool compileTessControlStageState(MTLComputePipelineDescriptor* tcPLDesc, VkPipelineCreationFeedback* pTessCtlFB);
+ 	void initDynamicState(const VkGraphicsPipelineCreateInfo* pCreateInfo);
+@@ -408,6 +416,9 @@ protected:
+ 	MVKShaderImplicitRezBinding _reservedVertexAttributeBufferCount;
+ 	VkPrimitiveTopology _vkPrimitiveTopology;
+ 	uint32_t _outputControlPointCount;
++	uint32_t _hbTessVtxOutStride = 0;
++	uint32_t _hbTessCtlOutStride = 0;
++	uint32_t _hbTessCtlPatchOutStride = 0;
+ 
+ 	MVKShaderModule* _vertexModule = nullptr;
+ 	MVKShaderModule* _tessCtlModule = nullptr;
+@@ -600,7 +611,7 @@ public:
+ 	 * If the Metal pipeline compiler does not return within MVKConfiguration::metalCompileTimeout
+ 	 * nanoseconds, an error will be generated and logged, and nil will be returned.
+ 	 */
+-	id<MTLComputePipelineState> newMTLComputePipelineState(MTLComputePipelineDescriptor* plDesc);
++	id<MTLComputePipelineState> newMTLComputePipelineState(MTLComputePipelineDescriptor* plDesc, MTLComputePipelineReflection** pReflection = nullptr);
+ 
+ 
+ #pragma mark Construction
+@@ -613,9 +624,10 @@ public:
+ 	~MVKComputePipelineCompiler() override;
+ 
+ protected:
+-	bool compileComplete(id<MTLComputePipelineState> pipelineState, NSError *error);
++	bool compileComplete(id<MTLComputePipelineState> pipelineState, MTLComputePipelineReflection* reflection, NSError *error);
+ 
+ 	id<MTLComputePipelineState> _mtlComputePipelineState = nil;
++	MTLComputePipelineReflection* _mtlComputePipelineReflection = nil;
+ };
+ 
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+index 67301e22..c0cdb129 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+@@ -557,6 +557,31 @@ void MVKGraphicsPipeline::getStages(MVKPiplineStages& stages) {
+ 
+ static const char vtxCompilerType[] = "Vertex stage pipeline for tessellation";
+ 
++static uint32_t hbExtractBufferStride(MTLComputePipelineReflection* refl, uint32_t bufferIndex) {
++	if (!refl) { return 0; }
++#if MVK_MACOS
++	if (@available(macOS 13.0, *)) {
++		for (id<MTLBinding> b in refl.bindings) {
++			if (b.type == MTLBindingTypeBuffer && b.index == bufferIndex) {
++				id<MTLBufferBinding> bb = (id<MTLBufferBinding>)b;
++				if (bb.bufferDataSize > 0) { return (uint32_t)bb.bufferDataSize; }
++			}
++		}
++	} else
++#endif
++	{
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++		for (MTLArgument* arg in refl.arguments) {
++			if (arg.type == MTLArgumentTypeBuffer && arg.index == bufferIndex) {
++				if (arg.bufferDataSize > 0) { return (uint32_t)arg.bufferDataSize; }
++			}
++		}
++#pragma clang diagnostic pop
++	}
++	return 0;
++}
++
+ bool MVKGraphicsPipeline::compileTessVertexStageState(MTLComputePipelineDescriptor* vtxPLDesc,
+ 													  MVKMTLFunction* pVtxFunctions,
+ 													  VkPipelineCreationFeedback* pVertexFB) {
+@@ -565,7 +590,13 @@ bool MVKGraphicsPipeline::compileTessVertexStageState(MTLComputePipelineDescript
+ 		startTime = mvkGetTimestamp();
+ 	}
+ 	vtxPLDesc.computeFunction = pVtxFunctions[0].getMTLFunction();
+-    bool res = !!getOrCompilePipeline(vtxPLDesc, _mtlTessVertexStageState, vtxCompilerType);
++	MTLComputePipelineReflection* vtxRefl = nil;
++    bool res = !!getOrCompilePipeline(vtxPLDesc, _mtlTessVertexStageState, vtxCompilerType, needsVertexOutputBuffer() ? &vtxRefl : nullptr);
++	if (vtxRefl) {
++		uint32_t outIdx = _stageResources[kMVKShaderStageVertex].implicitBuffers.ids[MVKImplicitBuffer::Output];
++		_hbTessVtxOutStride = hbExtractBufferStride(vtxRefl, outIdx);
++		[vtxRefl release];
++	}
+ 
+ 	vtxPLDesc.computeFunction = pVtxFunctions[1].getMTLFunction();
+     vtxPLDesc.stageInputDescriptor.indexType = MTLIndexTypeUInt16;
+@@ -597,7 +628,24 @@ bool MVKGraphicsPipeline::compileTessControlStageState(MTLComputePipelineDescrip
+     if (pTessCtlFB) {
+ 		startTime = mvkGetTimestamp();
+ 	}
+-    bool res = !!getOrCompilePipeline(tcPLDesc, _mtlTessControlStageState, "Tessellation control");
++	MTLComputePipelineReflection* tcRefl = nil;
++	bool wantRefl = needsTessCtlOutputBuffer() || needsTessCtlPatchOutputBuffer();
++    bool res = !!getOrCompilePipeline(tcPLDesc, _mtlTessControlStageState, "Tessellation control", wantRefl ? &tcRefl : nullptr);
++	if (tcRefl) {
++		const auto& ids = _stageResources[kMVKShaderStageTessCtl].implicitBuffers.ids;
++		if (needsTessCtlOutputBuffer()) {
++			_hbTessCtlOutStride = hbExtractBufferStride(tcRefl, ids[MVKImplicitBuffer::Output]);
++		}
++		if (needsTessCtlPatchOutputBuffer()) {
++			_hbTessCtlPatchOutStride = hbExtractBufferStride(tcRefl, ids[MVKImplicitBuffer::PatchOutput]);
++		}
++		[tcRefl release];
++	}
++	if (mvkHighballBarrierStat()) {
++		fprintf(stderr, "hb-tessstride: vtxOut=%u tcOut=%u tcPatchOut=%u (outCP=%u needs=%d/%d/%d)\n",
++				_hbTessVtxOutStride, _hbTessCtlOutStride, _hbTessCtlPatchOutStride, _outputControlPointCount,
++				(int)needsVertexOutputBuffer(), (int)needsTessCtlOutputBuffer(), (int)needsTessCtlPatchOutputBuffer());
++	}
+ 	if (pTessCtlFB) {
+ 		if (!res) {
+ 			mvkDisableFlags(pTessCtlFB->flags, VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT);
+@@ -1125,10 +1173,11 @@ id<MTLRenderPipelineState> MVKGraphicsPipeline::getOrCompilePipeline(MTLRenderPi
+ // Either returns an existing pipeline state or compiles a new one.
+ id<MTLComputePipelineState> MVKGraphicsPipeline::getOrCompilePipeline(MTLComputePipelineDescriptor* plDesc,
+ 																	  id<MTLComputePipelineState>& plState,
+-																	  const char* compilerType) {
++																	  const char* compilerType,
++																	  MTLComputePipelineReflection** pReflection) {
+ 	if ( !plState ) {
+ 		MVKComputePipelineCompiler* plc = new MVKComputePipelineCompiler(this, compilerType);
+-		plState = plc->newMTLComputePipelineState(plDesc);	// retained
++		plState = plc->newMTLComputePipelineState(plDesc, pReflection);	// retained
+ 		plc->destroy();
+ 		if ( !plState ) { _hasValidMTLPipelineStates = false; }
+ 	}
+@@ -3363,28 +3412,49 @@ MVKRenderPipelineCompiler::~MVKRenderPipelineCompiler() {
+ #pragma mark -
+ #pragma mark MVKComputePipelineCompiler
+ 
+-id<MTLComputePipelineState> MVKComputePipelineCompiler::newMTLComputePipelineState(MTLComputePipelineDescriptor* plDesc) {
++id<MTLComputePipelineState> MVKComputePipelineCompiler::newMTLComputePipelineState(MTLComputePipelineDescriptor* plDesc,
++																					 MTLComputePipelineReflection** pReflection) {
+ 	unique_lock<mutex> lock(_completionLock);
++	MTLPipelineOption opts = MTLPipelineOptionNone;
++	if (pReflection) {
++#if MVK_MACOS
++		if (@available(macOS 13.0, *)) {
++			opts = MTLPipelineOptionBindingInfo;
++		} else
++#endif
++		{
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++			opts = MTLPipelineOptionArgumentInfo;
++#pragma clang diagnostic pop
++		}
++	}
+ 
+ 	compile(lock, ^{
+ 		auto mtlDev = getMTLDevice();
+ 		@synchronized (mtlDev) {
+ 			[mtlDev newComputePipelineStateWithDescriptor: plDesc
+-												  options: MTLPipelineOptionNone
+-										completionHandler: ^(id<MTLComputePipelineState> ps, MTLComputePipelineReflection*, NSError* error) {
+-											bool isLate = compileComplete(ps, error);
++												  options: opts
++										completionHandler: ^(id<MTLComputePipelineState> ps, MTLComputePipelineReflection* refl, NSError* error) {
++											bool isLate = compileComplete(ps, pReflection ? refl : nil, error);
+ 											if (isLate) { destroy(); }
+ 										}];
+ 		}
+ 	});
+ 
++	if (pReflection) {
++		*pReflection = [_mtlComputePipelineReflection retain];
++	}
+ 	return [_mtlComputePipelineState retain];
+ }
+ 
+-bool MVKComputePipelineCompiler::compileComplete(id<MTLComputePipelineState> mtlComputePipelineState, NSError* compileError) {
++bool MVKComputePipelineCompiler::compileComplete(id<MTLComputePipelineState> mtlComputePipelineState,
++												 MTLComputePipelineReflection* reflection,
++												 NSError* compileError) {
+ 	lock_guard<mutex> lock(_completionLock);
+ 
+ 	_mtlComputePipelineState = [mtlComputePipelineState retain];		// retained
++	_mtlComputePipelineReflection = [reflection retain];				// retained
+ 	return endCompile(compileError);
+ }
+ 
+@@ -3392,6 +3462,7 @@ bool MVKComputePipelineCompiler::compileComplete(id<MTLComputePipelineState> mtl
+ 
+ MVKComputePipelineCompiler::~MVKComputePipelineCompiler() {
+ 	[_mtlComputePipelineState release];
++	[_mtlComputePipelineReflection release];
+ }
+ 
+ 
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+index e869d9ca..45ffc522 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
+@@ -94,6 +94,23 @@ bool mvkHighballAsyncDeferRelease();
+  * and evicts excess idle >=512 KiB temporary MTLBuffers. */
+ bool mvkHighballTrimBufPool();
+ 
++/** Highball B-32: default ON (set HB_MVK_TESS_BATCH=0 to disable); batches contiguous tessellation draws
++ * inside a render pass into one ComputeEncoder (VS+TCS) followed by one RenderEncoder (TES+FS). */
++bool mvkHighballTessBatch();
++/** Max temporary tcOut/tcPatchOut/tcLevel bytes per tessellation batch (HB_MVK_TESS_BATCH_MB, default 32 MiB). */
++uint64_t mvkHighballTessBatchMaxBytes();
++/** Highball B-32: why a tessellation batch ended, as counted by the hb-tessbatch: telemetry line. */
++enum MVKTessBatchStopReason : uint32_t {
++	kMVKTessBatchStopNone = 0,			// Not a batch: only indirect-fallback draws are being counted.
++	kMVKTessBatchStopCap,				// The draw-count or scratch-arena cap was reached.
++	kMVKTessBatchStopEnd,				// The command list ended.
++	kMVKTessBatchStopNonTessPipeline,	// A pipeline that cannot be batched was bound.
++	kMVKTessBatchStopBarrier,			// A command that is not replay-safe was reached.
++	kMVKTessBatchStopUnbatchableDraw,	// A draw that can be neither batched nor skipped was reached.
++};
++/** 1-second hb-tessbatch: telemetry line when HB_MVK_BARRIERSTAT=1. */
++void mvkHighballTessBatchStat(uint32_t draws, uint32_t savedRestarts, uint64_t batchBytes, uint32_t indirectFallback, MVKTessBatchStopReason stopReason = kMVKTessBatchStopNone);
++
+ /** Highball memstat/memjump (HB_MVK_BARRIERSTAT=1): track non-VkDeviceMemory Metal allocations and log >=256 MB jumps. */
+ void mvkHighballTrackStandaloneTex(int64_t deltaCount, int64_t deltaBytes, bool isDepthFallback);
+ void mvkHighballTrackDescPool(int64_t deltaCount, int64_t deltaBytes);
+diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+index e3722146..712a0301 100644
+--- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
++++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
+@@ -272,6 +272,92 @@ bool mvkHighballTrimBufPool() {
+ 	return enabled;
+ }
+ 
++bool mvkHighballTessBatch() {
++	static const bool enabled = [] {
++		const char* env = getenv("HB_MVK_TESS_BATCH");
++		return !env || env[0] != '0';
++	}();
++	return enabled;
++}
++
++uint64_t mvkHighballTessBatchMaxBytes() {
++	static const uint64_t limit = [] {
++		const char* env = getenv("HB_MVK_TESS_BATCH_MB");
++		unsigned long mb = env ? strtoul(env, nullptr, 10) : 32ul;
++		if (mb < 4ul) { mb = 4ul; }
++		if (mb > 512ul) { mb = 512ul; }
++		return (uint64_t)mb << 20;
++	}();
++	return limit;
++}
++
++void mvkHighballTessBatchStat(uint32_t draws, uint32_t savedRestarts, uint64_t batchBytes, uint32_t indirectFallback, MVKTessBatchStopReason stopReason) {
++	static std::atomic<uint64_t> batches{0};
++	static std::atomic<uint64_t> totalDraws{0};
++	static std::atomic<uint64_t> totalSaved{0};
++	static std::atomic<uint64_t> totalBytes{0};
++	static std::atomic<uint64_t> totalIndirect{0};
++	static std::atomic<uint64_t> stopCap{0};
++	static std::atomic<uint64_t> stopEnd{0};
++	static std::atomic<uint64_t> stopPipe{0};
++	static std::atomic<uint64_t> stopBarrier{0};
++	static std::atomic<uint64_t> stopDraw{0};
++	static std::atomic<uint32_t> maxBatch{0};
++	static std::atomic<uint64_t> lastNs{0};
++
++	if (draws > 0) {
++		batches.fetch_add(1, std::memory_order_relaxed);
++		totalDraws.fetch_add(draws, std::memory_order_relaxed);
++		totalSaved.fetch_add(savedRestarts, std::memory_order_relaxed);
++		totalBytes.fetch_add(batchBytes, std::memory_order_relaxed);
++		uint32_t cur = maxBatch.load(std::memory_order_relaxed);
++		while (draws > cur && !maxBatch.compare_exchange_weak(cur, draws, std::memory_order_relaxed)) {}
++		// No default: a stop reason added to the enum without a counter here is a -Wswitch warning.
++		switch (stopReason) {
++			case kMVKTessBatchStopNone: break;
++			case kMVKTessBatchStopCap: stopCap.fetch_add(1, std::memory_order_relaxed); break;
++			case kMVKTessBatchStopEnd: stopEnd.fetch_add(1, std::memory_order_relaxed); break;
++			case kMVKTessBatchStopNonTessPipeline: stopPipe.fetch_add(1, std::memory_order_relaxed); break;
++			case kMVKTessBatchStopBarrier: stopBarrier.fetch_add(1, std::memory_order_relaxed); break;
++			case kMVKTessBatchStopUnbatchableDraw: stopDraw.fetch_add(1, std::memory_order_relaxed); break;
++		}
++	}
++	if (indirectFallback > 0) {
++		totalIndirect.fetch_add(indirectFallback, std::memory_order_relaxed);
++	}
++
++	uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++	uint64_t prev = lastNs.load(std::memory_order_relaxed);
++	if (prev == 0) {
++		lastNs.compare_exchange_strong(prev, now, std::memory_order_relaxed);
++		return;
++	}
++	if (now - prev >= 1000000000ull && lastNs.compare_exchange_strong(prev, now, std::memory_order_relaxed)) {
++		uint64_t b = batches.exchange(0, std::memory_order_relaxed);
++		uint64_t d = totalDraws.exchange(0, std::memory_order_relaxed);
++		uint64_t s = totalSaved.exchange(0, std::memory_order_relaxed);
++		uint64_t by = totalBytes.exchange(0, std::memory_order_relaxed);
++		uint64_t ind = totalIndirect.exchange(0, std::memory_order_relaxed);
++		uint64_t sc = stopCap.exchange(0, std::memory_order_relaxed);
++		uint64_t se = stopEnd.exchange(0, std::memory_order_relaxed);
++		uint64_t sp = stopPipe.exchange(0, std::memory_order_relaxed);
++		uint64_t sb = stopBarrier.exchange(0, std::memory_order_relaxed);
++		uint64_t sd = stopDraw.exchange(0, std::memory_order_relaxed);
++		uint32_t mb = maxBatch.exchange(0, std::memory_order_relaxed);
++		if (b > 0 || ind > 0) {
++			fprintf(stderr, "hb-tessbatch: %.2fs batches=%llu draws=%llu saved_restarts=%llu max_batch=%u tc_mb=%.1f stop(cap=%llu,end=%llu,pipe=%llu,bar=%llu,draw=%llu) indirect_unbatched=%llu\n",
++					(double)(now - prev) / 1e9,
++					(unsigned long long)b, (unsigned long long)d,
++					(unsigned long long)s, mb,
++					(double)by / (1024.0 * 1024.0),
++					(unsigned long long)sc, (unsigned long long)se,
++					(unsigned long long)sp, (unsigned long long)sb,
++					(unsigned long long)sd,
++					(unsigned long long)ind);
++		}
++	}
++}
++
+ MTLTextureType mvkMTLTextureTypeFromVkImageViewTypeObj(VkImageViewType vkImageViewType,
+ 													   bool isMultisample,
+ 													   MVKBaseObject* mvkObj) {

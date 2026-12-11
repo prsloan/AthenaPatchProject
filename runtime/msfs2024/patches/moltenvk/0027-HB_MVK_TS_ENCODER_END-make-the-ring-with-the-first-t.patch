@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: prsloan <philiprsloan@gmail.com>
+From: prsloan <6308309+prsloan@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 20:54:57 -0800
 Subject: [PATCH] HB_MVK_TS_ENCODER_END: make the ring with the first timestamp
  pool, at most 4096 samples; off without a ring; hb-tspool lines
