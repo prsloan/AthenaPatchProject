@@ -15,6 +15,31 @@ private struct MockHTTPFetcher: HTTPFetching {
     }
 }
 
+/// Serves canned responses and records every URL it is asked for.
+private final class RecordingHTTPFetcher: HTTPFetching, @unchecked Sendable {
+    private let lock = NSLock()
+    private let responses: [String: Data]
+    private var recorded: [String] = []
+
+    init(responses: [String: Data]) {
+        self.responses = responses
+    }
+
+    var requestedURLs: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+
+    func fetchData(from url: URL) async throws -> Data {
+        lock.withLock { recorded.append(url.absoluteString) }
+        guard let data = responses[url.absoluteString] else {
+            throw PayloadRepositoryError.httpStatus(statusCode: 404, url: url.absoluteString)
+        }
+        return data
+    }
+}
+
 final class PayloadRepositoryTests: XCTestCase {
     private var tmpDir: URL!
     private var localBuildDir: URL!
@@ -116,6 +141,59 @@ final class PayloadRepositoryTests: XCTestCase {
         let devBytes = Data("LOCAL-DEV-BUILD".utf8)
         try devBytes.write(to: localBuildDir.appendingPathComponent("d3d12-fh6.dll"))
         XCTAssertEqual(repo.resolvePayload(named: "d3d12-fh6.dll")?.path, localBuildDir.appendingPathComponent("d3d12-fh6.dll").path)
+    }
+
+    func testFetchMissingPayloadsDownloadsOnlyWhatIsMissingAndThenStaysOffline() async throws {
+        let base = "https://example.test/releases/"
+        let indexURL = URL(string: base + "payloads-manifest.json")!
+        let builtBytes = Data("LOCALLY-BUILT".utf8)
+        let cachedOldBytes = Data("CACHED-OLDER-BUILD".utf8)
+        let releaseBytes = Data("RELEASE-BUILD".utf8)
+        let releaseHash = PayloadRepository.sha256Hex(of: releaseBytes)
+        let names = ["built.dll", "cached.dll", "missing.dll"]
+
+        let index = PayloadIndex(
+            version: "0.2.1",
+            releaseTag: "v0.2.1",
+            artifacts: Dictionary(uniqueKeysWithValues: names.map {
+                ($0, PayloadArtifact(fileName: $0, url: base + $0, sha256: releaseHash, sizeBytes: releaseBytes.count))
+            })
+        )
+        var responses = [indexURL.absoluteString: try JSONEncoder().encode(index)]
+        for name in names { responses[base + name] = releaseBytes }
+        let http = RecordingHTTPFetcher(responses: responses)
+        let repo = PayloadRepository(
+            localBuildDirectory: localBuildDir,
+            cacheDirectory: cacheDir,
+            indexURL: indexURL,
+            http: http
+        )
+        let manifest = GameManifest(
+            id: "game", title: "Game", steamAppId: 1, executable: "g.exe", supportTier: .testing,
+            graphicsBackend: "D3DMetal", summary: "s", strategy: .declarative,
+            payloads: names.map { FilePayload(source: $0, destination: $0) }
+                // The same source deployed twice is still one download.
+                + [FilePayload(source: "missing.dll", destination: "copy/missing.dll")]
+        )
+        try builtBytes.write(to: localBuildDir.appendingPathComponent("built.dll"))
+        try cachedOldBytes.write(to: cacheDir.appendingPathComponent("cached.dll"))
+
+        XCTAssertEqual(repo.missingPayloadSources(for: manifest), ["missing.dll"])
+
+        let fetched = try await repo.fetchMissingPayloads(for: manifest)
+        XCTAssertEqual(fetched.map(\.fileName), ["missing.dll"])
+        XCTAssertEqual(fetched.first?.action, .downloaded)
+        XCTAssertEqual(http.requestedURLs, [indexURL.absoluteString, base + "missing.dll"])
+        XCTAssertEqual(try Data(contentsOf: cacheDir.appendingPathComponent("missing.dll")), releaseBytes)
+        // A local build is not shadowed, and a cached copy is not replaced by the newer release build.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cacheDir.appendingPathComponent("built.dll").path))
+        XCTAssertEqual(try Data(contentsOf: cacheDir.appendingPathComponent("cached.dll")), cachedOldBytes)
+
+        // Everything resolves now, so nothing is requested, not even the index.
+        XCTAssertEqual(repo.missingPayloadSources(for: manifest), [])
+        let again = try await repo.fetchMissingPayloads(for: manifest)
+        XCTAssertEqual(again, [])
+        XCTAssertEqual(http.requestedURLs.count, 2)
     }
 
     func testCheckUpdatesDetectsOutdatedDeployedGamePayloadAndHook() async throws {

@@ -45,6 +45,11 @@ public struct DeclarativeManifestStrategy: FixStrategy {
         return URL(fileURLWithPath: dst.path + Self.backupSuffix)
     }
 
+    /// Why a deployed file could not be compared with its payload: the payload is not here yet.
+    static func cannotCheckReason(for payload: FilePayload) -> String {
+        "\(payload.destination) cannot be checked until \(payload.source) is downloaded"
+    }
+
     public func status(for manifest: GameManifest, installation: InstalledGame) async -> FixStatus {
         guard !manifest.payloads.isEmpty else { return .notInstalled }
         var matched = 0
@@ -61,8 +66,15 @@ public struct DeclarativeManifestStrategy: FixStrategy {
                 missingOrOutdated.append("\(payload.destination) missing")
                 continue
             }
-            guard fs.fileExists(at: src) else {
-                return .error("Payload source missing: \(payload.source)")
+            guard payload.sha256 != nil || fs.fileExists(at: src) else {
+                // Nothing to compare the file with until the payload is downloaded or built. That
+                // is not an error: applying the fix fetches it. A backup, or a file where the game
+                // ships none, means a payload was deployed here before.
+                if !payload.replacesStockFile || backupExists {
+                    hasOutdatedDeployedPayload = true
+                }
+                missingOrOutdated.append(Self.cannotCheckReason(for: payload))
+                continue
             }
             do {
                 let expectedHash = try payload.sha256 ?? fs.sha256Hex(at: src)
