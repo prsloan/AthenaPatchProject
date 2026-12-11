@@ -84,12 +84,12 @@ All commands (run `athena-patch --help` for the same list):
 | --- | --- |
 | `doctor [--json]` | Checks CrossOver, NotProton, and the Athena runtime hook. |
 | `status [--all] [--json]` | Lists detected Steam games. `--all` adds supported titles you don't own. |
-| `apply <game-id>` | Installs the fix and writes the recommended `.env` profile. |
+| `apply <game-id>` | Installs the fix and writes the recommended `.env` profile. Downloads the fix's payloads first when they are not on this Mac yet. |
 | `restore <game-id> [--delete-profile]` | Puts the stock files back. |
 | `profile <steamAppId> [--json]` | Prints a game's `.env` profile. |
 | `set <steamAppId> <KEY> <VALUE>` / `unset <steamAppId> <KEY>` | Edits one profile value. No Steam restart needed. |
-| `install-hook` | Installs or updates `athena-engine.dylib` in NotProton's plugins folder. |
-| `fetch-payloads [<game-id>] [--json]` | Downloads SHA-256 verified release payloads into the local cache. |
+| `install-hook` | Installs or updates `athena-engine.dylib` in NotProton's plugins folder, downloading it first when needed. |
+| `fetch-payloads [<game-id>] [--json]` | Downloads SHA-256 verified release payloads into the local cache, replacing older copies. `apply` and `install-hook` only fetch what is missing. |
 | `check-updates [--json]` | Compares installed payloads with the latest release. |
 | `update-agent <status\|enable\|disable> [--json]` | Manages the opt-in daily background update check (launchd). |
 | `set-compat <game-id>` | Points Steam at the recommended compatibility tool. Quit Steam first. |

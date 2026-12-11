@@ -138,6 +138,12 @@ public struct AthenaHookManager: Sendable {
         """
     }
 
+    /// Whether installing the hook is held up only by `athena-engine.dylib` not being on this Mac:
+    /// NotProton can load it, but there is no local build and no downloaded copy.
+    public var needsSourceDownload: Bool {
+        NotProtonRequirement.probe(home: home, fs: fs).failureMessage == nil && !fs.fileExists(at: builtDylibURL)
+    }
+
     public func status() -> AthenaHookStatus {
         let notProton = NotProtonRequirement.probe(home: home, fs: fs)
         switch notProton.status {

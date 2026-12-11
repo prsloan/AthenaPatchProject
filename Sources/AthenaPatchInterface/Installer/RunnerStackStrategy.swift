@@ -241,12 +241,9 @@ public struct RunnerStackStrategy: FixStrategy {
                 missingOrDiffers.append("\(payload.destination) missing")
                 continue
             }
-            guard let expected = expectedHash else {
-                return .error("Payload source missing: \(payload.source)")
-            }
             do {
                 let actual = try fs.sha256Hex(at: dst).lowercased()
-                if actual == expected {
+                if let expectedHash, actual == expectedHash {
                     matched += 1
                 } else {
                     if let shared, let stockURL = stockPath(for: payload, sharedRunner: shared),
@@ -257,7 +254,13 @@ public struct RunnerStackStrategy: FixStrategy {
                     } else {
                         hasCustomOrOutdated = true
                     }
-                    missingOrDiffers.append("\(payload.destination) differs")
+                    // With no pinned hash and no downloaded payload there is nothing to compare
+                    // with. That is not an error: applying the fix fetches the payload.
+                    missingOrDiffers.append(
+                        expectedHash == nil
+                            ? DeclarativeManifestStrategy.cannotCheckReason(for: payload)
+                            : "\(payload.destination) differs"
+                    )
                 }
             } catch {
                 return .error("Failed to hash \(payload.destination): \(error.localizedDescription)")

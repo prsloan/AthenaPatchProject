@@ -360,6 +360,26 @@ public struct PayloadRepository: Sendable {
         return try await syncPayloads(names: manifest.payloads.map(\.source))
     }
 
+    /// The payload files `manifest` needs that are in neither the local build folder nor the cache.
+    public func missingPayloadSources(for manifest: GameManifest) -> [String] {
+        Set(manifest.payloads.map(\.source)).sorted().filter { resolvePayload(named: $0) == nil }
+    }
+
+    /// Downloads the payloads `manifest` needs that are not on this Mac yet, and nothing else.
+    ///
+    /// Returns an empty list without touching the network when every payload already resolves, so
+    /// a fix can still be applied offline once its payloads are here. Payloads that are present are
+    /// left alone even when the release has a newer build; `syncManifestPayloads` is the update.
+    public func fetchMissingPayloads(for manifest: GameManifest) async throws -> [PayloadSyncItem] {
+        let missing = missingPayloadSources(for: manifest)
+        guard !missing.isEmpty else { return [] }
+        if manifest.payloadArchive != nil {
+            // An archive is downloaded and verified as a whole.
+            return try await syncManifestPayloads(for: manifest)
+        }
+        return try await syncPayloads(names: missing)
+    }
+
     /// Ensures every requested payload filename is present and up-to-date in `cacheDirectory`.
     public func syncPayloads(names: [String]) async throws -> [PayloadSyncItem] {
         let index = try await fetchIndex()

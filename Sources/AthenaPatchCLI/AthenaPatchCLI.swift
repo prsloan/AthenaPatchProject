@@ -121,7 +121,7 @@ struct AthenaPatchCLI {
                     fputs("error: unknown game id '\(gameId)'\n", stderr)
                     exit(1)
                 }
-                let res = try await engine.applyRecommended(for: entry)
+                let res = try await services.applyRecommended(for: entry)
                 print(res.message)
                 if res.succeeded {
                     printWarning(services.hookManager.notProtonPluginWarning(for: entry.manifest))
@@ -199,7 +199,7 @@ struct AthenaPatchCLI {
                 printWarning(services.hookManager.notProtonPluginWarning(subject: profileSubject(appId: appId, catalog: catalog)))
 
             case "install-hook":
-                let res = try services.hookManager.installOrUpdate()
+                let res = try await services.installOrUpdateHook()
                 print(res.message)
                 exit(res.succeeded ? 0 : 1)
 

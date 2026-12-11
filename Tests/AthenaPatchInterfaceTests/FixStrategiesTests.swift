@@ -121,6 +121,54 @@ final class FixStrategiesTests: XCTestCase {
         XCTAssertTrue(missingRes.message.contains("Missing runtime payload"))
     }
 
+    /// A payload that has not been downloaded yet is the normal state of a fresh install, so it
+    /// must read as "not patched" (or "needs attention" when something was deployed before), never
+    /// as an error.
+    func testDeclarativeStatusTreatsAnUndownloadedPayloadAsNotPatchedRatherThanAnError() async throws {
+        let install = InstalledGame(steamAppId: 1, name: "Game", installDirectory: gameDir)
+        let strategy = DeclarativeManifestStrategy(runtimeDirectory: runtimeDir)
+        func manifest(_ payload: FilePayload) -> GameManifest {
+            GameManifest(
+                id: "game", title: "Game", steamAppId: 1, executable: "g.exe", supportTier: .testing,
+                graphicsBackend: "D3DMetal", summary: "s", strategy: .declarative, payloads: [payload]
+            )
+        }
+        let stockReplacing = FilePayload(source: "proxy.dll", destination: "d3d12.dll", backupOriginal: true)
+        try Data("STOCK".utf8).write(to: gameDir.appendingPathComponent("d3d12.dll"))
+
+        // The game's own file, never patched: nothing has been done yet.
+        let fresh = await strategy.status(for: manifest(stockReplacing), installation: install)
+        XCTAssertEqual(fresh, .notInstalled)
+
+        // A backup means Athena replaced the file before; it cannot be verified without the payload.
+        try Data("ORIGINAL".utf8).write(
+            to: DeclarativeManifestStrategy.backupURL(for: stockReplacing, in: gameDir)
+        )
+        let patchedBefore = await strategy.status(for: manifest(stockReplacing), installation: install)
+        XCTAssertEqual(
+            patchedBefore,
+            .partiallyInstalled(reason: "d3d12.dll cannot be checked until proxy.dll is downloaded")
+        )
+
+        // A file where the game ships none can only be a payload deployed earlier.
+        let dropIn = FilePayload(source: "extra.dll", destination: "extra.dll")
+        try Data("DEPLOYED-EARLIER".utf8).write(to: gameDir.appendingPathComponent("extra.dll"))
+        let dropInStatus = await strategy.status(for: manifest(dropIn), installation: install)
+        XCTAssertEqual(
+            dropInStatus,
+            .partiallyInstalled(reason: "extra.dll cannot be checked until extra.dll is downloaded")
+        )
+
+        // A pinned SHA-256 is enough to verify a deployed file without the payload being here.
+        let deployed = Data("PINNED-PAYLOAD".utf8)
+        try deployed.write(to: gameDir.appendingPathComponent("pinned.dll"))
+        let pinned = FilePayload(
+            source: "pinned-src.dll", destination: "pinned.dll", sha256: PayloadRepository.sha256Hex(of: deployed)
+        )
+        let pinnedStatus = await strategy.status(for: manifest(pinned), installation: install)
+        XCTAssertEqual(pinnedStatus, .installed)
+    }
+
     func testLegacyScriptStrategyDelegatesStatusInstallAndRestore() async throws {
         let runner = MockProcessRunner { executable, args, env in
             XCTAssertEqual(executable, "/bin/bash")
