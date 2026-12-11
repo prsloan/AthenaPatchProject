@@ -10,6 +10,31 @@
 
 > **Requirement:** Athena Patch integrates with Steam through NotProton's plugin interface (`plugin-host.dylib`) and requires **NotProton 1.3.0 or newer**.
 
+## Install
+
+Athena Patch needs an Apple Silicon Mac on macOS 14 or newer. Install [CrossOver](https://www.codeweavers.com/crossover) and [NotProton](https://github.com/NotProtonNot/NotProton/releases) 1.3.0 or newer first.
+
+**By hand**
+
+1. Download `AthenaPatchClient-<version>.dmg` from the [latest release](https://github.com/prsloan/AthenaPatchProject/releases/latest) and open it.
+2. Drag **Athena Patch Client** onto the Applications folder in the window that appears, then open it from Applications. The app is signed and notarized by Apple.
+3. In the app, choose **System Readiness** in the sidebar. Use **Sync Payloads**, then **Install Athena Hook**. Anything still missing is listed there with a download link.
+4. Pick a game in the sidebar and choose **Apply Latest Patch**.
+
+**With Homebrew**
+
+```bash
+brew install --cask prsloan/athena/athena-patch-client
+```
+
+**Command-line tool only**
+
+```bash
+brew install prsloan/athena/athena-patch
+```
+
+Then run `athena-patch doctor` to see what is installed and what is missing. The app already contains the command-line tool for its own use; install the formula only if you want `athena-patch` in your terminal.
+
 ## Why make another patching tool?
 
 Well, this grew out of work helping patch Forza Horizon 6 for the great project [github.com/MathiasKowoll/MacGameFix](https://github.com/MathiasKowoll/MacGameFix). Mainly I wanted to centralize the work I was beginning on MSFS 2024 and keep it useful for work I could do to help contribute elsewhere. As I wanted more control over the design for MSFS (helpers for add-ons, SimConnect, VATSIM, etc.), I realized I needed a space for that to live. Hence this project. MSFS is the focus, but I've ported over many of the fixes MacGameFix has in their project as well for my own convenience. Use this tool, don't use this tool. I've tried to carry engineering principles from my career as a software engineer over into this project. That probably makes it over-engineered. Oh well, it's open-source and done in my spare time.
@@ -59,6 +84,8 @@ AthenaPatchProject/
 ```
 
 ## Quickstart & CLI Usage (`athena-patch`)
+
+These examples run from a source checkout. With an installed copy, leave out `swift run`.
 
 ```bash
 # Check host readiness (human-readable or JSON)
@@ -110,9 +137,11 @@ Microsoft Flight Simulator 2024 has its own group. These are the same operations
 
 If you want to build your own tool on the library, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Signing and notarizing a release is covered in [docs/RELEASING.md](docs/RELEASING.md).
 
-## Homebrew Packaging (Planned Tap)
+## Homebrew Packaging
 
-Headless CLI builds are packaged as a **Homebrew Formula** ([packaging/homebrew/athena-patch.rb](packaging/homebrew/athena-patch.rb)), while the macOS `.app` bundle is packaged as a **Homebrew Cask** ([packaging/homebrew/athena-patch-client.rb](packaging/homebrew/athena-patch-client.rb)) once the first tagged release is published.
+The tap is [prsloan/homebrew-athena](https://github.com/prsloan/homebrew-athena). It holds a **Formula** for the headless CLI (`athena-patch`, installed from the release tarball) and a **Cask** for the app (`athena-patch-client`, installed from the release zip).
+
+Both are rendered for each stable release from the templates in [packaging/homebrew/](packaging/homebrew/) by [scripts/render-homebrew.sh](scripts/render-homebrew.sh). See [docs/RELEASING.md](docs/RELEASING.md) for how the tap is updated.
 
 ## Testing
 
@@ -127,7 +156,7 @@ bash scripts/test-all.sh
 - [x] **Phase 0 / 2 — Foundation:** `AthenaPatchInterface` SwiftPM engine, SOLID protocol seams, declarative manifest schema, `GameProfile` `.env` store, `profile_loader.h`, XCTest + C ASan/UBSan suites, GitHub Actions CI.
 - [x] **Phase 1 — Runtime Profile Hook & Headless CLI:** Wired `profile_loader.h` into `runtime/engine-hooks/mgf-engine.c`, built `athena-patch` CLI (`--json` support) and source build scripts, verified live end-to-end on Forza Horizon 6 (45–52 FPS in night-time Shibuya, ~92% GPU utilization, zero in-process env vars in Steam Launch Options).
 - [ ] **Phase 3 — Native macOS Client (`AthenaPatchClient`):** Working client with the library sidebar, state-driven Apply / Up to Date actions, per-game payload status, contextual crash diagnostics, readiness checks, Compatibility Tool mapping, and the ForzaTech and MSFS 2024 panels (runner stack, graphics presets, SimConnect bridge, one-click vPilot). Still to do: accessibility labels, a light appearance, localization, and tests for the client itself.
-- [ ] **Phase 4 — Unified Runtime & Release Pipeline:** GitHub Actions release artifacts and the payload index are in place. Still to do: the first tagged release, Homebrew tap automation (Formula + Cask), Apple Developer ID signing/notarization, and cross-game runtime toggles.
+- [ ] **Phase 4 — Unified Runtime & Release Pipeline:** Tagged releases are built by GitHub Actions, signed with a Developer ID and notarized, and published with the payload index, a disk image, and a Homebrew tap (Formula + Cask). Still to do: cross-game runtime toggles.
 
 ## License & Attribution
 

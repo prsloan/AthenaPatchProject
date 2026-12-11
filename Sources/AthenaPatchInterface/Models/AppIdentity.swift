@@ -14,7 +14,7 @@ public enum AthenaIdentity {
     /// Display name of the SwiftUI app. Only the GUI frontend should present this.
     public static let clientName = "Athena Patch Client"
     public static let cliName = "athena-patch"
-    public static let version = "0.2.0"
+    public static let version = "0.2.1"
     public static let supportFolderName = "AthenaPatch"
     public static let tagline = "A wise open-source patching tool for Windows games on Apple Silicon"
     /// Bundle identifier of the SwiftUI app (kept here so packaging and the app agree on one value).

@@ -1,26 +1,27 @@
-# Homebrew Formula template for the headless Athena Patch Interface CLI (`athena-patch`).
-# Publish into a tap repo (e.g., prsloan/homebrew-athena) once v0.1.0 is tagged on main.
+# Rendered by scripts/render-homebrew.sh from packaging/homebrew/ in prsloan/AthenaPatchProject.
+# Edit the template there, not the copy in the tap.
 class AthenaPatch < Formula
   desc "Headless patching interface and CLI for Windows games on Apple Silicon"
   homepage "https://github.com/prsloan/AthenaPatchProject"
-  url "https://github.com/prsloan/AthenaPatchProject/archive/refs/tags/v0.1.0.tar.gz"
-  sha256 "REPLACE_WITH_SOURCE_TARBALL_SHA256"
+  url "https://github.com/prsloan/AthenaPatchProject/releases/download/@TAG@/athena-patch-@TAG@-macos.tar.gz"
+  sha256 "@CLI_SHA256@"
   license "GPL-3.0-or-later"
 
+  depends_on arch: :arm64
   depends_on macos: :sonoma
-  depends_on xcode: ["15.3", :build]
 
   def install
-    system "swift", "build", "--disable-sandbox", "-c", "release", "--product", "athena-patch"
-    bin.install ".build/release/athena-patch"
-    pkgshare.install "games"
+    # The release tarball holds a Developer ID signed, notarized binary; nothing is compiled here.
+    bin.install "bin/athena-patch"
+    pkgshare.install "share/athena-patch/games"
   end
 
   def caveats
     <<~EOS
-      Game manifests are installed automatically to #{pkgshare}/games.
+      Athena Patch needs CrossOver and NotProton 1.3.0 or newer.
 
       Quick start:
+        athena-patch doctor              # Check what is installed and what is missing
         athena-patch fetch-payloads      # Download SHA-256 verified release payloads
         athena-patch install-hook        # Register Athena Patch's NotProton plugin
         athena-patch status --all        # Inspect detected Steam games
@@ -28,6 +29,6 @@ class AthenaPatch < Formula
   end
 
   test do
-    assert_match "athena-patch", shell_output("#{bin}/athena-patch --version")
+    assert_match version.to_s, shell_output("#{bin}/athena-patch --version")
   end
 end

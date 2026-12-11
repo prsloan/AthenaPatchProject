@@ -29,6 +29,8 @@ The script does the following.
 2. Applies `packaging/macos/AthenaPatchClient.entitlements` to the app.
 3. Submits the app to the notary service and waits. Anything other than "Accepted" stops the build.
 4. Staples the ticket and rebuilds the zip, so the download works offline on first launch.
+5. Puts the stapled app on a disk image beside a link to `/Applications`, signs the image, notarizes it and staples it too. The image is the download the install instructions point people at; the zip is what the Homebrew cask installs.
+6. Renders `packaging/release-notes/install.md` into `dist/release-notes/install.md` with the tag filled in.
 
 Check the result before uploading.
 
@@ -38,6 +40,16 @@ spctl --assess --type execute --verbose=4 "dist/Athena Patch Client.app"
 
 ```bash
 xcrun stapler validate "dist/Athena Patch Client.app"
+```
+
+The build removes the loose app once it is packaged, so run those two against the app after unzipping `dist/AthenaPatchClient-<tag>.zip`. The disk image can be checked directly.
+
+```bash
+spctl --assess --type open --context context:primary-signature --verbose=4 dist/AthenaPatchClient-*.dmg
+```
+
+```bash
+xcrun stapler validate dist/AthenaPatchClient-*.dmg
 ```
 
 If notarization is rejected, the script prints the notary response, which includes the submission ID. Read the reasons with it.
@@ -64,6 +76,42 @@ base64 -i DeveloperID.p12 | pbcopy
 ```
 
 The workflow imports the certificate into a temporary keychain and deletes it afterwards.
+
+## The release page
+
+The workflow publishes `dist/release-notes/install.md` above GitHub's generated list of changes, so every release page starts with how to install it and which file to download. Edit `packaging/release-notes/install.md` to change that text; `@TAG@` and `@VERSION@` are filled in by the build.
+
+## The Homebrew tap
+
+The tap is the separate repository `prsloan/homebrew-athena`. `scripts/render-homebrew.sh` fills the templates in `packaging/homebrew/` with a release's tag and the checksums from its `SHA256SUMS.txt`, and writes `Formula/athena-patch.rb` and `Casks/athena-patch-client.rb` into a checkout of the tap. It refuses pre-release tags, so `brew upgrade` never offers one.
+
+### Automatically
+
+The release workflow updates the tap after it publishes a stable release, when the repository secret `HOMEBREW_TAP_TOKEN` exists. Create a fine-grained personal access token that can only reach `prsloan/homebrew-athena`, with Contents set to read and write, and store it under that name. Without the secret the step is skipped and the release is unaffected.
+
+### By hand
+
+1. Clone the tap and download the release's checksums.
+
+```bash
+git clone https://github.com/prsloan/homebrew-athena.git /tmp/homebrew-athena
+```
+
+```bash
+gh release download v0.2.1 --repo prsloan/AthenaPatchProject --pattern SHA256SUMS.txt --dir /tmp/athena-sums
+```
+
+2. Render the formula and cask into the clone.
+
+```bash
+bash scripts/render-homebrew.sh v0.2.1 /tmp/athena-sums/SHA256SUMS.txt /tmp/homebrew-athena
+```
+
+3. Check the result, then commit and push it from the clone.
+
+```bash
+brew style /tmp/homebrew-athena/Formula/athena-patch.rb /tmp/homebrew-athena/Casks/athena-patch-client.rb
+```
 
 ## The MSFS 2024 runner stack
 
@@ -106,5 +154,6 @@ bash scripts/fetch-msfs2024-stack.sh /tmp/msfs2024-fex-stack-check.tar.gz
 
 1. The stack archive is not signed or notarized. It is loaded by the game's Wine runner, not by the app, and its integrity comes from the pinned hashes.
 2. The app is not sandboxed. It has to edit files inside Steam's library and other apps' support folders, which the App Sandbox does not allow. That rules out the Mac App Store but not Developer ID distribution.
-3. The background update check is a LaunchAgent written to `~/Library/LaunchAgents`. `SMAppService` is the route Apple recommends for a bundled app and is a sensible follow-up once signed builds exist to test with.
-4. `com.apple.security.device.audio-input` is the only entitlement. If a future feature loads unsigned code into the app process, it will need a Hardened Runtime exception and a fresh look at whether that is worth it.
+3. The disk image is a plain window with the app and an Applications link. It has no background picture or arranged icons, because laying those out needs Finder scripting, which does not work on a hosted runner.
+4. The background update check is a LaunchAgent written to `~/Library/LaunchAgents`. `SMAppService` is the route Apple recommends for a bundled app and is a sensible follow-up once signed builds exist to test with.
+5. `com.apple.security.device.audio-input` is the only entitlement. If a future feature loads unsigned code into the app process, it will need a Hardened Runtime exception and a fresh look at whether that is worth it.
