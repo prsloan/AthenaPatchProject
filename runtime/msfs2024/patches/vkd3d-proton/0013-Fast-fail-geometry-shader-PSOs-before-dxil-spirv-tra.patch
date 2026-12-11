@@ -9,6 +9,12 @@ d3d12_pipeline_state_init_graphics_spirv() had already spent ~133 ms running
 dxil-spirv and vkCreateShaderModule on every retried CreateGraphicsPipelineState
 call. Check early at the top of d3d12_pipeline_state_create() on devices without
 geometryShader support so unrenderable GS pipelines fail in microseconds.
+
+The early check is deliberately wider than the old one. The old check only
+covered PSOs that vkd3d compiles at creation, so a geometry-shader PSO that
+compiles later was still created and then failed in Metal when it was drawn,
+which caused major performance problems. With the switch on, every
+geometry-shader PSO now fails at creation on a device without geometryShader.
 ---
 diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
 index 8e3c7c7..05c40aa 100644
