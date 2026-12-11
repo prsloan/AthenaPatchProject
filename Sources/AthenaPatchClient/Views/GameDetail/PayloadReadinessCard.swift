@@ -98,8 +98,8 @@ struct PayloadReadinessCard: View {
             Image(systemName: hasBackup ? "arrow.down.circle.fill" : "doc.badge.gearshape")
                 .foregroundStyle(AthenaTheme.amber)
         case .sourceMissing:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(AthenaTheme.crimson)
+            Image(systemName: "arrow.down.circle")
+                .foregroundStyle(AthenaTheme.muted)
         }
     }
 
@@ -141,9 +141,9 @@ struct PayloadReadinessCard: View {
                 }
             }
         case .sourceMissing:
-            Text("Source not built yet")
+            Text("Not downloaded yet")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(AthenaTheme.crimson)
+                .foregroundStyle(AthenaTheme.muted)
         }
     }
 }

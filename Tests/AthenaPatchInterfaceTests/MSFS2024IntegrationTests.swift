@@ -94,6 +94,61 @@ final class MSFS2024IntegrationTests: XCTestCase {
 
     // MARK: - RunnerStackStrategy
 
+    func testRunnerStackStatusTreatsAnUndownloadedPayloadAsNotPatchedRatherThanAnError() async throws {
+        let fm = FileManager.default
+        let appId: UInt32 = 2537590
+        let launchersDir = tempRoot.appendingPathComponent("launchers", isDirectory: true)
+        let sharedRunner = tempRoot.appendingPathComponent("shared-runner", isDirectory: true)
+        let runnerDir = launchersDir.appendingPathComponent("\(appId)/runner", isDirectory: true)
+        try fm.createDirectory(at: sharedRunner.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: sharedRunner.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: runnerDir.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(
+            at: runnerDir.appendingPathComponent("bin"),
+            withDestinationURL: sharedRunner.appendingPathComponent("bin")
+        )
+        let stock = Data("stock-ntdll-so".utf8)
+        let deployedURL = runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so")
+        try stock.write(to: sharedRunner.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+        try stock.write(to: deployedURL)
+
+        // No pinned SHA-256 and nothing staged or downloaded: there is nothing to compare with.
+        let manifest = GameManifest(
+            id: "msfs-2024",
+            title: "Microsoft Flight Simulator 2024",
+            steamAppId: appId,
+            executable: "FlightSimulator2024.exe",
+            supportTier: .playable,
+            graphicsBackend: "vkd3d-proton + MoltenVK",
+            summary: "Test MSFS stack",
+            strategy: .runnerStack,
+            payloads: [
+                FilePayload(source: "msfs2024/ntdll.so", destination: "lib/wine/aarch64-unix/ntdll.so", targetScope: .notProtonRunner),
+            ]
+        )
+        let installation = InstalledGame(
+            steamAppId: appId, name: "MSFS 2024", installDirectory: tempRoot.appendingPathComponent("MSFS2024")
+        )
+        let strategy = RunnerStackStrategy(
+            runtimeDirectory: tempRoot.appendingPathComponent("runtime", isDirectory: true),
+            notProtonLaunchersDirectory: launchersDir,
+            darwinUserCacheDirectory: tempRoot.appendingPathComponent("darwin-cache", isDirectory: true),
+            isProcessRunning: { _ in false }
+        )
+
+        // NotProton's own file: nothing has been deployed.
+        let stockStatus = await strategy.status(for: manifest, installation: installation)
+        XCTAssertEqual(stockStatus, .notInstalled)
+
+        // Anything else was put there by an earlier install and cannot be verified yet.
+        try Data("deployed-earlier".utf8).write(to: deployedURL)
+        let deployedStatus = await strategy.status(for: manifest, installation: installation)
+        XCTAssertEqual(
+            deployedStatus,
+            .partiallyInstalled(reason: "lib/wine/aarch64-unix/ntdll.so cannot be checked until msfs2024/ntdll.so is downloaded")
+        )
+    }
+
     func testRunnerStackInstallMaterializesSymlinkPreservesCacheAndRestoresStock() async throws {
         let runtimeDir = tempRoot.appendingPathComponent("runtime", isDirectory: true)
         let launchersDir = tempRoot.appendingPathComponent("launchers", isDirectory: true)

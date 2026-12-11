@@ -96,7 +96,8 @@ guard let msfs = library.first(where: { $0.id == MSFS2024.gameId }) else {
 }
 
 // Install or repair the fix and write the recommended profile for this Mac.
-let result = try await athena.engine.applyRecommended(for: msfs)
+// Any payload that is not on this Mac yet is downloaded and verified first.
+let result = try await athena.applyRecommended(for: msfs)
 print(result.message)
 
 // Get ready for an online flight, then put everything back afterwards.

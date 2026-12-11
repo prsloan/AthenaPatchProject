@@ -249,6 +249,19 @@ final class AthenaClientViewModel: GameExtensionHost {
         }
     }
 
+    /// Shows `message` in the status banner while `work` runs. If `work` fails the message is
+    /// taken down again, so a stale "Downloading…" never sits beside the error.
+    private func showingProgress<T>(_ message: String?, _ work: @MainActor () async throws -> T) async throws -> T {
+        guard let message else { return try await work() }
+        statusBanner = message
+        do {
+            return try await work()
+        } catch {
+            if statusBanner == message { statusBanner = nil }
+            throw error
+        }
+    }
+
     func perform(_ operation: @MainActor () async throws -> String?) async {
         await run(operation)
     }
@@ -265,10 +278,15 @@ final class AthenaClientViewModel: GameExtensionHost {
 
     func applyRecommended(for entry: LibraryEntry, resetProfileToDefaults: Bool = false) async {
         await run { [self] in
-            let result = try await services.engine.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
-            await refreshLibrary()
-            await refreshReadiness()
-            return try result.successMessage()
+            // Applying downloads whatever the fix needs first, so say so while it happens.
+            let downloads = entry.isOwnedAndInstalled
+                && !services.payloadRepository.missingPayloadSources(for: entry.manifest).isEmpty
+            return try await showingProgress(downloads ? "Downloading the \(entry.manifest.title) patch files…" : nil) {
+                let result = try await services.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
+                await refreshLibrary()
+                await refreshReadiness()
+                return try result.successMessage()
+            }
         }
     }
 
@@ -354,9 +372,11 @@ final class AthenaClientViewModel: GameExtensionHost {
 
     func installOrUpdateAthenaHook() async {
         await run { [self] in
-            let result = try await runOffMain { [services] in try services.hookManager.installOrUpdate() }
-            await refreshReadiness()
-            return try result.successMessage()
+            try await showingProgress(services.hookManager.needsSourceDownload ? "Downloading the Athena hook…" : nil) {
+                let result = try await services.installOrUpdateHook()
+                await refreshReadiness()
+                return try result.successMessage()
+            }
         }
     }
 

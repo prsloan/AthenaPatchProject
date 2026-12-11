@@ -115,9 +115,17 @@ public enum AthenaServicesError: Error, Equatable, Sendable, LocalizedError {
     case missingSteamAppId(gameId: String)
     /// No `athena-patch` executable could be found to run the background update check.
     case cliExecutableNotFound
+    /// Payloads that `subject` needs are not on this Mac, and downloading them failed.
+    case payloadDownloadFailed(subject: String, payloads: [String], reason: String)
+    /// Payloads that `subject` needs are not on this Mac, and the latest release does not carry them.
+    case payloadsNotInRelease(subject: String, payloads: [String])
 
     public var errorDescription: String? {
         switch self {
+        case .payloadDownloadFailed(let subject, let payloads, let reason):
+            return "\(subject) needs \(payloads.joined(separator: ", ")), which \(payloads.count == 1 ? "is" : "are") not on this Mac yet, and the download failed: \(reason) Check your internet connection and try again."
+        case .payloadsNotInRelease(let subject, let payloads):
+            return "\(subject) needs \(payloads.joined(separator: ", ")), which the latest \(AthenaIdentity.productName) release does not include. Update \(AthenaIdentity.productName) and try again, or build \(payloads.count == 1 ? "it" : "them") from a source checkout."
         case .missingSteamAppId(let gameId):
             return "'\(gameId)' has no Steam AppID, so it has no Steam configuration to change."
         case .cliExecutableNotFound:
@@ -261,6 +269,88 @@ public struct AthenaServices: Sendable {
             runtimeDirectory: locations.runtimeBuildDirectory,
             fallbackRuntimeDirectory: locations.payloadCacheDirectory
         )
+    }
+
+    /// Downloads the payloads `manifest` needs that are not on this Mac yet, and nothing else.
+    ///
+    /// Does nothing, and needs no network, when they are all here. Unlike
+    /// `PayloadRepository.fetchMissingPayloads`, a failure names the game and the files.
+    ///
+    /// - Returns: The files that were downloaded.
+    /// - Throws: `AthenaServicesError.payloadDownloadFailed` or `.payloadsNotInRelease`.
+    @discardableResult
+    public func fetchMissingPayloads(for manifest: GameManifest) async throws -> [PayloadSyncItem] {
+        try await fetchMissing(subject: manifest.title, names: payloadRepository.missingPayloadSources(for: manifest)) {
+            try await payloadRepository.fetchMissingPayloads(for: manifest)
+        }
+    }
+
+    /// The one-click action every frontend should use: downloads any payload the game's fix needs
+    /// that is not on this Mac yet, then installs the fix and writes its profile
+    /// (`AthenaEngine.applyRecommended`).
+    ///
+    /// Nothing is downloaded when the payloads are already here, so this works offline after the
+    /// first time.
+    public func applyRecommended(
+        for entry: LibraryEntry,
+        resetProfileToDefaults: Bool = false
+    ) async throws -> FixOperationResult {
+        // Only fetch for a game that is installed: there is nothing to apply otherwise.
+        let fetched = entry.installation == nil ? [] : try await fetchMissingPayloads(for: entry.manifest)
+        let result = try await engine.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
+        return Self.prefixing(result, withDownloadsFrom: fetched)
+    }
+
+    /// Installs or updates the Athena hook in NotProton's plugins folder, downloading
+    /// `athena-engine.dylib` first when it is not on this Mac yet.
+    ///
+    /// Nothing is downloaded when NotProton could not load the hook anyway; the result then
+    /// explains what is wrong with NotProton.
+    public func installOrUpdateHook() async throws -> FixOperationResult {
+        var fetched: [PayloadSyncItem] = []
+        if hookManager.needsSourceDownload {
+            let names = [AthenaHookManager.dylibName]
+            fetched = try await fetchMissing(subject: "The Athena hook", names: names) {
+                try await payloadRepository.syncPayloads(names: names)
+            }
+        }
+        return Self.prefixing(try hookManager.installOrUpdate(), withDownloadsFrom: fetched)
+    }
+
+    /// Runs `download` for `names` and turns its failures into errors that say who needed what.
+    private func fetchMissing(
+        subject: String,
+        names: [String],
+        download: () async throws -> [PayloadSyncItem]
+    ) async throws -> [PayloadSyncItem] {
+        guard !names.isEmpty else { return [] }
+        let items: [PayloadSyncItem]
+        do {
+            items = try await download()
+        } catch {
+            throw AthenaServicesError.payloadDownloadFailed(
+                subject: subject,
+                payloads: names,
+                reason: error.localizedDescription
+            )
+        }
+        let unavailable = items.filter { $0.action == .missingFromIndex }.map(\.fileName)
+        if !unavailable.isEmpty {
+            throw AthenaServicesError.payloadsNotInRelease(subject: subject, payloads: unavailable.sorted())
+        }
+        return items.filter { $0.action == .downloaded }
+    }
+
+    private static func prefixing(
+        _ result: FixOperationResult,
+        withDownloadsFrom fetched: [PayloadSyncItem]
+    ) -> FixOperationResult {
+        guard !fetched.isEmpty else { return result }
+        let names = fetched.map(\.fileName).sorted()
+        let summary = names.count <= 3
+            ? names.joined(separator: ", ")
+            : "\(names.count) payloads"
+        return FixOperationResult(succeeded: result.succeeded, message: "Downloaded \(summary). \(result.message)")
     }
 
     /// Downloads the runtime hook and every catalog game's payloads into the verified cache.
