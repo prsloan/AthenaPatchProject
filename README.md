@@ -18,8 +18,8 @@ Athena Patch needs an Apple Silicon Mac on macOS 14 or newer. Install [CrossOver
 
 1. Download `AthenaPatchClient-<version>.dmg` from the [latest release](https://github.com/prsloan/AthenaPatchProject/releases/latest) and open it.
 2. Drag **Athena Patch Client** onto the Applications folder in the window that appears, then open it from Applications. The app is signed and notarized by Apple.
-3. In the app, choose **System Readiness** in the sidebar. Use **Sync Payloads**, then **Install Athena Hook**. Anything still missing is listed there with a download link.
-4. Pick a game in the sidebar and choose **Apply Latest Patch**.
+3. In the app, choose **System Readiness** in the sidebar and use **Install Athena Hook**. Anything still missing is listed there with a download link.
+4. Pick a game in the sidebar and choose **Apply Latest Patch**. The app downloads the files that game needs, checks them, and applies the fix.
 
 **With Homebrew**
 
@@ -33,7 +33,7 @@ brew install --cask prsloan/athena/athena-patch-client
 brew install prsloan/athena/athena-patch
 ```
 
-Then run `athena-patch doctor` to see what is installed and what is missing. The app already contains the command-line tool for its own use; install the formula only if you want `athena-patch` in your terminal.
+Then run `athena-patch doctor` to see what is installed and what is missing, `athena-patch install-hook` once, and `athena-patch apply <game-id>` for each game. The app already contains the command-line tool for its own use; install the formula only if you want `athena-patch` in your terminal.
 
 ## Why make another patching tool?
 

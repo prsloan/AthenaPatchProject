@@ -22,9 +22,9 @@ class AthenaPatch < Formula
 
       Quick start:
         athena-patch doctor              # Check what is installed and what is missing
-        athena-patch fetch-payloads      # Download SHA-256 verified release payloads
         athena-patch install-hook        # Register Athena Patch's NotProton plugin
-        athena-patch status --all        # Inspect detected Steam games
+        athena-patch status --all        # List detected Steam games and their ids
+        athena-patch apply <game-id>     # Download and apply a game's fix
     EOS
   end
 
