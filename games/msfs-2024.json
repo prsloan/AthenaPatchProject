@@ -141,7 +141,7 @@
       "source": "msfs2024/libMoltenVK.dylib",
       "destination": "lib/aarch64/libMoltenVK.dylib",
       "targetScope": "notProtonRunner",
-      "sha256": "34647a69db220e8ba8adf460752f365b8cdfe83f46f7d6a2af2415ea619c8ce2"
+      "sha256": "58369854de981c0bb20477c077c2d1957611acc6eec55a16f14d95224437cbbd"
     },
     {
       "source": "msfs2024/xinput1_1.dll",

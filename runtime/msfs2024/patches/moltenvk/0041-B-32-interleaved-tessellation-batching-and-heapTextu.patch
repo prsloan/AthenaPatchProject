@@ -864,7 +864,7 @@ index 880a5d1c..2aac24d6 100644
  	bool _isRenderingEntireAttachment;
  };
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
-index 21e46737..ca567838 100644
+index 21e46737..c203b6d1 100644
 --- a/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCommandBuffer.mm
 @@ -431,6 +431,12 @@ void MVKCommandEncoder::beginEncoding(id<MTLCommandBuffer> mtlCmdBuff, MVKComman
@@ -1170,11 +1170,16 @@ index 25e6017b..6ff9081c 100644
  	/**
  	 * Calls the given function on either the Metal graphics or compute state tracker, whichever one is active (or neither if neither is active).
 diff --git a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
-index 1f41f1be..68a86adf 100644
+index 1f41f1be..fc649cc9 100644
 --- a/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
 +++ b/MoltenVK/MoltenVK/Commands/MVKCommandEncoderState.mm
-@@ -967,14 +967,23 @@ MVKVulkanCommonEncoderState::MVKVulkanCommonEncoderState(const MVKVulkanCommonEn
+@@ -965,16 +965,31 @@ void MVKVulkanCommonEncoderState::setLayout(MVKPipelineLayout* layout) {
+ 
+ MVKVulkanCommonEncoderState::MVKVulkanCommonEncoderState(const MVKVulkanCommonEncoderState& other) {
  	memcpy(_descriptorSets, other._descriptorSets, sizeof(_descriptorSets));
++	for (auto*& ds : _descriptorSets) {
++		if (ds == &other._pushDescriptor) { ds = &_pushDescriptor; }
++	}
  	_pushDescriptor = other._pushDescriptor;
  	setLayout(other._layout);
 -	memcpy(_pushDescriptor.cpuBuffer, other._pushDescriptor.cpuBuffer, _pushDescriptor.cpuBufferSize);
@@ -1188,6 +1193,9 @@ index 1f41f1be..68a86adf 100644
  
  MVKVulkanCommonEncoderState& MVKVulkanCommonEncoderState::operator=(const MVKVulkanCommonEncoderState& other) {
  	memmove(_descriptorSets, other._descriptorSets, sizeof(_descriptorSets));
++	for (auto*& ds : _descriptorSets) {
++		if (ds == &other._pushDescriptor) { ds = &_pushDescriptor; }
++	}
  	_pushDescriptor = other._pushDescriptor;
  	setLayout(other._layout);
 -	memmove(_pushDescriptor.cpuBuffer, other._pushDescriptor.cpuBuffer, _pushDescriptor.cpuBufferSize);
@@ -1242,7 +1250,7 @@ index 1194d409..d1b6a192 100644
  	std::string _implicitPipelineCachePath;
  	uint64_t _implicitPipelineCacheWritten = 0;
 diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
-index 59d9cbe5..3e6f3e96 100644
+index 59d9cbe5..65cb7123 100644
 --- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
 +++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
 @@ -39,6 +39,8 @@
@@ -1694,7 +1702,7 @@ index 67301e22..c0cdb129 100644
  
  
 diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
-index e869d9ca..8def0ebe 100644
+index e869d9ca..45ffc522 100644
 --- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
 +++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.hpp
 @@ -94,6 +94,23 @@ bool mvkHighballAsyncDeferRelease();
@@ -1722,7 +1730,7 @@ index e869d9ca..8def0ebe 100644
  void mvkHighballTrackStandaloneTex(int64_t deltaCount, int64_t deltaBytes, bool isDepthFallback);
  void mvkHighballTrackDescPool(int64_t deltaCount, int64_t deltaBytes);
 diff --git a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
-index e3722146..c526f955 100644
+index e3722146..712a0301 100644
 --- a/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
 +++ b/MoltenVK/MoltenVK/Vulkan/mvk_datatypes.mm
 @@ -272,6 +272,92 @@ bool mvkHighballTrimBufPool() {
