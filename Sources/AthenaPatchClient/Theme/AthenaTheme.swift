@@ -54,6 +54,7 @@ extension View {
 
 struct StatusBadge: View {
     let status: FixStatus
+    var needsSetup: Bool = false
 
     var body: some View {
         HStack(spacing: 5) {
@@ -71,7 +72,7 @@ struct StatusBadge: View {
 
     private var label: String {
         switch status {
-        case .installed: return "Patched"
+        case .installed: return needsSetup ? "Needs Setup" : "Patched"
         case .partiallyInstalled: return "Partial"
         case .notInstalled: return "Unpatched"
         case .unowned: return "Not Owned"
@@ -81,7 +82,7 @@ struct StatusBadge: View {
 
     private var tint: Color {
         switch status {
-        case .installed: return AthenaTheme.emerald
+        case .installed: return needsSetup ? AthenaTheme.amber : AthenaTheme.emerald
         case .partiallyInstalled: return AthenaTheme.amber
         case .notInstalled: return AthenaTheme.gold
         case .unowned: return AthenaTheme.violet

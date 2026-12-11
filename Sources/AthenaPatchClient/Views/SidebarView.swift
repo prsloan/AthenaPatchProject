@@ -21,7 +21,10 @@ struct SidebarView: View {
             List(selection: $viewModel.selection) {
                 Section("Library (\(viewModel.filteredEntries.count))") {
                     ForEach(viewModel.filteredEntries) { entry in
-                        LibraryRow(entry: entry)
+                        LibraryRow(
+                            entry: entry,
+                            needsSetup: !viewModel.setupIssues(for: entry).isEmpty
+                        )
                             .tag(SidebarSelection.game(entry.id))
                     }
                 }
@@ -191,6 +194,7 @@ struct SidebarView: View {
 
 private struct LibraryRow: View {
     let entry: LibraryEntry
+    let needsSetup: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -199,7 +203,7 @@ private struct LibraryRow: View {
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
                 Spacer()
-                StatusBadge(status: entry.fixStatus)
+                StatusBadge(status: entry.fixStatus, needsSetup: needsSetup)
             }
             HStack(spacing: 6) {
                 Text(entry.manifest.graphicsBackend)

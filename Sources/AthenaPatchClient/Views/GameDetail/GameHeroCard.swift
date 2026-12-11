@@ -11,6 +11,7 @@ struct GameHeroCard: View {
     @State private var confirmingRestore = false
 
     var body: some View {
+        let setupIssues = viewModel.setupIssues(for: entry)
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -19,7 +20,7 @@ struct GameHeroCard: View {
                             .font(.title.bold())
                             .foregroundStyle(.white)
                         SupportTierBadge(tier: entry.manifest.supportTier)
-                        StatusBadge(status: entry.fixStatus)
+                        StatusBadge(status: entry.fixStatus, needsSetup: !setupIssues.isEmpty)
                     }
                     HStack(spacing: 12) {
                         Label(entry.manifest.graphicsBackend, systemImage: "cube.transparent")
@@ -59,7 +60,10 @@ struct GameHeroCard: View {
             }
 
             if entry.isOwnedAndInstalled {
-                actionBar
+                if !setupIssues.isEmpty {
+                    setupIncompleteCallout(issues: setupIssues)
+                }
+                actionBar(setupIssues: setupIssues)
             }
         }
         .padding(20)
@@ -73,8 +77,32 @@ struct GameHeroCard: View {
         )
     }
 
+    private func setupIncompleteCallout(issues: [GameSetupIssue]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Setup incomplete before launching", systemImage: "exclamationmark.triangle.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AthenaTheme.amber)
+            ForEach(issues, id: \.id) { issue in
+                Text("• \(issue.summary)")
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.9))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(AthenaTheme.amber.opacity(0.14))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(AthenaTheme.amber.opacity(0.4), lineWidth: 1)
+        )
+    }
+
     @ViewBuilder
-    private var actionBar: some View {
+    private func actionBar(setupIssues: [GameSetupIssue]) -> some View {
         HStack(spacing: 10) {
             switch entry.patchState {
             case .notPatched:
@@ -89,19 +117,22 @@ struct GameHeroCard: View {
                 .disabled(viewModel.isBusy)
 
             case .upToDate:
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .foregroundStyle(AthenaTheme.emerald)
-                    Text("Up to Date")
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(AthenaTheme.emerald)
+                // With setup left over, the Finish Setup button below takes this badge's place.
+                if setupIssues.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .foregroundStyle(AthenaTheme.emerald)
+                        Text("Up to Date")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(AthenaTheme.emerald)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(AthenaTheme.emerald.opacity(0.15))
+                    )
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(AthenaTheme.emerald.opacity(0.15))
-                )
 
             case .profileDrifted(let changedKeys):
                 Button {
@@ -143,6 +174,21 @@ struct GameHeroCard: View {
 
             case .unowned:
                 EmptyView()
+            }
+
+            // Offered in every patched state, since the callout above tells the user to click it.
+            // Hidden when the only thing left is something Athena cannot do, like updating NotProton.
+            if setupIssues.contains(where: \.canBeFinishedAutomatically) {
+                Button {
+                    Task { await viewModel.finishSetup(for: entry) }
+                } label: {
+                    Label("Finish Setup", systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AthenaTheme.amber)
+                .foregroundStyle(.black)
+                .disabled(viewModel.isBusy)
             }
 
             if entry.fixStatus != .notInstalled {
