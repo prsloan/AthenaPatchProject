@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <6308309+prsloan@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 00:46:00 -0800
+Subject: [PATCH] Fast-fail geometry-shader PSOs before dxil-spirv translation
+
+Previously HB_VKD3D_GS_FASTFAIL=1 only checked inside
+d3d12_pipeline_state_init_static_pipeline(), after
+d3d12_pipeline_state_init_graphics_spirv() had already spent ~133 ms running
+dxil-spirv and vkCreateShaderModule on every retried CreateGraphicsPipelineState
+call. Check early at the top of d3d12_pipeline_state_create() on devices without
+geometryShader support so unrenderable GS pipelines fail in microseconds.
+---
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+index 8e3c7c7..05c40aa 100644
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -5657,6 +5657,17 @@ static HRESULT d3d12_pipeline_state_init_graphics_spirv(struct d3d12_pipeline_st
+     return d3d12_pipeline_state_graphics_handle_meta(state, device);
+ }
+ 
++static bool hb_vkd3d_gs_fastfail_enabled(void)
++{
++    static int fastfail = -1;
++    if (fastfail < 0)
++    {
++        const char *env = getenv("HB_VKD3D_GS_FASTFAIL");
++        fastfail = env && env[0] == '1';
++    }
++    return fastfail != 0;
++}
++
+ static void d3d12_pipeline_state_log_graphics_state(const struct d3d12_pipeline_state *state);
+ 
+ static HRESULT d3d12_pipeline_state_init_static_pipeline(struct d3d12_pipeline_state *state,
+@@ -5734,13 +5745,7 @@ static HRESULT d3d12_pipeline_state_init_static_pipeline(struct d3d12_pipeline_s
+             !state->device->device_info.features2.features.geometryShader &&
+             ((create_library && has_gpl) || can_compile_pipeline_early))
+     {
+-        static int fastfail = -1;
+-        if (fastfail < 0)
+-        {
+-            const char *env = getenv("HB_VKD3D_GS_FASTFAIL");
+-            fastfail = env && env[0] == '1';
+-        }
+-        if (fastfail)
++        if (hb_vkd3d_gs_fastfail_enabled())
+         {
+             static unsigned int count;
+             if (!(vkd3d_atomic_uint32_increment(&count, vkd3d_memory_order_relaxed) & 1023))
+@@ -5941,6 +5946,23 @@ HRESULT d3d12_pipeline_state_create(struct d3d12_device *device, VkPipelineBindP
+     struct d3d12_pipeline_state *object;
+     HRESULT hr;
+ 
++    /* Fast-fail geometry-shader graphics PSOs on devices without geometry shaders (MoltenVK)
++     * BEFORE shader hashing, disk-cache lookup, DXBC parsing, dxil-spirv translation, and
++     * vkCreateShaderModule. Previously HB_VKD3D_GS_FASTFAIL only checked inside
++     * d3d12_pipeline_state_init_static_pipeline(), after d3d12_pipeline_state_init_graphics_spirv()
++     * had already spent ~133 ms translating DXIL -> SPIR-V on every retry. */
++    if (bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS &&
++            desc->gs.pShaderBytecode && desc->gs.BytecodeLength &&
++            !device->device_info.features2.features.geometryShader &&
++            hb_vkd3d_gs_fastfail_enabled())
++    {
++        static unsigned int early_count;
++        unsigned int n = vkd3d_atomic_uint32_increment(&early_count, vkd3d_memory_order_relaxed);
++        if (n == 1 || !(n & 16383))
++            INFO("Fast-failing geometry-shader pipeline before SPIR-V compile (%u so far).\n", n);
++        return E_OUTOFMEMORY;
++    }
++
+     if (!(object = vkd3d_malloc(sizeof(*object))))
+         return E_OUTOFMEMORY;
+ 

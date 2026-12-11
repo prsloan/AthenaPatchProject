@@ -14,7 +14,7 @@
     "label": "NotProton CrossOver Preview 41303 (FEX)",
     "reason": "Required for CrossOver 27.0.0.41303 ARM64EC FEX runtime, x86 debug registers, and the patched vkd3d-proton + MoltenVK graphics stack."
   },
-  "summary": "Flies smoothly on Apple Silicon via a patched CrossOver 27.0.0.41303 FEX (ARM64EC) + vkd3d-proton + MoltenVK runner stack (37 fps trace / 38.9 fps median airborne over High NYC at 20 GB footprint on M5 Pro). Includes x86 debug registers for protection startup, FEX keep-AFP exit optimization, process-local Wine waitable timers, async XInput rumble, MoltenVK tail arrays (hb5), tile-memory and buffer-pool leak fixes, B-29 zero-churn tessellation temp buffers, unified-memory VRAM capping on <=36 GB Macs, and viewport-bounded attachment-less render passes.",
+  "summary": "Flies smoothly on Apple Silicon via a patched CrossOver 27.0.0.41303 FEX (ARM64EC) + vkd3d-proton + MoltenVK runner stack (37-46 fps with Terrain Displacement Mapping ON on M5 Pro). Includes x86 debug registers for protection startup, FEX keep-AFP exit optimization, process-local Wine waitable timers, async XInput rumble, MoltenVK tail arrays (hb5), tile-memory and buffer-pool leak fixes, B-29 zero-churn tessellation temp buffers, B-32 interleaved tessellation batching with exact reflection strides and heapTextureSizeAndAlign caching, pre-SPIR-V geometry-shader fast-fail, unified-memory VRAM capping on <=36 GB Macs, and viewport-bounded attachment-less render passes.",
   "testedHardware": [
     "MacBook Pro M5 Pro (48 GB, macOS 27.3, CrossOver Preview 27.0.0.41303 FEX, vkd3d-proton 3.0.1 + MoltenVK 1.4.2)"
   ],
@@ -135,13 +135,13 @@
       "source": "msfs2024/d3d12core.dll",
       "destination": "lib/wine/aarch64-windows/d3d12core.dll",
       "targetScope": "notProtonRunner",
-      "sha256": "d24cfbdf2052df548b724393d88b4310a8c38ded6cccfc75025da83dedc7eba4"
+      "sha256": "b8b85a31a93c6aa614d6f8a258f2eecfed2955c182e44c153b21ec4262ce8abf"
     },
     {
       "source": "msfs2024/libMoltenVK.dylib",
       "destination": "lib/aarch64/libMoltenVK.dylib",
       "targetScope": "notProtonRunner",
-      "sha256": "47ea68cc8ba93565fdf1a6a731832f06778da9677ea798e4199537feda535ebe"
+      "sha256": "34647a69db220e8ba8adf460752f365b8cdfe83f46f7d6a2af2415ea619c8ce2"
     },
     {
       "source": "msfs2024/xinput1_1.dll",
