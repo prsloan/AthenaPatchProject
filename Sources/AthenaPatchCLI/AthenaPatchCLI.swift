@@ -123,8 +123,14 @@ struct AthenaPatchCLI {
                 }
                 let res = try await services.applyRecommended(for: entry)
                 print(res.message)
-                if res.succeeded {
-                    printWarning(services.hookManager.notProtonPluginWarning(for: entry.manifest))
+                var warnings = res.warnings
+                if res.succeeded,
+                   let pluginWarning = services.hookManager.notProtonPluginWarning(for: entry.manifest),
+                   !warnings.contains(pluginWarning) {
+                    warnings.append(pluginWarning)
+                }
+                for warning in warnings {
+                    printWarning(warning)
                 }
                 if res.succeeded, let appId = entry.manifest.steamAppId {
                     let url = engine.profileStore.profileURL(for: appId)

@@ -30,6 +30,17 @@ public enum AthenaHookStatus: Equatable, Sendable {
             return false
         }
     }
+
+    /// Whether the hook can be installed or updated automatically right now (NotProton is ready,
+    /// and the hook is missing, uncached, or behind the available build).
+    public var needsInstallOrUpdate: Bool {
+        switch self {
+        case .notInstalled, .sourceMissing, .updateAvailable:
+            return true
+        case .upToDate, .notProtonMissing, .notProtonOutdated:
+            return false
+        }
+    }
 }
 
 public struct AthenaHookManager: Sendable {

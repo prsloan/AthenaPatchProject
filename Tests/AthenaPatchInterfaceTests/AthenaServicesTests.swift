@@ -562,17 +562,19 @@ final class AthenaServicesTests: XCTestCase {
     private func services(
         catalog: [GameManifest],
         home: URL,
-        http: RecordingHTTPFetcher
+        http: RecordingHTTPFetcher,
+        isSteamRunning: @escaping @Sendable () -> Bool = { false }
     ) throws -> AthenaServices {
         let locations = AthenaLocations(
             root: try makeDirectory("root"),
             payloadCacheDirectory: try makeDirectory("cache")
         )
         let wired = AthenaServices(locations: locations, catalog: GameCatalog(manifests: catalog), home: home)
+        let steamRoot = home.appendingPathComponent("Library/Application Support/Steam", isDirectory: true)
         return AthenaServices(
             locations: wired.locations,
             engine: wired.engine,
-            steamConfig: wired.steamConfig,
+            steamConfig: SteamConfigManager(steamRoot: steamRoot, isSteamRunning: isSteamRunning),
             hookManager: wired.hookManager,
             payloadRepository: PayloadRepository(
                 localBuildDirectory: locations.runtimeBuildDirectory,
@@ -585,6 +587,36 @@ final class AthenaServicesTests: XCTestCase {
             readinessChecker: wired.readinessChecker,
             home: home
         )
+    }
+
+    private func writeLocalConfig(in home: URL, appId: UInt32, launchOptions: String) throws -> URL {
+        let configDir = home.appendingPathComponent("Library/Application Support/Steam/userdata/12345/config", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
+        let url = configDir.appendingPathComponent("localconfig.vdf")
+        let escaped = launchOptions.replacingOccurrences(of: "\"", with: "\\\"")
+        let vdf = """
+        "UserLocalConfigStore"
+        {
+            "Software"
+            {
+                "Valve"
+                {
+                    "Steam"
+                    {
+                        "apps"
+                        {
+                            "\(appId)"
+                            {
+                                "LaunchOptions"\t\t"\(escaped)"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        """
+        try Data(vdf.utf8).write(to: url)
+        return url
     }
 
     private func declarativeGame(payloadSource: String = "proxy.dll") -> GameManifest {
@@ -755,6 +787,168 @@ final class AthenaServicesTests: XCTestCase {
             XCTAssertEqual(subject, "The Athena hook")
             XCTAssertEqual(payloads, [AthenaHookManager.dylibName])
         }
+    }
+
+    func testEnsureHookInstalledIfReadyInstallsMissingHookAndNoOpsWhenCurrent() async throws {
+        let home = try makeDirectory("home")
+        let notProton = try makeNotProton(in: home, version: "1.3.0")
+        let hook = Data("RELEASE-HOOK".utf8)
+        let http = RecordingHTTPFetcher(responses: try releaseResponses([AthenaHookManager.dylibName: hook]))
+        let services = try services(catalog: [], home: home, http: http)
+
+        let first = try await services.ensureHookInstalledIfReady()
+        XCTAssertNotNil(first)
+        XCTAssertTrue(first?.succeeded == true)
+        XCTAssertEqual(
+            try Data(contentsOf: notProton.appendingPathComponent("plugins/\(AthenaHookManager.dylibName)")),
+            hook
+        )
+        XCTAssertEqual(http.requestedURLs.count, 2)
+
+        // Already up to date: no disk writes, no network requests.
+        let second = try await services.ensureHookInstalledIfReady()
+        XCTAssertNil(second)
+        XCTAssertEqual(http.requestedURLs.count, 2)
+    }
+
+    func testEnsureHookInstalledIfReadyReturnsNilWhenNotProtonCannotLoadIt() async throws {
+        let home = try makeDirectory("home")
+        _ = try makeNotProton(in: home, version: "1.2.9")
+        let http = RecordingHTTPFetcher(
+            responses: try releaseResponses([AthenaHookManager.dylibName: Data("RELEASE-HOOK".utf8)])
+        )
+        let services = try services(catalog: [], home: home, http: http)
+
+        let result = try await services.ensureHookInstalledIfReady()
+        XCTAssertNil(result)
+        XCTAssertEqual(http.requestedURLs, [])
+    }
+
+    func testApplyRecommendedInstallsHookAndConfiguresLaunchOptionsWhenSteamClosed() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        let notProton = try makeNotProton(in: home, version: "1.3.0")
+        let vdfURL = try writeLocalConfig(in: home, appId: 4517540, launchOptions: "")
+
+        let proxy = Data("RELEASE-PROXY".utf8)
+        let hook = Data("RELEASE-HOOK".utf8)
+        let game = GameManifest(
+            id: "aot3-test",
+            title: "AOT3 Test",
+            steamAppId: 4517540,
+            executable: "game.exe",
+            supportTier: .verified,
+            graphicsBackend: "D3DMetal",
+            summary: "Fixture",
+            strategy: .declarative,
+            payloads: [FilePayload(source: "proxy.dll", destination: "d3d12.dll")],
+            defaultEnv: [
+                "WINEMSYNC": "1",
+                "NOTPROTON_ATHENA_ENGINE": "1",
+                "D3DM_ENABLE_METALFX": "1",
+            ]
+        )
+        let http = RecordingHTTPFetcher(responses: try releaseResponses([
+            "proxy.dll": proxy,
+            AthenaHookManager.dylibName: hook,
+        ]))
+        let services = try services(catalog: [game], home: home, http: http, isSteamRunning: { false })
+        let entry = entry(for: game, installedAt: gameDir)
+
+        let result = try await services.applyRecommended(for: entry)
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertTrue(result.warnings.isEmpty, "Unexpected warnings: \(result.warnings)")
+        XCTAssertTrue(result.message.contains("Installed Athena runtime hook."), result.message)
+        XCTAssertTrue(result.message.contains("Configured Steam Launch Options."), result.message)
+
+        // Hook, game payload, and minimal Steam Launch Options are all in place.
+        XCTAssertEqual(try Data(contentsOf: notProton.appendingPathComponent("plugins/\(AthenaHookManager.dylibName)")), hook)
+        XCTAssertEqual(try Data(contentsOf: gameDir.appendingPathComponent("d3d12.dll")), proxy)
+        let updatedVDF = try String(contentsOf: vdfURL, encoding: .utf8)
+        let expectedLine = "WINEMSYNC=1 NOTPROTON_ATHENA_ENGINE=1 %command%"
+        XCTAssertTrue(updatedVDF.contains(expectedLine), updatedVDF)
+        XCTAssertEqual(
+            services.launchOptionsReport(for: game).status,
+            .configured(current: expectedLine, recommended: expectedLine)
+        )
+    }
+
+    func testApplyRecommendedWarnsWhenSteamIsRunningAndLaunchOptionsAreMissing() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        let notProton = try makeNotProton(in: home, version: "1.3.0")
+        let vdfURL = try writeLocalConfig(in: home, appId: 4517540, launchOptions: "")
+
+        let proxy = Data("RELEASE-PROXY".utf8)
+        let hook = Data("RELEASE-HOOK".utf8)
+        let game = GameManifest(
+            id: "aot3-test",
+            title: "AOT3 Test",
+            steamAppId: 4517540,
+            executable: "game.exe",
+            supportTier: .verified,
+            graphicsBackend: "D3DMetal",
+            summary: "Fixture",
+            strategy: .declarative,
+            payloads: [FilePayload(source: "proxy.dll", destination: "d3d12.dll")],
+            defaultEnv: [
+                "WINEMSYNC": "1",
+                "NOTPROTON_ATHENA_ENGINE": "1",
+            ]
+        )
+        let http = RecordingHTTPFetcher(responses: try releaseResponses([
+            "proxy.dll": proxy,
+            AthenaHookManager.dylibName: hook,
+        ]))
+        let services = try services(catalog: [game], home: home, http: http, isSteamRunning: { true })
+        let entry = entry(for: game, installedAt: gameDir)
+
+        let result = try await services.applyRecommended(for: entry)
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertEqual(try Data(contentsOf: notProton.appendingPathComponent("plugins/\(AthenaHookManager.dylibName)")), hook)
+        XCTAssertEqual(try Data(contentsOf: gameDir.appendingPathComponent("d3d12.dll")), proxy)
+
+        // Steam is open: localconfig.vdf stays untouched and a clear warning is surfaced.
+        XCTAssertEqual(result.warnings.count, 1, "Expected 1 warning, got \(result.warnings)")
+        XCTAssertTrue(result.warnings[0].contains("Steam is running"), result.warnings[0])
+        XCTAssertTrue(result.warnings[0].contains("NOTPROTON_ATHENA_ENGINE=1"), result.warnings[0])
+        let vdfAfter = try String(contentsOf: vdfURL, encoding: .utf8)
+        XCTAssertFalse(vdfAfter.contains("NOTPROTON_ATHENA_ENGINE=1"), vdfAfter)
+    }
+
+    func testApplyRecommendedDoesNotWarnWhenSteamIsRunningAndLaunchOptionsAlreadySet() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        _ = try makeNotProton(in: home, version: "1.3.0")
+        _ = try writeLocalConfig(in: home, appId: 4517540, launchOptions: "WINEMSYNC=1 NOTPROTON_ATHENA_ENGINE=1 %command%")
+
+        let proxy = Data("RELEASE-PROXY".utf8)
+        let hook = Data("RELEASE-HOOK".utf8)
+        let game = GameManifest(
+            id: "aot3-test",
+            title: "AOT3 Test",
+            steamAppId: 4517540,
+            executable: "game.exe",
+            supportTier: .verified,
+            graphicsBackend: "D3DMetal",
+            summary: "Fixture",
+            strategy: .declarative,
+            payloads: [FilePayload(source: "proxy.dll", destination: "d3d12.dll")],
+            defaultEnv: [
+                "WINEMSYNC": "1",
+                "NOTPROTON_ATHENA_ENGINE": "1",
+            ]
+        )
+        let http = RecordingHTTPFetcher(responses: try releaseResponses([
+            "proxy.dll": proxy,
+            AthenaHookManager.dylibName: hook,
+        ]))
+        let services = try services(catalog: [game], home: home, http: http, isSteamRunning: { true })
+        let entry = entry(for: game, installedAt: gameDir)
+
+        let result = try await services.applyRecommended(for: entry)
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertTrue(result.warnings.isEmpty, "Unexpected warnings when Launch Options already set: \(result.warnings)")
     }
 
     func testLibraryVersionMatchesVERSIONFile() throws {

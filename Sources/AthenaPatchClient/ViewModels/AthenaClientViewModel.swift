@@ -32,6 +32,28 @@ struct GameDetailSnapshot: Equatable, Sendable {
     var payloads: [PayloadAvailability] = []
 }
 
+/// A remaining prerequisite that prevents an installed patch from taking effect on launch.
+enum GameSetupIssue: Equatable, Identifiable {
+    case hookNotInstalled(detail: String)
+    case launchOptionsMissing(missingTokens: [String], minimalLine: String)
+
+    var id: String {
+        switch self {
+        case .hookNotInstalled: return "hook"
+        case .launchOptionsMissing: return "launch-options"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .hookNotInstalled(let detail):
+            return detail
+        case .launchOptionsMissing(let missingTokens, _):
+            return "Steam Launch Options missing \(missingTokens.joined(separator: " ")) — quit Steam and click Finish Setup, or copy the line below into Steam → Properties → Launch Options."
+        }
+    }
+}
+
 /// A library operation that completed but reported failure in its result.
 private struct OperationFailure: LocalizedError {
     let message: String
@@ -61,6 +83,7 @@ final class AthenaClientViewModel: GameExtensionHost {
     /// operations cannot re-enable the controls when only the first one finishes.
     private(set) var isBusy: Bool = false
     var statusBanner: String?
+    var warningBanner: String?
     var lastError: String?
     private(set) var readinessChecks: [ReadinessCheck] = []
     private(set) var hookStatus: AthenaHookStatus = .notProtonMissing
@@ -166,6 +189,36 @@ final class AthenaClientViewModel: GameExtensionHost {
         SteamConfigManager.runtimeHookActivationToken(useAthenaHook: hookStatus.isInstalled)
     }
 
+    /// Prerequisites still missing for an installed game's patch to actually load at launch
+    /// (the Athena runtime hook or required pre-Wine Steam Launch Options).
+    func setupIssues(for entry: LibraryEntry) -> [GameSetupIssue] {
+        guard entry.isOwnedAndInstalled, entry.fixStatus != .notInstalled else { return [] }
+        var issues: [GameSetupIssue] = []
+
+        if entry.manifest.reliesOnNotProtonPlugins && !hookStatus.isInstalled {
+            let detail: String
+            switch hookStatus {
+            case .notProtonMissing:
+                detail = "NotProton is missing or incomplete, so Athena's runtime hook cannot load."
+            case .notProtonOutdated(let version, _):
+                detail = "NotProton \(version) is older than \(NotProtonRequirement.minimumVersion), so Athena's runtime hook cannot load."
+            case .notInstalled, .sourceMissing:
+                detail = "Athena runtime hook is not installed in NotProton's plugins folder."
+            case .upToDate, .updateAvailable:
+                detail = ""
+            }
+            if !detail.isEmpty {
+                issues.append(.hookNotInstalled(detail: detail))
+            }
+        }
+
+        if case .missingTokens(_, let minimalLine, let missing)? = detailSnapshot(for: entry).launchOptionsReport?.status {
+            issues.append(.launchOptionsMissing(missingTokens: missing, minimalLine: minimalLine))
+        }
+
+        return issues
+    }
+
     // MARK: - Loading
 
     func bootstrap() async {
@@ -174,6 +227,34 @@ final class AthenaClientViewModel: GameExtensionHost {
         await refreshLibrary()
         if selection == nil, let first = entries.first {
             selection = .game(first.id)
+        }
+        await ensureHookInstalledOnLaunch()
+    }
+
+    /// Automatically installs or updates the Athena runtime hook on launch whenever NotProton is
+    /// ready, so first-time users never have to hunt for the button in System Readiness.
+    private func ensureHookInstalledOnLaunch() async {
+        guard hookStatus.needsInstallOrUpdate else { return }
+        let progress = services.hookManager.needsSourceDownload
+            ? "Downloading and installing the Athena runtime hook…"
+            : "Installing the Athena runtime hook…"
+        busyCount += 1
+        defer { busyCount -= 1 }
+        do {
+            let result = try await showingProgress(progress) {
+                try await services.ensureHookInstalledIfReady()
+            }
+            await refreshReadiness()
+            await refreshAllInstalledSnapshots()
+            if let result {
+                if result.succeeded {
+                    statusBanner = result.message
+                } else {
+                    warningBanner = result.message
+                }
+            }
+        } catch {
+            warningBanner = "Could not automatically install the Athena runtime hook: \(error.localizedDescription) You can retry in System Readiness or when applying a patch."
         }
     }
 
@@ -191,9 +272,17 @@ final class AthenaClientViewModel: GameExtensionHost {
             lastError = "Failed to scan Steam library: \(error.localizedDescription)"
         }
         // Anything that refreshes the library may also have changed Steam's config or the deployed
-        // payloads, which the entry itself does not reflect.
+        // payloads, which the entry itself does not reflect. Refresh the selected game first, then
+        // any other installed games so sidebar badges accurately flag missing Steam Launch Options.
         if let selectedEntry {
             await loadDetailSnapshot(for: selectedEntry)
+        }
+        await refreshAllInstalledSnapshots(excluding: selectedEntry?.id)
+    }
+
+    private func refreshAllInstalledSnapshots(excluding excludedId: String? = nil) async {
+        for entry in entries where entry.isOwnedAndInstalled && entry.id != excludedId {
+            await loadDetailSnapshot(for: entry)
         }
     }
 
@@ -242,6 +331,7 @@ final class AthenaClientViewModel: GameExtensionHost {
         do {
             if let message = try await operation() {
                 statusBanner = message
+                warningBanner = nil
                 lastError = nil
             }
         } catch {
@@ -278,15 +368,87 @@ final class AthenaClientViewModel: GameExtensionHost {
 
     func applyRecommended(for entry: LibraryEntry, resetProfileToDefaults: Bool = false) async {
         await run { [self] in
-            // Applying downloads whatever the fix needs first, so say so while it happens.
-            let downloads = entry.isOwnedAndInstalled
+            // Applying downloads whatever the fix (or hook) needs first, so say so while it happens.
+            let missingPayloads = entry.isOwnedAndInstalled
                 && !services.payloadRepository.missingPayloadSources(for: entry.manifest).isEmpty
-            return try await showingProgress(downloads ? "Downloading the \(entry.manifest.title) patch files…" : nil) {
-                let result = try await services.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
-                await refreshLibrary()
-                await refreshReadiness()
-                return try result.successMessage()
+            let missingHook = entry.isOwnedAndInstalled
+                && entry.manifest.reliesOnNotProtonPlugins
+                && services.hookManager.needsSourceDownload
+            let progress: String? = if missingPayloads {
+                "Downloading the \(entry.manifest.title) patch files…"
+            } else if missingHook {
+                "Downloading the Athena runtime hook…"
+            } else {
+                nil
             }
+            return try await showingProgress(progress) {
+                let result = try await services.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
+                await refreshReadiness()
+                await refreshLibrary()
+                let message = try result.successMessage()
+                if !result.warnings.isEmpty {
+                    statusBanner = nil
+                    lastError = nil
+                    warningBanner = "\(message) \(result.warnings.joined(separator: " "))"
+                    return nil
+                }
+                return message
+            }
+        }
+    }
+
+    /// Completes any remaining prerequisites for an already-patched game: installs the Athena
+    /// runtime hook if needed and writes minimal Steam Launch Options (or notifies the user if
+    /// Steam is still running).
+    func finishSetup(for entry: LibraryEntry) async {
+        await run { [self] in
+            var completed: [String] = []
+            var warnings: [String] = []
+
+            if entry.manifest.reliesOnNotProtonPlugins && services.hookManager.status().needsInstallOrUpdate {
+                let hookResult = try await showingProgress(
+                    services.hookManager.needsSourceDownload ? "Downloading the Athena runtime hook…" : nil
+                ) {
+                    try await services.installOrUpdateHook()
+                }
+                if hookResult.succeeded {
+                    completed.append("Installed Athena runtime hook.")
+                } else {
+                    warnings.append(hookResult.message)
+                }
+            } else if entry.manifest.reliesOnNotProtonPlugins && !services.hookManager.status().isInstalled,
+                      let pluginWarning = services.hookManager.notProtonPluginWarning(for: entry.manifest) {
+                warnings.append(pluginWarning)
+            }
+
+            let report = await runOffMain { [services] in services.launchOptionsReport(for: entry.manifest) }
+            if case .missingTokens(_, let minimalLine, let missing) = report.status {
+                do {
+                    _ = try await runOffMain { [services] in
+                        try services.applyMinimalLaunchOptions(for: entry.manifest)
+                    }
+                    completed.append("Configured Steam Launch Options for \(entry.manifest.title).")
+                } catch SteamConfigError.steamIsRunning {
+                    warnings.append(
+                        "Steam is still running, so Steam Launch Options could not be updated automatically (missing \(missing.joined(separator: " "))). Quit Steam and click Finish Setup again, or paste \(minimalLine) into Steam → Properties → Launch Options."
+                    )
+                } catch {
+                    warnings.append(
+                        "Could not update Steam Launch Options automatically (\(error.localizedDescription)). Paste \(minimalLine) into Steam → Properties → Launch Options."
+                    )
+                }
+            }
+
+            await refreshReadiness()
+            await refreshLibrary()
+
+            if !warnings.isEmpty {
+                statusBanner = nil
+                lastError = nil
+                warningBanner = (completed + warnings).joined(separator: " ")
+                return nil
+            }
+            return completed.isEmpty ? "\(entry.manifest.title) setup is already complete." : completed.joined(separator: " ")
         }
     }
 
@@ -375,6 +537,7 @@ final class AthenaClientViewModel: GameExtensionHost {
             try await showingProgress(services.hookManager.needsSourceDownload ? "Downloading the Athena hook…" : nil) {
                 let result = try await services.installOrUpdateHook()
                 await refreshReadiness()
+                await refreshAllInstalledSnapshots()
                 return try result.successMessage()
             }
         }

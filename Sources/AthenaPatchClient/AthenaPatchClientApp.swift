@@ -80,6 +80,23 @@ private struct RootContentView: View {
             .padding(.vertical, 8)
             .foregroundStyle(.white)
             .background(AthenaTheme.crimson.opacity(0.88))
+        } else if let warning = viewModel.warningBanner {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(AthenaTheme.amber)
+                Text(warning)
+                    .font(.caption.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Dismiss") { viewModel.warningBanner = nil }
+                    .buttonStyle(.plain)
+                    .font(.caption.bold())
+                    .foregroundStyle(AthenaTheme.amber)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .foregroundStyle(.white)
+            .background(AthenaTheme.amber.opacity(0.22))
         } else if let msg = viewModel.statusBanner {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill")

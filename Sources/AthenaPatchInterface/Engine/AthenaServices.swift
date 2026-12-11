@@ -285,20 +285,73 @@ public struct AthenaServices: Sendable {
         }
     }
 
-    /// The one-click action every frontend should use: downloads any payload the game's fix needs
-    /// that is not on this Mac yet, then installs the fix and writes its profile
-    /// (`AthenaEngine.applyRecommended`).
+    /// The one-click action every frontend should use: downloads any missing game payloads,
+    /// installs or updates the Athena runtime hook when the game relies on NotProton plugins,
+    /// applies the fix and writes its profile (`AthenaEngine.applyRecommended`), and configures
+    /// minimal Steam Launch Options automatically whenever Steam is closed.
     ///
-    /// Nothing is downloaded when the payloads are already here, so this works offline after the
-    /// first time.
+    /// When Steam is open and required Launch Options are missing (or NotProton is missing/outdated),
+    /// the patch still installs cleanly and the follow-up step is returned in `result.warnings` so
+    /// frontends can notify the user instead of claiming the game is ready to launch.
     public func applyRecommended(
         for entry: LibraryEntry,
         resetProfileToDefaults: Bool = false
     ) async throws -> FixOperationResult {
-        // Only fetch for a game that is installed: there is nothing to apply otherwise.
-        let fetched = entry.installation == nil ? [] : try await fetchMissingPayloads(for: entry.manifest)
+        guard entry.installation != nil else {
+            return try await engine.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
+        }
+
+        let fetched = try await fetchMissingPayloads(for: entry.manifest)
+
+        var notes: [String] = []
+        var warnings: [String] = []
+
+        if entry.manifest.reliesOnNotProtonPlugins {
+            let hookBefore = hookManager.status()
+            if hookBefore.needsInstallOrUpdate {
+                let hookResult = try await installOrUpdateHook()
+                if hookResult.succeeded {
+                    notes.append(hookBefore.isInstalled ? "Updated Athena runtime hook." : "Installed Athena runtime hook.")
+                } else {
+                    warnings.append(hookResult.message)
+                }
+            } else if !hookBefore.isInstalled,
+                      let pluginWarning = hookManager.notProtonPluginWarning(for: entry.manifest) {
+                warnings.append(pluginWarning)
+            }
+        }
+
         let result = try await engine.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
-        return Self.prefixing(result, withDownloadsFrom: fetched)
+        warnings.append(contentsOf: result.warnings)
+
+        if result.succeeded,
+           case .missingTokens(_, let minimalLine, let missing) = launchOptionsReport(for: entry.manifest).status {
+            do {
+                _ = try applyMinimalLaunchOptions(for: entry.manifest)
+                notes.append("Configured Steam Launch Options.")
+            } catch SteamConfigError.steamIsRunning {
+                warnings.append(
+                    "Steam is running, so Steam Launch Options could not be updated automatically (missing \(missing.joined(separator: " "))). Quit Steam and click Configure in Steam, or paste \(minimalLine) into Steam → Properties → Launch Options before launching."
+                )
+            } catch {
+                warnings.append(
+                    "Could not update Steam Launch Options automatically (\(error.localizedDescription)). Paste \(minimalLine) into Steam → Properties → Launch Options before launching."
+                )
+            }
+        }
+
+        let combinedMessage = ([result.message] + notes).joined(separator: " ")
+        let merged = FixOperationResult(succeeded: result.succeeded, message: combinedMessage, warnings: warnings)
+        return Self.prefixing(merged, withDownloadsFrom: fetched)
+    }
+
+    /// Installs or updates the Athena runtime hook when NotProton is ready and the hook is missing
+    /// or out of date; returns `nil` without touching disk or network when the hook is already
+    /// current or NotProton cannot load plugins.
+    @discardableResult
+    public func ensureHookInstalledIfReady() async throws -> FixOperationResult? {
+        guard hookManager.status().needsInstallOrUpdate else { return nil }
+        return try await installOrUpdateHook()
     }
 
     /// Installs or updates the Athena hook in NotProton's plugins folder, downloading
@@ -350,7 +403,11 @@ public struct AthenaServices: Sendable {
         let summary = names.count <= 3
             ? names.joined(separator: ", ")
             : "\(names.count) payloads"
-        return FixOperationResult(succeeded: result.succeeded, message: "Downloaded \(summary). \(result.message)")
+        return FixOperationResult(
+            succeeded: result.succeeded,
+            message: "Downloaded \(summary). \(result.message)",
+            warnings: result.warnings
+        )
     }
 
     /// Downloads the runtime hook and every catalog game's payloads into the verified cache.
