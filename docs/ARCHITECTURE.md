@@ -96,9 +96,12 @@ guard let msfs = library.first(where: { $0.id == MSFS2024.gameId }) else {
 }
 
 // Install or repair the fix and write the recommended profile for this Mac.
-// Any payload that is not on this Mac yet is downloaded and verified first.
+// Any payload that is not on this Mac yet is downloaded and verified first, the Athena hook is
+// installed when the game needs it, and Steam Launch Options are added when Steam is closed.
 let result = try await athena.applyRecommended(for: msfs)
 print(result.message)
+// What is left for the user, such as quitting Steam. `finishSetup(for:)` retries those steps.
+result.warnings.forEach { print("warning:", $0) }
 
 // Get ready for an online flight, then put everything back afterwards.
 try athena.msfs2024.setVATSIMMode(enabled: true, for: msfs)

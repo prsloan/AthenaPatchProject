@@ -401,11 +401,8 @@ final class SteamConfigManagerTests: XCTestCase {
         )
         XCTAssertEqual(try mgr.applyMinimalLaunchOptions("%command%", for: Self.demoAppId), "%command%")
 
-        // An app Steam has no block for cannot be configured.
+        // An app Steam has no block for is reported as missing everything.
         let unknownAppId: UInt32 = 999
-        XCTAssertThrowsError(try mgr.applyMinimalLaunchOptions(Self.minimalDemoLine, for: unknownAppId)) { err in
-            XCTAssertEqual(err as? SteamConfigError, .appEntryNotFound(unknownAppId))
-        }
         XCTAssertEqual(
             mgr.launchOptionsReport(for: aot3Manifest(appId: unknownAppId), useAthenaHook: true).status,
             .missingTokens(
@@ -413,6 +410,141 @@ final class SteamConfigManagerTests: XCTestCase {
                 recommended: Self.minimalDemoLine,
                 missing: ["STEAM_DYLD_INSERT_LIBRARIES=\"\"", "WINEMSYNC=1", "NOTPROTON_ATHENA_ENGINE=1"]
             )
+        )
+    }
+
+    // MARK: - Games Steam has no entry for yet
+
+    func testApplyMinimalLaunchOptionsCreatesTheEntryForAGameSteamHasNotRecorded() throws {
+        let otherAppId: UInt32 = 730
+        try writeLocalConfig([otherAppId: "-novid %command%"])
+        let before = try String(contentsOf: localConfigURL, encoding: .utf8)
+        let mgr = SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { false })
+
+        XCTAssertEqual(try applyMinimalDemoLine(with: mgr), Self.minimalDemoLine)
+
+        // The new block is the last entry of `apps`, indented the way Steam writes it, and nothing
+        // else in the file moved.
+        let after = try String(contentsOf: localConfigURL, encoding: .utf8)
+        let escapedLine = Self.minimalDemoLine.replacingOccurrences(of: "\"", with: "\\\"")
+        let block = "\t\t\t\t\t\"\(Self.demoAppId)\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"\(escapedLine)\"\n\t\t\t\t\t}\n"
+        XCTAssertEqual(after.replacingOccurrences(of: block, with: ""), before)
+        XCTAssertTrue(after.contains(block + "\t\t\t\t}\n"), after)
+        XCTAssertEqual(
+            try String(contentsOf: URL(fileURLWithPath: localConfigURL.path + ".athena-backup"), encoding: .utf8),
+            before
+        )
+
+        // Steam's own entries are untouched and the new one reads back as configured.
+        XCTAssertEqual(mgr.inspectLaunchOptions(for: otherAppId)?.rawLaunchOptions, "-novid %command%")
+        XCTAssertEqual(
+            mgr.launchOptionsReport(for: aot3Manifest(), useAthenaHook: true),
+            LaunchOptionsReport(
+                status: .configured(current: Self.minimalDemoLine, recommended: Self.minimalDemoLine),
+                activatesRuntimeHook: true
+            )
+        )
+
+        // Applying again finds the entry and changes nothing.
+        XCTAssertEqual(try applyMinimalDemoLine(with: mgr), Self.minimalDemoLine)
+        XCTAssertEqual(try String(contentsOf: localConfigURL, encoding: .utf8), after)
+    }
+
+    func testCreatingAnEntryRefusesWhileSteamRunsAndWhenNoAccountHasAnAppsSection() throws {
+        try writeLocalConfig([730: ""])
+        let before = try String(contentsOf: localConfigURL, encoding: .utf8)
+        let running = SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { true })
+        XCTAssertThrowsError(try applyMinimalDemoLine(with: running)) { err in
+            XCTAssertEqual(err as? SteamConfigError, .steamIsRunning)
+        }
+        XCTAssertEqual(try String(contentsOf: localConfigURL, encoding: .utf8), before)
+
+        // A file whose only "apps" block is not Software/Valve/Steam/apps is never written to.
+        let stray = "\"UserLocalConfigStore\"\n{\n\t\"friends\"\n\t{\n\t\t\"apps\"\n\t\t{\n\t\t}\n\t}\n}\n"
+        try stray.write(to: localConfigURL, atomically: true, encoding: .utf8)
+        let mgr = SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { false })
+        XCTAssertThrowsError(try applyMinimalDemoLine(with: mgr)) { err in
+            XCTAssertEqual(err as? SteamConfigError, .steamAccountNotFound)
+        }
+        XCTAssertEqual(try String(contentsOf: localConfigURL, encoding: .utf8), stray)
+    }
+
+    func testCreatingAnEntryPicksTheAccountSteamUsedLastWhenThereAreSeveral() throws {
+        // Two accounts, neither with the game. 76561197960265728 + 1328709 is the first one's SteamID64.
+        try writeLocalConfig([730: ""])
+        let secondURL = steamRoot.appendingPathComponent("userdata/42/config/localconfig.vdf")
+        try FileManager.default.createDirectory(at: secondURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: localConfigURL, to: secondURL)
+        let untouched = try String(contentsOf: secondURL, encoding: .utf8)
+        let mgr = SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { false })
+
+        // Steam does not say who signed in last: refuse rather than guess.
+        XCTAssertThrowsError(try applyMinimalDemoLine(with: mgr)) { err in
+            XCTAssertEqual(err as? SteamConfigError, .steamAccountAmbiguous)
+        }
+        XCTAssertEqual(try String(contentsOf: localConfigURL, encoding: .utf8), untouched)
+
+        let loginUsers = """
+        "users"
+        {
+        \t"76561197960265770"
+        \t{
+        \t\t"AccountName"\t\t"second"
+        \t\t"MostRecent"\t\t"0"
+        \t}
+        \t"76561197961594437"
+        \t{
+        \t\t"AccountName"\t\t"first"
+        \t\t"MostRecent"\t\t"1"
+        \t}
+        }
+        """
+        try loginUsers.write(
+            to: steamRoot.appendingPathComponent("config/loginusers.vdf"),
+            atomically: true,
+            encoding: .utf8
+        )
+        XCTAssertEqual(try applyMinimalDemoLine(with: mgr), Self.minimalDemoLine)
+        XCTAssertTrue(try String(contentsOf: localConfigURL, encoding: .utf8).contains("\"\(Self.demoAppId)\""))
+        XCTAssertEqual(try String(contentsOf: secondURL, encoding: .utf8), untouched)
+    }
+
+    // MARK: - The legacy MacGameFix token
+
+    func testTheLegacyTokenOnlyCountsWhereTheLegacyHookIsInstalled() throws {
+        // NotProton switches a plugin on by the variable named after its own section, so without
+        // MacGameFix's engine installed NOTPROTON_MGF_ENGINE=1 loads nothing.
+        let legacyLine = "STEAM_DYLD_INSERT_LIBRARIES=\"\" WINEMSYNC=1 NOTPROTON_MGF_ENGINE=1 %command%"
+        try writeLocalConfig([Self.demoAppId: legacyLine])
+        let mgr = SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { false })
+
+        XCTAssertEqual(
+            mgr.launchOptionsReport(for: aot3Manifest(), useAthenaHook: true, legacyHookInstalled: true),
+            LaunchOptionsReport(
+                status: .configured(current: legacyLine, recommended: Self.minimalDemoLine),
+                activatesRuntimeHook: true
+            )
+        )
+        XCTAssertEqual(
+            mgr.launchOptionsReport(for: aot3Manifest(), useAthenaHook: true, legacyHookInstalled: false),
+            LaunchOptionsReport(
+                status: .missingTokens(
+                    current: legacyLine,
+                    recommended: Self.minimalDemoLine,
+                    missing: ["NOTPROTON_ATHENA_ENGINE=1"]
+                ),
+                activatesRuntimeHook: false
+            )
+        )
+
+        // Athena's token is added and the user's line is otherwise kept.
+        XCTAssertEqual(
+            try mgr.applyMinimalLaunchOptions(Self.minimalDemoLine, for: Self.demoAppId, legacyHookInstalled: false),
+            "STEAM_DYLD_INSERT_LIBRARIES=\"\" WINEMSYNC=1 NOTPROTON_MGF_ENGINE=1 NOTPROTON_ATHENA_ENGINE=1 %command%"
+        )
+        XCTAssertTrue(
+            mgr.launchOptionsReport(for: aot3Manifest(), useAthenaHook: true, legacyHookInstalled: false)
+                .activatesRuntimeHook
         )
     }
 }

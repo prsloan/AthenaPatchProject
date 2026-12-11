@@ -55,6 +55,10 @@ public enum SteamConfigError: Error, Equatable, Sendable, LocalizedError {
     case configFileMissing(String)
     case sectionNotFound(String)
     case appEntryNotFound(UInt32)
+    /// No Steam account on this Mac has a `localconfig.vdf` with an `apps` section to add a game to.
+    case steamAccountNotFound
+    /// Several Steam accounts could take a new game entry and Steam does not say which was used last.
+    case steamAccountAmbiguous
 
     public var errorDescription: String? {
         switch self {
@@ -66,6 +70,10 @@ public enum SteamConfigError: Error, Equatable, Sendable, LocalizedError {
             return "Could not locate '\(name)' block in Steam config file."
         case .appEntryNotFound(let appId):
             return "No Steam LaunchOptions entry found for AppID \(appId) in localconfig.vdf."
+        case .steamAccountNotFound:
+            return "Steam has no signed-in account on this Mac yet. Open Steam, sign in, then quit it and try again."
+        case .steamAccountAmbiguous:
+            return "More than one Steam account is on this Mac and Steam does not record which was used last. Launch the game once from the right account, then quit Steam and try again."
         }
     }
 }
@@ -111,8 +119,8 @@ public struct SteamConfigManager: Sendable {
     /// from the profile by the runtime hook. Returns just `"%command%"` when nothing is required,
     /// which callers can treat as "no launch options needed".
     ///
-    /// - Parameter useAthenaHook: Pass `true` when `athena-engine.dylib` is installed, so the line
-    ///   activates Athena's own plugin instead of the legacy MacGameFix engine token.
+    /// - Parameter useAthenaHook: Pass `RuntimeHookPresence.prefersAthenaToken`, so the line
+    ///   activates Athena's own plugin unless MacGameFix's engine is the only hook installed.
     public static func minimalLaunchOptions(for manifest: GameManifest, useAthenaHook: Bool = false) -> String {
         let env = manifest.defaultEnv
         var tokens: [String] = []
@@ -150,8 +158,10 @@ public struct SteamConfigManager: Sendable {
     /// Steam's placeholder for the game's own command line inside Launch Options.
     public static let launchCommandPlaceholder = "%command%"
 
-    /// The Launch Options token that makes NotProton load the runtime hook: Athena's own when
-    /// `athena-engine.dylib` is installed, otherwise the legacy MacGameFix one.
+    /// The Launch Options token that makes NotProton load the runtime hook: Athena's own, or the
+    /// legacy MacGameFix one. Pass `RuntimeHookPresence.prefersAthenaToken`: NotProton switches a
+    /// plugin on only by the variable named after that plugin's section, so the legacy token is
+    /// right only where MacGameFix's engine is the hook that is installed.
     public static func runtimeHookActivationToken(useAthenaHook: Bool) -> String {
         useAthenaHook ? athenaHookActivationToken : legacyHookActivationToken
     }
@@ -306,7 +316,15 @@ public struct SteamConfigManager: Sendable {
 
     /// Reports whether Steam's `LaunchOptions` hold `manifest`'s minimal pre-Wine tokens and whether
     /// they activate the runtime hook, reading `localconfig.vdf` once.
-    public func launchOptionsReport(for manifest: GameManifest, useAthenaHook: Bool = false) -> LaunchOptionsReport {
+    ///
+    /// - Parameter legacyHookInstalled: Whether MacGameFix's engine is installed. When it is not,
+    ///   its `NOTPROTON_MGF_ENGINE=1` token loads nothing, so it neither meets the requirement
+    ///   nor counts as activating a hook.
+    public func launchOptionsReport(
+        for manifest: GameManifest,
+        useAthenaHook: Bool = false,
+        legacyHookInstalled: Bool = true
+    ) -> LaunchOptionsReport {
         guard let appId = manifest.steamAppId else {
             return LaunchOptionsReport(status: .notRequired, activatesRuntimeHook: false)
         }
@@ -317,9 +335,12 @@ public struct SteamConfigManager: Sendable {
                 minimalLine: Self.minimalLaunchOptions(for: manifest, useAthenaHook: useAthenaHook),
                 current: current,
                 currentTokens: currentTokens,
-                appId: appId
+                appId: appId,
+                legacyHookInstalled: legacyHookInstalled
             ),
-            activatesRuntimeHook: currentTokens.contains { Self.activatesRuntimeHook($0, appId: appId) }
+            activatesRuntimeHook: currentTokens.contains {
+                Self.activatesRuntimeHook($0, appId: appId, legacyHookInstalled: legacyHookInstalled)
+            }
         )
     }
 
@@ -327,21 +348,38 @@ public struct SteamConfigManager: Sendable {
     /// user's own tokens and arguments. Refuses if Steam is running; preserves a `.athena-backup`
     /// on first write and writes atomically.
     ///
-    /// - Parameter minimalLine: The line from `minimalLaunchOptions(for:useAthenaHook:)`.
+    /// Steam only records a game in `localconfig.vdf` once it has been launched or configured, so
+    /// a game with no entry yet gets one, holding just `minimalLine`, in the signed-in account's file.
+    ///
+    /// - Parameters:
+    ///   - minimalLine: The line from `minimalLaunchOptions(for:useAthenaHook:)`.
+    ///   - legacyHookInstalled: See `launchOptionsReport(for:useAthenaHook:legacyHookInstalled:)`.
     /// - Returns: The line Steam now holds.
+    /// - Throws: `SteamConfigError.steamIsRunning`, or `.steamAccountNotFound` /
+    ///   `.steamAccountAmbiguous` when the game has no entry and no account can safely take one.
     @discardableResult
-    public func applyMinimalLaunchOptions(_ minimalLine: String, for appId: UInt32) throws -> String {
+    public func applyMinimalLaunchOptions(
+        _ minimalLine: String,
+        for appId: UInt32,
+        legacyHookInstalled: Bool = true
+    ) throws -> String {
         if steamRunningCheck() {
             throw SteamConfigError.steamIsRunning
         }
         guard minimalLine != Self.launchCommandPlaceholder else { return minimalLine }
         guard let located = locateLaunchOptions(for: appId) else {
-            throw SteamConfigError.appEntryNotFound(appId)
+            try createLaunchOptionsEntry(minimalLine, for: appId)
+            return minimalLine
         }
 
         let current = (located.rawValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let currentTokens = Self.tokenizeShellLine(current)
-        let missing = Self.missingLaunchTokens(from: minimalLine, in: currentTokens, appId: appId)
+        let missing = Self.missingLaunchTokens(
+            from: minimalLine,
+            in: currentTokens,
+            appId: appId,
+            legacyHookInstalled: legacyHookInstalled
+        )
         if missing.isEmpty {
             return current
         }
@@ -359,14 +397,76 @@ public struct SteamConfigManager: Sendable {
         return mergedLine
     }
 
+    /// Adds a `"<appId>"` block holding `launchOptions` to the `apps` section of the Steam account
+    /// that should own it: the only account on this Mac, or the one Steam used last.
+    private func createLaunchOptionsEntry(_ launchOptions: String, for appId: UInt32) throws {
+        let candidates: [(url: URL, text: String, appsRange: Range<String.Index>)] = localConfigFiles().compactMap { url in
+            guard let text = readText(at: url), let appsRange = Self.findAppsBlockBodyRange(in: text) else {
+                return nil
+            }
+            return (url, text, appsRange)
+        }
+
+        let target: (url: URL, text: String, appsRange: Range<String.Index>)
+        switch candidates.count {
+        case 0:
+            throw SteamConfigError.steamAccountNotFound
+        case 1:
+            target = candidates[0]
+        default:
+            // `userdata/<account id>/config/localconfig.vdf`
+            guard let accountId = mostRecentAccountId(),
+                  let match = candidates.first(where: {
+                      $0.url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == accountId
+                  }) else {
+                throw SteamConfigError.steamAccountAmbiguous
+            }
+            target = match
+        }
+
+        let updatedText = Self.insertingAppBlock(
+            appId: appId,
+            launchOptions: launchOptions,
+            intoAppsBody: target.appsRange,
+            of: target.text
+        )
+        try writeKeepingFirstBackup(updatedText, to: target.url)
+    }
+
+    /// The `userdata` folder name of the account Steam signed in to last, from
+    /// `config/loginusers.vdf`, or `nil` when Steam does not say.
+    private func mostRecentAccountId() -> String? {
+        let url = steamRoot.appendingPathComponent("config/loginusers.vdf")
+        guard let text = readText(at: url),
+              let usersRange = Self.findChildBlockBodyRange(named: "users", in: text.startIndex..<text.endIndex, of: text) else {
+            return nil
+        }
+        for user in Self.childBlocks(in: usersRange, of: text) {
+            let body = String(text[user.body])
+            let mostRecent = Self.extractKeyValue(key: "MostRecent", in: body)
+                ?? Self.extractKeyValue(key: "mostrecent", in: body)
+            // The block is keyed by SteamID64, whose low 32 bits are the account id `userdata` uses.
+            if mostRecent == "1", let steamId = UInt64(user.key) {
+                return String(steamId & 0xFFFF_FFFF)
+            }
+        }
+        return nil
+    }
+
     private static func launchOptionsStatus(
         minimalLine: String,
         current: String?,
         currentTokens: [String],
-        appId: UInt32
+        appId: UInt32,
+        legacyHookInstalled: Bool
     ) -> LaunchOptionsStatus {
         guard minimalLine != launchCommandPlaceholder else { return .notRequired }
-        let missing = missingLaunchTokens(from: minimalLine, in: currentTokens, appId: appId)
+        let missing = missingLaunchTokens(
+            from: minimalLine,
+            in: currentTokens,
+            appId: appId,
+            legacyHookInstalled: legacyHookInstalled
+        )
         if missing.isEmpty, let current, !current.isEmpty {
             return .configured(current: current, recommended: minimalLine)
         }
@@ -377,11 +477,17 @@ public struct SteamConfigManager: Sendable {
     private static func missingLaunchTokens(
         from minimalLine: String,
         in currentTokens: [String],
-        appId: UInt32
+        appId: UInt32,
+        legacyHookInstalled: Bool
     ) -> [String] {
         tokenizeShellLine(minimalLine).filter { required in
             required != launchCommandPlaceholder
-                && !launchToken(required, isSatisfiedBy: currentTokens, appId: appId)
+                && !launchToken(
+                    required,
+                    isSatisfiedBy: currentTokens,
+                    appId: appId,
+                    legacyHookInstalled: legacyHookInstalled
+                )
         }
     }
 
@@ -398,27 +504,37 @@ public struct SteamConfigManager: Sendable {
         return tokens.joined(separator: " ")
     }
 
-    private static func launchToken(_ required: String, isSatisfiedBy existing: [String], appId: UInt32) -> Bool {
+    private static func launchToken(
+        _ required: String,
+        isSatisfiedBy existing: [String],
+        appId: UInt32,
+        legacyHookInstalled: Bool
+    ) -> Bool {
         if existing.contains(required) { return true }
         // Accept either "" or '' quoting for empty-string tokens such as STEAM_DYLD_INSERT_LIBRARIES="".
         if required.hasSuffix("=\"\"") {
             let keyAndEquals = String(required.dropLast(2))
             if existing.contains(keyAndEquals + "''") { return true }
         }
-        // Either engine token is met by any equivalent activation of the Athena or MacGameFix hook.
+        // Either engine token is met by any activation of a hook that is really there to load.
         if required == athenaHookActivationToken || required == legacyHookActivationToken {
-            return existing.contains { activatesRuntimeHook($0, appId: appId) }
+            return existing.contains {
+                activatesRuntimeHook($0, appId: appId, legacyHookInstalled: legacyHookInstalled)
+            }
         }
         return false
     }
 
     /// Whether `token` makes NotProton load the Athena runtime hook, or the legacy MacGameFix one,
-    /// for `appId`.
-    private static func activatesRuntimeHook(_ token: String, appId: UInt32) -> Bool {
+    /// for `appId`. NotProton switches a plugin on by the variable named after its own section, so
+    /// the MacGameFix token loads a hook only where MacGameFix's engine is installed.
+    private static func activatesRuntimeHook(_ token: String, appId: UInt32, legacyHookInstalled: Bool) -> Bool {
         if token == athenaHookActivationToken
-            || token == legacyHookActivationToken
             || token == "\(AthenaHookManager.profileConfToken(for: appId))=1" {
             return true
+        }
+        if token == legacyHookActivationToken {
+            return legacyHookInstalled
         }
         return token.hasPrefix("NOTPROTON_PLUGIN_LIBS=")
             && (token.contains(AthenaHookManager.dylibName) || token.contains(AthenaHookManager.legacyDylibName))
@@ -681,6 +797,103 @@ public struct SteamConfigManager: Sendable {
             }
         }
         return findBlockBodyRange(named: String(appId), in: text)
+    }
+
+    /// The blocks that are direct children of the block body `range`, in file order. Values and
+    /// nested blocks are skipped whole, so a key of the same name deeper down is never mistaken
+    /// for a child.
+    static func childBlocks(
+        in range: Range<String.Index>,
+        of text: String
+    ) -> [(key: String, body: Range<String.Index>)] {
+        var blocks: [(key: String, body: Range<String.Index>)] = []
+        var pendingKey: String?
+        var idx = range.lowerBound
+        while idx < range.upperBound {
+            let ch = text[idx]
+            if ch == "\"" {
+                // A quoted string: a key when nothing is pending, otherwise that key's value.
+                var scan = text.index(after: idx)
+                var escaped = false
+                while scan < range.upperBound {
+                    let inner = text[scan]
+                    if escaped {
+                        escaped = false
+                    } else if inner == "\\" {
+                        escaped = true
+                    } else if inner == "\"" {
+                        break
+                    }
+                    scan = text.index(after: scan)
+                }
+                guard scan < range.upperBound else { return blocks }
+                pendingKey = pendingKey == nil ? unescapeVDF(String(text[text.index(after: idx)..<scan])) : nil
+                idx = text.index(after: scan)
+            } else if ch == "{" {
+                guard let close = findMatchingCloseBrace(openBraceIndex: idx, in: text), close <= range.upperBound else {
+                    return blocks
+                }
+                if let key = pendingKey {
+                    blocks.append((key, text.index(after: idx)..<close))
+                }
+                pendingKey = nil
+                idx = text.index(after: close)
+            } else {
+                idx = text.index(after: idx)
+            }
+        }
+        return blocks
+    }
+
+    /// The body of the block `key` that is a direct child of the block body `range`. Keys are
+    /// compared without regard to case, since Steam has written both `apps` and `Apps`.
+    static func findChildBlockBodyRange(
+        named key: String,
+        in range: Range<String.Index>,
+        of text: String
+    ) -> Range<String.Index>? {
+        childBlocks(in: range, of: text).first { $0.key.caseInsensitiveCompare(key) == .orderedSame }?.body
+    }
+
+    /// The body of `UserLocalConfigStore/Software/Valve/Steam/apps`, where Steam keeps each game's
+    /// `LaunchOptions`. Walks the exact path, so a new entry is never added to some other block
+    /// that happens to be called `apps`.
+    static func findAppsBlockBodyRange(in text: String) -> Range<String.Index>? {
+        var range = text.startIndex..<text.endIndex
+        for key in ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"] {
+            guard let child = findChildBlockBodyRange(named: key, in: range, of: text) else { return nil }
+            range = child
+        }
+        return range
+    }
+
+    /// Adds a `"<appId>"` block holding only `LaunchOptions` as the last entry of the `apps` body
+    /// at `range`, indented the way Steam writes it.
+    static func insertingAppBlock(
+        appId: UInt32,
+        launchOptions: String,
+        intoAppsBody range: Range<String.Index>,
+        of text: String
+    ) -> String {
+        let indent = String(appBlockKeyIndent.dropLast())
+        let block = """
+        \(indent)"\(appId)"
+        \(indent){
+        \(appBlockKeyIndent)"\(launchOptionsKey)"\t\t"\(escapeVDF(launchOptions))"
+        \(indent)}
+
+        """
+        // Insert at the start of the line that holds the section's closing brace.
+        var insertionPoint = range.upperBound
+        while insertionPoint > range.lowerBound {
+            let previous = text.index(before: insertionPoint)
+            guard text[previous] == "\t" || text[previous] == " " else { break }
+            insertionPoint = previous
+        }
+        let needsLeadingNewline = !text[..<insertionPoint].hasSuffix("\n")
+        var copy = text
+        copy.insert(contentsOf: (needsLeadingNewline ? "\n" : "") + block, at: insertionPoint)
+        return copy
     }
 
     private static func findMatchingCloseBrace(openBraceIndex: String.Index, in text: String) -> String.Index? {

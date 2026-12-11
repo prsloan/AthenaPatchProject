@@ -278,10 +278,14 @@ public struct FixOperationResult: Equatable, Sendable {
     public let succeeded: Bool
     /// A sentence describing what happened, written for the end user.
     public let message: String
+    /// Non-fatal follow-up actions the user still needs to complete (for example, closing Steam
+    /// so Launch Options can be written, or updating NotProton before plugins can load).
+    public let warnings: [String]
 
-    public init(succeeded: Bool, message: String) {
+    public init(succeeded: Bool, message: String, warnings: [String] = []) {
         self.succeeded = succeeded
         self.message = message
+        self.warnings = warnings
     }
 }
 
