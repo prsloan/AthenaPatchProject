@@ -5,6 +5,31 @@
 import XCTest
 @testable import AthenaPatchInterface
 
+/// Serves canned responses and records every URL it is asked for.
+private final class RecordingHTTPFetcher: HTTPFetching, @unchecked Sendable {
+    private let lock = NSLock()
+    private let responses: [String: Data]
+    private var recorded: [String] = []
+
+    init(responses: [String: Data] = [:]) {
+        self.responses = responses
+    }
+
+    var requestedURLs: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+
+    func fetchData(from url: URL) async throws -> Data {
+        lock.withLock { recorded.append(url.absoluteString) }
+        guard let data = responses[url.absoluteString] else {
+            throw PayloadRepositoryError.httpStatus(statusCode: 404, url: url.absoluteString)
+        }
+        return data
+    }
+}
+
 final class AthenaServicesTests: XCTestCase {
     private var tmpDir: URL!
 
@@ -508,6 +533,229 @@ final class AthenaServicesTests: XCTestCase {
     }
 
     // MARK: - Version single source of truth
+
+    // MARK: - Downloading what an operation needs
+
+    private static let releaseBase = "https://example.test/releases/"
+    private static let releaseIndexURL = URL(string: releaseBase + "payloads-manifest.json")!
+
+    /// A release that carries `files`, as the responses a `RecordingHTTPFetcher` should serve.
+    private func releaseResponses(_ files: [String: Data]) throws -> [String: Data] {
+        let index = PayloadIndex(
+            version: "0.2.1",
+            releaseTag: "v0.2.1",
+            artifacts: files.reduce(into: [:]) { artifacts, file in
+                artifacts[file.key] = PayloadArtifact(
+                    fileName: file.key,
+                    url: Self.releaseBase + file.key,
+                    sha256: PayloadRepository.sha256Hex(of: file.value),
+                    sizeBytes: file.value.count
+                )
+            }
+        )
+        var responses = [Self.releaseIndexURL.absoluteString: try JSONEncoder().encode(index)]
+        for (name, data) in files { responses[Self.releaseBase + name] = data }
+        return responses
+    }
+
+    /// The live wiring against a scratch home, downloading through `http` instead of the network.
+    private func services(
+        catalog: [GameManifest],
+        home: URL,
+        http: RecordingHTTPFetcher
+    ) throws -> AthenaServices {
+        let locations = AthenaLocations(
+            root: try makeDirectory("root"),
+            payloadCacheDirectory: try makeDirectory("cache")
+        )
+        let wired = AthenaServices(locations: locations, catalog: GameCatalog(manifests: catalog), home: home)
+        return AthenaServices(
+            locations: wired.locations,
+            engine: wired.engine,
+            steamConfig: wired.steamConfig,
+            hookManager: wired.hookManager,
+            payloadRepository: PayloadRepository(
+                localBuildDirectory: locations.runtimeBuildDirectory,
+                cacheDirectory: locations.payloadCacheDirectory,
+                indexURL: Self.releaseIndexURL,
+                http: http
+            ),
+            updateAgent: wired.updateAgent,
+            runnerStack: wired.runnerStack,
+            readinessChecker: wired.readinessChecker,
+            home: home
+        )
+    }
+
+    private func declarativeGame(payloadSource: String = "proxy.dll") -> GameManifest {
+        GameManifest(
+            id: "test-game",
+            title: "Test Game",
+            steamAppId: nil,
+            executable: "game.exe",
+            supportTier: .testing,
+            graphicsBackend: "D3DMetal",
+            summary: "Fixture",
+            strategy: .declarative,
+            payloads: [FilePayload(source: payloadSource, destination: "d3d12.dll")]
+        )
+    }
+
+    private func entry(for game: GameManifest, installedAt directory: URL?) -> LibraryEntry {
+        let hardware = HardwareProfile(
+            chipBrand: "Apple M4", chipFamily: .m4, macOSMajor: 15, macOSMinor: 0, logicalCores: 10, memoryGB: 32
+        )
+        return LibraryEntry(
+            manifest: game,
+            installation: directory.map { InstalledGame(steamAppId: 1, name: game.title, installDirectory: $0) },
+            fixStatus: directory == nil ? .unowned : .notInstalled,
+            activeProfile: nil,
+            recommendedProfile: HardwarePresetResolver().resolve(for: game, hardware: hardware)
+        )
+    }
+
+    /// A NotProton that can load plugins, at `version`.
+    private func makeNotProton(in home: URL, version: String) throws -> URL {
+        let notProton = home.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        try FileManager.default.createDirectory(at: notProton, withIntermediateDirectories: true)
+        try Data("host".utf8).write(to: notProton.appendingPathComponent("plugin-host.dylib"))
+        try Data("\(version)\n".utf8).write(to: notProton.appendingPathComponent("dylib.version"))
+        return notProton
+    }
+
+    func testApplyRecommendedDownloadsAMissingPayloadThenInstallsAndWorksOfflineAfterwards() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        let payload = Data("RELEASE-PROXY".utf8)
+        let game = declarativeGame()
+        let http = RecordingHTTPFetcher(responses: try releaseResponses(["proxy.dll": payload]))
+        let services = try services(catalog: [game], home: home, http: http)
+        let entry = entry(for: game, installedAt: gameDir)
+
+        let first = try await services.applyRecommended(for: entry)
+        XCTAssertTrue(first.succeeded, first.message)
+        XCTAssertTrue(first.message.hasPrefix("Downloaded proxy.dll. "), first.message)
+        XCTAssertEqual(try Data(contentsOf: gameDir.appendingPathComponent("d3d12.dll")), payload)
+        XCTAssertEqual(http.requestedURLs, [Self.releaseIndexURL.absoluteString, Self.releaseBase + "proxy.dll"])
+
+        // The payload is here now: applying again asks the network for nothing.
+        let second = try await services.applyRecommended(for: entry)
+        XCTAssertTrue(second.succeeded, second.message)
+        XCTAssertFalse(second.message.contains("Downloaded"), second.message)
+        XCTAssertEqual(http.requestedURLs.count, 2)
+    }
+
+    func testApplyRecommendedExplainsAFailedDownloadAndLeavesTheGameAlone() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        let game = declarativeGame()
+        // Nothing is served, as when the Mac is offline.
+        let services = try services(catalog: [game], home: home, http: RecordingHTTPFetcher())
+
+        do {
+            _ = try await services.applyRecommended(for: entry(for: game, installedAt: gameDir))
+            XCTFail("Expected the download failure to be thrown")
+        } catch let error as AthenaServicesError {
+            guard case .payloadDownloadFailed(let subject, let payloads, let reason) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(subject, "Test Game")
+            XCTAssertEqual(payloads, ["proxy.dll"])
+            XCTAssertTrue(reason.contains("404"), reason)
+            XCTAssertEqual(
+                error.errorDescription,
+                "Test Game needs proxy.dll, which is not on this Mac yet, and the download failed: \(reason) Check your internet connection and try again."
+            )
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gameDir.appendingPathComponent("d3d12.dll").path))
+    }
+
+    func testApplyRecommendedSaysWhenTheReleaseDoesNotCarryThePayload() async throws {
+        let home = try makeDirectory("home")
+        let game = declarativeGame(payloadSource: "newer-than-the-release.dll")
+        let http = RecordingHTTPFetcher(responses: try releaseResponses(["proxy.dll": Data("X".utf8)]))
+        let services = try services(catalog: [game], home: home, http: http)
+
+        do {
+            _ = try await services.applyRecommended(for: entry(for: game, installedAt: try makeDirectory("game")))
+            XCTFail("Expected an error")
+        } catch let error as AthenaServicesError {
+            XCTAssertEqual(
+                error,
+                .payloadsNotInRelease(subject: "Test Game", payloads: ["newer-than-the-release.dll"])
+            )
+            XCTAssertEqual(
+                error.errorDescription,
+                "Test Game needs newer-than-the-release.dll, which the latest Athena Patch release does not include. Update Athena Patch and try again, or build it from a source checkout."
+            )
+        }
+    }
+
+    func testApplyRecommendedDownloadsNothingForAGameThatIsNotInstalled() async throws {
+        let game = declarativeGame()
+        let http = RecordingHTTPFetcher()
+        let services = try services(catalog: [game], home: try makeDirectory("home"), http: http)
+
+        let result = try await services.applyRecommended(for: entry(for: game, installedAt: nil))
+        XCTAssertFalse(result.succeeded)
+        XCTAssertEqual(result.message, "Test Game is not installed.")
+        XCTAssertEqual(http.requestedURLs, [])
+    }
+
+    func testInstallOrUpdateHookDownloadsTheHookWhenItIsNotOnThisMac() async throws {
+        let home = try makeDirectory("home")
+        let notProton = try makeNotProton(in: home, version: "1.3.0")
+        let hook = Data("RELEASE-HOOK".utf8)
+        let http = RecordingHTTPFetcher(responses: try releaseResponses([AthenaHookManager.dylibName: hook]))
+        let services = try services(catalog: [], home: home, http: http)
+        XCTAssertTrue(services.hookManager.needsSourceDownload)
+
+        let result = try await services.installOrUpdateHook()
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertTrue(result.message.hasPrefix("Downloaded \(AthenaHookManager.dylibName). "), result.message)
+        XCTAssertEqual(
+            try Data(contentsOf: notProton.appendingPathComponent("plugins/\(AthenaHookManager.dylibName)")),
+            hook
+        )
+
+        // Installed from the cached copy from now on.
+        XCTAssertFalse(services.hookManager.needsSourceDownload)
+        let again = try await services.installOrUpdateHook()
+        XCTAssertTrue(again.succeeded, again.message)
+        XCTAssertEqual(http.requestedURLs.count, 2)
+    }
+
+    func testInstallOrUpdateHookDownloadsNothingWhenNotProtonCannotLoadIt() async throws {
+        let home = try makeDirectory("home")
+        _ = try makeNotProton(in: home, version: "1.2.9")
+        let http = RecordingHTTPFetcher(
+            responses: try releaseResponses([AthenaHookManager.dylibName: Data("RELEASE-HOOK".utf8)])
+        )
+        let services = try services(catalog: [], home: home, http: http)
+        XCTAssertFalse(services.hookManager.needsSourceDownload)
+
+        let result = try await services.installOrUpdateHook()
+        XCTAssertFalse(result.succeeded)
+        XCTAssertTrue(result.message.contains("1.3.0"), result.message)
+        XCTAssertEqual(http.requestedURLs, [])
+    }
+
+    func testInstallOrUpdateHookExplainsAFailedDownload() async throws {
+        let home = try makeDirectory("home")
+        _ = try makeNotProton(in: home, version: "1.3.0")
+        let services = try services(catalog: [], home: home, http: RecordingHTTPFetcher())
+
+        do {
+            _ = try await services.installOrUpdateHook()
+            XCTFail("Expected the download failure to be thrown")
+        } catch let error as AthenaServicesError {
+            guard case .payloadDownloadFailed(let subject, let payloads, _) = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+            XCTAssertEqual(subject, "The Athena hook")
+            XCTAssertEqual(payloads, [AthenaHookManager.dylibName])
+        }
+    }
 
     func testLibraryVersionMatchesVERSIONFile() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)

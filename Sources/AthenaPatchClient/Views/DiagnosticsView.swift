@@ -111,9 +111,10 @@ struct DiagnosticsView: View {
 
     private var shouldShowInstallHookButton: Bool {
         switch viewModel.hookStatus {
-        case .notInstalled, .updateAvailable:
+        // `.sourceMissing` only means the hook has not been downloaded yet; installing fetches it.
+        case .notInstalled, .updateAvailable, .sourceMissing:
             return true
-        case .notProtonMissing, .notProtonOutdated, .sourceMissing, .upToDate:
+        case .notProtonMissing, .notProtonOutdated, .upToDate:
             return false
         }
     }
