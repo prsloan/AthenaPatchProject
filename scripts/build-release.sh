@@ -14,6 +14,9 @@
 #   dist/msfs2024-fex-stack.tar.gz           (MSFS 2024 runner stack; see ATHENA_MSFS2024_STACK)
 #   dist/athena-patch-v<VER>-macos.tar.gz    (headless CLI + games/ manifests)
 #   dist/AthenaPatchClient-v<VER>.zip        (packaged Athena Patch Client.app, CLI embedded)
+#   dist/AthenaPatchClient-v<VER>.dmg        (the same app on a disk image, for drag-and-drop installs)
+#   dist/release-notes/install.md            (install instructions the release workflow puts above
+#                                             GitHub's generated notes; not a release asset)
 #   dist/payloads-manifest.json              (SHA-256 index read by PayloadRepository)
 #   dist/SHA256SUMS.txt
 #
@@ -116,6 +119,24 @@ notarize() {
         exit 1
     fi
     echo "Notarization accepted for $(basename "$archive")."
+}
+
+# create_disk_image <source folder> <volume name> <output.dmg>
+# hdiutil fails now and then with "Resource busy" on a machine that is indexing the new volume
+# (hosted CI runners in particular), so try a few times before giving up.
+# Newer macOS prints a deprecation warning that points at `diskutil image create`; hdiutil is kept
+# because the release runner's macOS does not have that command yet.
+create_disk_image() {
+    local source="$1" volume="$2" output="$3" attempt
+    for attempt in 1 2 3; do
+        if hdiutil create -volname "$volume" -srcfolder "$source" -fs HFS+ -format UDZO -ov "$output" >/dev/null; then
+            return 0
+        fi
+        echo "note: hdiutil create failed (attempt $attempt of 3); retrying..." >&2
+        sleep 3
+    done
+    echo "error: could not create $(basename "$output")." >&2
+    exit 1
 }
 
 # The output directory is emptied below, so refuse anything that is not a dedicated build folder.
@@ -257,7 +278,28 @@ if [[ "$NOTARIZE" == 1 ]]; then
     rm -f "$APP_ZIP"
     (cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent "$APP_NAME" "$APP_ZIP")
 fi
-rm -rf "$APP_BUNDLE"
+
+# The disk image holds the finished (and, when notarized, stapled) app beside a link to
+# /Applications, which is the install most Mac users expect: open it and drag the app across.
+APP_DMG="$OUT/AthenaPatchClient-${TAG}.dmg"
+DMG_STAGE="$OUT/stage-dmg"
+mkdir -p "$DMG_STAGE"
+ditto "$APP_BUNDLE" "$DMG_STAGE/$APP_NAME"
+ln -s /Applications "$DMG_STAGE/Applications"
+create_disk_image "$DMG_STAGE" "Athena Patch Client" "$APP_DMG"
+rm -rf "$DMG_STAGE" "$APP_BUNDLE"
+if [[ "$SIGN_ID" != "-" ]]; then
+    # A disk image takes a plain Developer ID signature: the Hardened Runtime applies to code only.
+    codesign --force --sign "$SIGN_ID" --timestamp "$APP_DMG"
+    codesign --verify --strict "$APP_DMG"
+fi
+if [[ "$NOTARIZE" == 1 ]]; then
+    notarize "$APP_DMG"
+    # Stapled as well, so Gatekeeper accepts the image itself offline, not only the app inside it.
+    xcrun stapler staple "$APP_DMG"
+    xcrun stapler validate "$APP_DMG"
+fi
+hdiutil verify -quiet "$APP_DMG"
 
 echo "=== [5/5] Generating payloads-manifest.json and SHA256SUMS.txt ==="
 python3 - "$OUT" "$VERSION" "$TAG" "$REPO" <<'PY'
@@ -308,12 +350,18 @@ for f in sorted(out.iterdir()):
 print("Generated payloads-manifest.json and SHA256SUMS.txt")
 PY
 
+# Install instructions for the release page. Kept in a subfolder so they are neither listed in
+# SHA256SUMS.txt nor matched by the workflow's dist/*.md asset glob.
+mkdir -p "$OUT/release-notes"
+sed -e "s/@TAG@/$TAG/g" -e "s/@VERSION@/$VERSION/g" \
+    "$ROOT/packaging/release-notes/install.md" > "$OUT/release-notes/install.md"
+
 if [[ "$SIGN_ID" == "-" ]]; then
     echo "note: artifacts are ad-hoc signed (no APPLE_SIGNING_IDENTITY); Gatekeeper will quarantine them on other Macs."
 elif [[ "$NOTARIZE" != 1 ]]; then
     echo "note: artifacts are Developer ID signed but NOT notarized (no notary credentials were provided)."
 else
-    echo "Artifacts are Developer ID signed, notarized, and the app bundle is stapled."
+    echo "Artifacts are Developer ID signed, notarized, and the app bundle and disk image are stapled."
 fi
 echo "=== Release artifacts ready in $OUT ==="
 ls -lh "$OUT"
