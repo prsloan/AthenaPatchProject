@@ -173,6 +173,7 @@ public struct AthenaServices: Sendable {
     public let appSelfUpdater: AppSelfUpdater
     /// Microsoft Flight Simulator 2024 helpers: graphics presets, flight mode, SimConnect, VATSIM Mode, vPilot.
     public let msfs2024: MSFS2024Service
+    private let home: URL
 
     /// Memberwise initializer for tests and for tools that need to substitute a service.
     ///
@@ -213,6 +214,7 @@ public struct AthenaServices: Sendable {
             runnerStack: runnerStack,
             home: home
         )
+        self.home = home
     }
 
     /// Wires the live services against the real filesystem for an already-loaded `catalog`.
@@ -347,6 +349,66 @@ public struct AthenaServices: Sendable {
         return Self.prefixing(merged, withDownloadsFrom: fetched)
     }
 
+    /// Downloads the canonical release payloads for `entry` into the verified cache and deploys
+    /// them directly from that cache — bypassing any locally modified `runtime/build/` binaries.
+    ///
+    /// Used both for end-user game patch updates and for developers reverting a local build back
+    /// to the canonical release version.
+    public func applyReleasePayloads(
+        for entry: LibraryEntry,
+        resetProfileToDefaults: Bool = false
+    ) async throws -> FixOperationResult {
+        guard entry.installation != nil else {
+            return try await engine.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
+        }
+
+        let names = Array(Set(entry.manifest.allPayloads.map(\.source))).sorted()
+        let fetched = try await fetchMissing(subject: entry.manifest.title, names: names) {
+            try await payloadRepository.syncManifestPayloads(for: entry.manifest)
+        }
+        var followUp = await prepareRuntimeHook(for: entry.manifest)
+
+        let cacheDir = locations.payloadCacheDirectory
+        let releaseRunnerStack = RunnerStackStrategy(
+            runtimeDirectory: cacheDir,
+            fallbackRuntimeDirectory: cacheDir,
+            notProtonLaunchersDirectory: RunnerStackStrategy.defaultNotProtonLaunchersDirectory(home: home),
+            darwinUserCacheDirectory: RunnerStackStrategy.defaultDarwinUserCacheDirectory(home: home)
+        )
+        let releaseCoordinator = InstallCoordinator(strategies: [
+            .declarative: DeclarativeManifestStrategy(
+                runtimeDirectory: cacheDir,
+                fallbackRuntimeDirectory: cacheDir
+            ),
+            .runnerStack: releaseRunnerStack,
+            .legacyScript: LegacyScriptStrategy(scriptsDirectory: locations.legacyScriptsDirectory),
+            .notProtonPlugin: NotProtonPluginStrategy(home: home),
+        ])
+        let releaseEngine = AthenaEngine(
+            catalog: engine.catalog,
+            discovery: engine.discovery,
+            profileStore: engine.profileStore,
+            coordinator: releaseCoordinator,
+            hardware: engine.hardware,
+            presetResolver: engine.presetResolver,
+            diagnostics: engine.diagnostics,
+            hookManager: engine.hookManager
+        )
+
+        let result = try await releaseEngine.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
+        followUp.warnings.append(contentsOf: result.warnings)
+        if result.succeeded {
+            followUp.append(configureLaunchOptions(for: entry.manifest))
+        }
+
+        let merged = FixOperationResult(
+            succeeded: result.succeeded,
+            message: ([result.message] + followUp.notes).joined(separator: " "),
+            warnings: followUp.warnings
+        )
+        return Self.prefixing(merged, withDownloadsFrom: fetched)
+    }
+
     /// What a patched game still lacks before its fix takes effect at launch: a usable NotProton,
     /// the Athena runtime hook, or Steam Launch Options that switch the hook on. Empty for a game
     /// that is not patched, since there is nothing to finish yet.
@@ -468,12 +530,18 @@ public struct AthenaServices: Sendable {
     /// `athena-engine.dylib` first when it is not on this Mac yet (or when `refreshFromRelease`
     /// is requested and no local developer build is present).
     ///
+    /// When `preferReleaseOverLocalBuild` is `true`, downloads and installs the canonical release
+    /// dylib from the verified cache even if a local developer build exists in `runtime/build/`.
+    ///
     /// Nothing is downloaded when NotProton could not load the hook anyway; the result then
     /// explains what is wrong with NotProton.
     ///
     /// A refresh is best effort: when a copy of the hook is already on this Mac and the release
     /// cannot be reached, that copy is installed and the result carries a warning saying so.
-    public func installOrUpdateHook(refreshFromRelease: Bool = false) async throws -> FixOperationResult {
+    public func installOrUpdateHook(
+        refreshFromRelease: Bool = false,
+        preferReleaseOverLocalBuild: Bool = false
+    ) async throws -> FixOperationResult {
         var fetched: [PayloadSyncItem] = []
         var refreshWarnings: [String] = []
         let hasLocalDevHook = FileManager.default.fileExists(
@@ -488,20 +556,34 @@ public struct AthenaServices: Sendable {
             notProtonReady = true
         }
         let names = [AthenaHookManager.dylibName]
-        if hookManager.needsSourceDownload {
+        let effectiveHookManager: AthenaHookManager
+        if preferReleaseOverLocalBuild && notProtonReady {
+            let cacheDir = locations.payloadCacheDirectory
             fetched = try await fetchMissing(subject: "The Athena hook", names: names) {
                 try await payloadRepository.syncPayloads(names: names)
             }
-        } else if refreshFromRelease && !hasLocalDevHook && notProtonReady {
-            do {
-                fetched = try await payloadRepository.syncPayloads(names: names).filter { $0.action == .downloaded }
-            } catch {
-                refreshWarnings.append(
-                    "The release could not be checked for a newer hook (\(error.localizedDescription)), so the copy already on this Mac was used."
-                )
+            effectiveHookManager = AthenaHookManager(
+                runtimeBuildDirectory: cacheDir,
+                fallbackCacheDirectory: cacheDir,
+                home: home
+            )
+        } else {
+            effectiveHookManager = hookManager
+            if hookManager.needsSourceDownload {
+                fetched = try await fetchMissing(subject: "The Athena hook", names: names) {
+                    try await payloadRepository.syncPayloads(names: names)
+                }
+            } else if refreshFromRelease && !hasLocalDevHook && notProtonReady {
+                do {
+                    fetched = try await payloadRepository.syncPayloads(names: names).filter { $0.action == .downloaded }
+                } catch {
+                    refreshWarnings.append(
+                        "The release could not be checked for a newer hook (\(error.localizedDescription)), so the copy already on this Mac was used."
+                    )
+                }
             }
         }
-        let result = Self.prefixing(try hookManager.installOrUpdate(), withDownloadsFrom: fetched)
+        let result = Self.prefixing(try effectiveHookManager.installOrUpdate(), withDownloadsFrom: fetched)
         guard !refreshWarnings.isEmpty else { return result }
         return FixOperationResult(
             succeeded: result.succeeded,

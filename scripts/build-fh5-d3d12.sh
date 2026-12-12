@@ -34,7 +34,7 @@ mkdir -p "$(dirname "$OUT")"
 "$CC" -shared -O2 -Wall -static-libgcc -DMGF_FH6_PROFILE=0 \
     -o "$WORK/d3d12.dll" \
     "$SRC/d3d12.c" "$SRC/dxil_shadingrate.c" "$SRC/inspect.c" \
-    "$SRC/d3d12.def" -lntdll
+    "$SRC/d3d12.def" -Wl,--no-insert-timestamp -lntdll
 
 mv -f "$WORK/d3d12.dll" "$OUT"
 echo "Built unified d3d12-fh5.dll -> $OUT"

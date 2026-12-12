@@ -29,12 +29,22 @@ public struct PayloadArtifact: Codable, Equatable, Sendable {
     public let url: String
     public let sha256: String
     public let sizeBytes: Int?
+    /// Optional SHA-256 of the source files + build script that produced this artifact.
+    /// Allows `checkUpdates` to distinguish real code changes from signing/timestamp-only rebuilds.
+    public let sourceSha256: String?
 
-    public init(fileName: String, url: String, sha256: String, sizeBytes: Int? = nil) {
+    public init(
+        fileName: String,
+        url: String,
+        sha256: String,
+        sizeBytes: Int? = nil,
+        sourceSha256: String? = nil
+    ) {
         self.fileName = fileName
         self.url = url
         self.sha256 = sha256
         self.sizeBytes = sizeBytes
+        self.sourceSha256 = sourceSha256
     }
 }
 
@@ -89,6 +99,9 @@ public struct AvailableUpdateItem: Codable, Equatable, Sendable {
     public let installedSha256Prefix: String?
     public let latestSha256Prefix: String
     public let releaseTag: String
+    /// `true` when the deployed file matches a locally built binary in `runtime/build/` that
+    /// differs from the canonical release build (useful for developers wanting a quick revert).
+    public let isLocalDevBuild: Bool
 
     public init(
         targetId: String,
@@ -96,7 +109,8 @@ public struct AvailableUpdateItem: Codable, Equatable, Sendable {
         fileName: String,
         installedSha256Prefix: String?,
         latestSha256Prefix: String,
-        releaseTag: String
+        releaseTag: String,
+        isLocalDevBuild: Bool = false
     ) {
         self.targetId = targetId
         self.targetTitle = targetTitle
@@ -104,6 +118,28 @@ public struct AvailableUpdateItem: Codable, Equatable, Sendable {
         self.installedSha256Prefix = installedSha256Prefix
         self.latestSha256Prefix = latestSha256Prefix
         self.releaseTag = releaseTag
+        self.isLocalDevBuild = isLocalDevBuild
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case targetId
+        case targetTitle
+        case fileName
+        case installedSha256Prefix
+        case latestSha256Prefix
+        case releaseTag
+        case isLocalDevBuild
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        targetId = try container.decode(String.self, forKey: .targetId)
+        targetTitle = try container.decode(String.self, forKey: .targetTitle)
+        fileName = try container.decode(String.self, forKey: .fileName)
+        installedSha256Prefix = try container.decodeIfPresent(String.self, forKey: .installedSha256Prefix)
+        latestSha256Prefix = try container.decode(String.self, forKey: .latestSha256Prefix)
+        releaseTag = try container.decode(String.self, forKey: .releaseTag)
+        isLocalDevBuild = try container.decodeIfPresent(Bool.self, forKey: .isLocalDevBuild) ?? false
     }
 }
 
@@ -344,7 +380,47 @@ public struct PayloadRepository: Sendable {
 
         let destination = cacheDirectory.appendingPathComponent(fileName)
         try fs.writeDataAtomically(data, to: destination)
+        if let sourceSha256 = artifact.sourceSha256 {
+            recordSourceProvenance(binarySha256: actualHash, sourceSha256: sourceSha256)
+        }
         return destination
+    }
+
+    private var sourceProvenanceURL: URL {
+        cacheDirectory.appendingPathComponent(".source-provenance.json")
+    }
+
+    private func loadSourceProvenance() -> [String: String] {
+        guard fs.fileExists(at: sourceProvenanceURL),
+              let data = try? fs.readData(at: sourceProvenanceURL),
+              let map = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        return map
+    }
+
+    private func recordSourceProvenance(binarySha256: String, sourceSha256: String) {
+        var map = loadSourceProvenance()
+        let key = binarySha256.lowercased()
+        let val = sourceSha256.lowercased()
+        guard map[key] != val else { return }
+        map[key] = val
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let encoded = try? encoder.encode(map) {
+            try? fs.createDirectory(at: cacheDirectory)
+            try? fs.writeDataAtomically(encoded, to: sourceProvenanceURL)
+        }
+    }
+
+    private func matchesLocalDevBuild(fileName: String, installedHash: String) -> Bool {
+        guard let localDir = localBuildDirectory else { return false }
+        let localURL = localDir.appendingPathComponent(fileName)
+        guard fs.fileExists(at: localURL),
+              let localHash = try? fs.sha256Hex(at: localURL) else {
+            return false
+        }
+        return localHash.lowercased() == installedHash.lowercased()
     }
 
     /// Downloads a `.tar.gz` payload bundle listed in `index`, verifies the archive SHA-256 BEFORE
@@ -571,6 +647,9 @@ public struct PayloadRepository: Sendable {
             if fs.fileExists(at: cachedURL),
                let existingHash = try? fs.sha256Hex(at: cachedURL),
                existingHash.lowercased() == artifact.sha256.lowercased() {
+                if let sourceSha256 = artifact.sourceSha256 {
+                    recordSourceProvenance(binarySha256: existingHash, sourceSha256: sourceSha256)
+                }
                 results.append(PayloadSyncItem(
                     fileName: name,
                     action: .alreadyUpToDate,
@@ -627,6 +706,7 @@ public struct PayloadRepository: Sendable {
         }
 
         var updates: [AvailableUpdateItem] = []
+        let provenance = loadSourceProvenance()
 
         // 1. Check installed games' declarative & runner-stack payloads
         let launchersDir = hookManager.notProtonDirectory.appendingPathComponent("launchers", isDirectory: true)
@@ -661,16 +741,28 @@ public struct PayloadRepository: Sendable {
                       let installedHash = try? fs.sha256Hex(at: dst) else {
                     continue
                 }
-                if installedHash.lowercased() != artifact.sha256.lowercased() {
-                    updates.append(AvailableUpdateItem(
-                        targetId: entry.id,
-                        targetTitle: entry.manifest.title,
-                        fileName: payload.source,
-                        installedSha256Prefix: String(installedHash.prefix(8)),
-                        latestSha256Prefix: String(artifact.sha256.prefix(8)),
-                        releaseTag: payloadIndex.releaseTag
-                    ))
+                let normalizedInstalled = installedHash.lowercased()
+                if normalizedInstalled == artifact.sha256.lowercased() {
+                    if let sourceSha256 = artifact.sourceSha256 {
+                        recordSourceProvenance(binarySha256: normalizedInstalled, sourceSha256: sourceSha256)
+                    }
+                    continue
                 }
+                if let artifactSource = artifact.sourceSha256?.lowercased(),
+                   provenance[normalizedInstalled] == artifactSource {
+                    // Installed binary came from a prior release built from identical source
+                    // (e.g. only signing/PE timestamp differed); do not report as an update.
+                    continue
+                }
+                updates.append(AvailableUpdateItem(
+                    targetId: entry.id,
+                    targetTitle: entry.manifest.title,
+                    fileName: payload.source,
+                    installedSha256Prefix: String(normalizedInstalled.prefix(8)),
+                    latestSha256Prefix: String(artifact.sha256.prefix(8)),
+                    releaseTag: payloadIndex.releaseTag,
+                    isLocalDevBuild: matchesLocalDevBuild(fileName: payload.source, installedHash: normalizedInstalled)
+                ))
             }
         }
 
@@ -678,16 +770,26 @@ public struct PayloadRepository: Sendable {
         if let hookArtifact = payloadIndex.artifacts[AthenaHookManager.dylibName] {
             let hookURL = hookManager.installedDylibURL
             if fs.fileExists(at: hookURL),
-               let installedHash = try? fs.sha256Hex(at: hookURL),
-               installedHash.lowercased() != hookArtifact.sha256.lowercased() {
-                updates.append(AvailableUpdateItem(
-                    targetId: "athena-engine-hook",
-                    targetTitle: "Athena Runtime Profile Hook",
-                    fileName: AthenaHookManager.dylibName,
-                    installedSha256Prefix: String(installedHash.prefix(8)),
-                    latestSha256Prefix: String(hookArtifact.sha256.prefix(8)),
-                    releaseTag: payloadIndex.releaseTag
-                ))
+               let installedHash = try? fs.sha256Hex(at: hookURL) {
+                let normalizedInstalled = installedHash.lowercased()
+                if normalizedInstalled == hookArtifact.sha256.lowercased() {
+                    if let sourceSha256 = hookArtifact.sourceSha256 {
+                        recordSourceProvenance(binarySha256: normalizedInstalled, sourceSha256: sourceSha256)
+                    }
+                } else if let artifactSource = hookArtifact.sourceSha256?.lowercased(),
+                          provenance[normalizedInstalled] == artifactSource {
+                    // Same C source, only Apple signing timestamp changed across releases.
+                } else {
+                    updates.append(AvailableUpdateItem(
+                        targetId: "athena-engine-hook",
+                        targetTitle: "Athena Runtime Profile Hook",
+                        fileName: AthenaHookManager.dylibName,
+                        installedSha256Prefix: String(normalizedInstalled.prefix(8)),
+                        latestSha256Prefix: String(hookArtifact.sha256.prefix(8)),
+                        releaseTag: payloadIndex.releaseTag,
+                        isLocalDevBuild: matchesLocalDevBuild(fileName: AthenaHookManager.dylibName, installedHash: normalizedInstalled)
+                    ))
+                }
             }
         }
 

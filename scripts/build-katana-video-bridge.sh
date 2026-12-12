@@ -28,7 +28,7 @@ mkdir -p "$(dirname "$OUT")"
 "$CC" -shared -O2 -I"$LEGACY" \
     -o "$WORK/amd_ags_x64-katana.dll" \
     "$LEGACY/dwo-video-bridge.c" "$BRIDGE/amd_ags_x64-katana.def" \
-    -Wl,--enable-stdcall-fixup \
+    -Wl,--enable-stdcall-fixup -Wl,--no-insert-timestamp \
     -lmfuuid -lole32 -luuid -lshlwapi -lkernel32 -static-libgcc
 
 mv -f "$WORK/amd_ags_x64-katana.dll" "$OUT"

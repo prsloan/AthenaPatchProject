@@ -43,7 +43,8 @@ struct DiagnosticsView: View {
                 Spacer()
                 if shouldShowInstallHookButton {
                     Button {
-                        Task { await viewModel.installOrUpdateAthenaHook() }
+                        let preferRelease = viewModel.remoteHookUpdate != nil
+                        Task { await viewModel.installOrUpdateAthenaHook(preferReleaseOverLocalBuild: preferRelease) }
                     } label: {
                         Label(installHookButtonTitle, systemImage: "arrow.down.circle.fill")
                             .font(.caption.weight(.semibold))
@@ -161,12 +162,17 @@ struct DiagnosticsView: View {
         // `.sourceMissing` only means the hook has not been downloaded yet; installing fetches it.
         case .notInstalled, .updateAvailable, .sourceMissing:
             return true
-        case .notProtonMissing, .notProtonOutdated, .upToDate:
+        case .upToDate:
+            return viewModel.remoteHookUpdate != nil
+        case .notProtonMissing, .notProtonOutdated:
             return false
         }
     }
 
     private var installHookButtonTitle: String {
+        if let remote = viewModel.remoteHookUpdate {
+            return remote.isLocalDevBuild ? "Restore Release Hook" : "Update Athena Hook"
+        }
         switch viewModel.hookStatus {
         case .updateAvailable: return "Update Athena Hook"
         default: return "Install Athena Hook"
@@ -249,14 +255,24 @@ struct DiagnosticsView: View {
                             }
                         }
                     } else {
-                        Text(report.updates.isEmpty
-                             ? "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is up to date with \(report.releaseTag)."
-                             : "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is current; \(report.updates.count) optional game/hook patch update(s) in \(report.releaseTag):")
+                        let devCount = report.updates.filter(\.isLocalDevBuild).count
+                        let updateCount = report.updates.count - devCount
+                        let headline: String = if report.updates.isEmpty {
+                            "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is up to date with \(report.releaseTag)."
+                        } else if updateCount == 0 {
+                            "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is current; \(devCount) deployed local dev build(s) differ from \(report.releaseTag):"
+                        } else if devCount == 0 {
+                            "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is current; \(updateCount) optional game/hook patch update(s) in \(report.releaseTag):"
+                        } else {
+                            "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is current; \(updateCount) patch update(s) and \(devCount) local dev build(s) differ from \(report.releaseTag):"
+                        }
+                        Text(headline)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(report.updates.isEmpty ? AthenaTheme.emerald : AthenaTheme.amber)
                     }
                     ForEach(report.updates, id: \.fileName) { item in
-                        Text("• \(item.targetTitle) (\(item.fileName)): \(item.installedSha256Prefix ?? "none") → \(item.latestSha256Prefix)")
+                        let suffix = item.isLocalDevBuild ? " [local dev build]" : ""
+                        Text("• \(item.targetTitle) (\(item.fileName)): \(item.installedSha256Prefix ?? "none") → \(item.latestSha256Prefix)\(suffix)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(AthenaTheme.muted)
                     }

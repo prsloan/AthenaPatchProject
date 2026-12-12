@@ -242,7 +242,8 @@ struct AthenaPatchCLI {
                         print("Payload updates available in \(report.updates.first?.releaseTag ?? report.releaseTag):")
                         for u in report.updates {
                             let cur = u.installedSha256Prefix ?? "none"
-                            print("  - \(u.targetTitle) (\(u.fileName)): \(cur) -> \(u.latestSha256Prefix)")
+                            let tag = u.isLocalDevBuild ? " [local dev build]" : ""
+                            print("  - \(u.targetTitle) (\(u.fileName)): \(cur) -> \(u.latestSha256Prefix)\(tag)")
                         }
                     }
                 }

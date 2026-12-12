@@ -21,9 +21,12 @@ struct SidebarView: View {
             List(selection: $viewModel.selection) {
                 Section {
                     ForEach(viewModel.filteredEntries) { entry in
+                        let remoteUpdates = viewModel.remoteUpdates(for: entry)
                         LibraryRow(
                             entry: entry,
-                            needsSetup: !viewModel.setupIssues(for: entry).isEmpty
+                            needsSetup: !viewModel.setupIssues(for: entry).isEmpty,
+                            hasUpdate: !remoteUpdates.isEmpty,
+                            isLocalDevBuild: !remoteUpdates.isEmpty && remoteUpdates.allSatisfy(\.isLocalDevBuild)
                         )
                             .tag(SidebarSelection.game(entry.id))
                     }
@@ -196,6 +199,8 @@ struct SidebarView: View {
 private struct LibraryRow: View {
     let entry: LibraryEntry
     let needsSetup: Bool
+    let hasUpdate: Bool
+    let isLocalDevBuild: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -204,7 +209,12 @@ private struct LibraryRow: View {
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
                 Spacer()
-                StatusBadge(status: entry.fixStatus, needsSetup: needsSetup)
+                StatusBadge(
+                    status: entry.fixStatus,
+                    needsSetup: needsSetup,
+                    hasUpdate: hasUpdate,
+                    isLocalDevBuild: isLocalDevBuild
+                )
             }
             HStack(spacing: 6) {
                 Text(entry.manifest.graphicsBackend)

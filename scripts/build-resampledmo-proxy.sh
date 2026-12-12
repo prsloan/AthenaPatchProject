@@ -35,7 +35,7 @@ mkdir -p "$(dirname "$OUT")"
 "$CC" -shared -O2 -Wall -Wextra \
     -o "$WORK/resampledmo.dll" \
     "$SRC/resampledmo.c" "$SRC/resampledmo.def" \
-    -Wl,--kill-at -Wl,--enable-stdcall-fixup \
+    -Wl,--kill-at -Wl,--enable-stdcall-fixup -Wl,--no-insert-timestamp \
     -lole32 -luuid -lkernel32 -lm -static-libgcc
 
 mv -f "$WORK/resampledmo.dll" "$OUT"

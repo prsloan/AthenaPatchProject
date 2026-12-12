@@ -882,4 +882,204 @@ final class AppSelfUpdateTests: XCTestCase {
         XCTAssertEqual(stale.updates.first?.releaseTag, "v0.2.3")
         XCTAssertEqual(stale.updates.first?.latestSha256Prefix, String(PayloadRepository.sha256Hex(of: v023Hook).prefix(8)))
     }
+
+    // MARK: - Source provenance & local dev build reconciliation
+
+    func testCheckUpdatesIgnoresTimestampOnlyRebuildWithMatchingSourceSha256() async throws {
+        let cacheDir = tempRoot.appendingPathComponent("cache", isDirectory: true)
+        let v1Bytes = Data("SIGNED-HOOK-RUN-1".utf8)
+        let v2Bytes = Data("SIGNED-HOOK-RUN-2-DIFFERENT-TIMESTAMP".utf8)
+        let unchangedSourceHash = String(repeating: "c", count: 64)
+        let changedSourceHash = String(repeating: "d", count: 64)
+
+        let v1URL = URL(string: "https://example.test/releases/v0.3.0/payloads-manifest.json")!
+        let v2URL = URL(string: "https://example.test/releases/v0.3.1/payloads-manifest.json")!
+        let v3URL = URL(string: "https://example.test/releases/v0.3.2/payloads-manifest.json")!
+        let v1BinURL = "https://example.test/v0.3.0/\(AthenaHookManager.dylibName)"
+
+        let v1Index = PayloadIndex(
+            version: "0.3.0",
+            releaseTag: "v0.3.0",
+            artifacts: [
+                AthenaHookManager.dylibName: PayloadArtifact(
+                    fileName: AthenaHookManager.dylibName,
+                    url: v1BinURL,
+                    sha256: PayloadRepository.sha256Hex(of: v1Bytes),
+                    sourceSha256: unchangedSourceHash
+                ),
+            ]
+        )
+        let v2Index = PayloadIndex(
+            version: "0.3.1",
+            releaseTag: "v0.3.1",
+            artifacts: [
+                AthenaHookManager.dylibName: PayloadArtifact(
+                    fileName: AthenaHookManager.dylibName,
+                    url: "https://example.test/v0.3.1/\(AthenaHookManager.dylibName)",
+                    sha256: PayloadRepository.sha256Hex(of: v2Bytes),
+                    sourceSha256: unchangedSourceHash
+                ),
+            ]
+        )
+        let v3Index = PayloadIndex(
+            version: "0.3.2",
+            releaseTag: "v0.3.2",
+            artifacts: [
+                AthenaHookManager.dylibName: PayloadArtifact(
+                    fileName: AthenaHookManager.dylibName,
+                    url: "https://example.test/v0.3.2/\(AthenaHookManager.dylibName)",
+                    sha256: PayloadRepository.sha256Hex(of: v2Bytes),
+                    sourceSha256: changedSourceHash
+                ),
+            ]
+        )
+
+        let http = StubHTTPFetcher(responses: [
+            v1URL.absoluteString: try JSONEncoder().encode(v1Index),
+            v2URL.absoluteString: try JSONEncoder().encode(v2Index),
+            v3URL.absoluteString: try JSONEncoder().encode(v3Index),
+            v1BinURL: v1Bytes,
+        ])
+
+        // 1. Download v0.3.0 hook (records provenance: v1Bytes -> unchangedSourceHash) and deploy it.
+        let repoV1 = PayloadRepository(cacheDirectory: cacheDir, indexURL: v1URL, currentAppVersion: "0.3.0", http: http)
+        _ = try await repoV1.syncPayloads(names: [AthenaHookManager.dylibName])
+
+        let hookManager = AthenaHookManager(
+            runtimeBuildDirectory: tempRoot.appendingPathComponent("empty-build", isDirectory: true),
+            fallbackCacheDirectory: cacheDir,
+            home: fakeHome
+        )
+        try FileManager.default.createDirectory(at: hookManager.pluginsDirectory, withIntermediateDirectories: true)
+        try v1Bytes.write(to: hookManager.installedDylibURL)
+
+        // 2. Under v0.3.1 (different binary bytes due to signing timestamp, identical sourceSha256):
+        //    must NOT be reported as an update.
+        let repoV2 = PayloadRepository(cacheDirectory: cacheDir, indexURL: v2URL, currentAppVersion: "0.3.1", http: http)
+        let reportV2 = try await repoV2.checkUpdates(entries: [], hookManager: hookManager)
+        XCTAssertEqual(reportV2.updates, [])
+
+        // 3. Under v0.3.2 (sourceSha256 actually changed): MUST be reported as an update.
+        let repoV3 = PayloadRepository(cacheDirectory: cacheDir, indexURL: v3URL, currentAppVersion: "0.3.2", http: http)
+        let reportV3 = try await repoV3.checkUpdates(entries: [], hookManager: hookManager)
+        XCTAssertEqual(reportV3.updates.map(\.targetId), ["athena-engine-hook"])
+        XCTAssertEqual(reportV3.updates.first?.isLocalDevBuild, false)
+    }
+
+    func testCheckUpdatesFlagsLocalDevBuildAndApplyReleasePayloadsRestoresCanonicalBinary() async throws {
+        let root = tempRoot.appendingPathComponent("checkout", isDirectory: true)
+        let localBuildDir = root.appendingPathComponent("runtime/build", isDirectory: true)
+        let cacheDir = tempRoot.appendingPathComponent("cache", isDirectory: true)
+        let gameDir = tempRoot.appendingPathComponent("game", isDirectory: true)
+        try FileManager.default.createDirectory(at: localBuildDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+
+        let devBytes = Data("LOCAL-DEV-D3D12-BROKEN-EXPERIMENT".utf8)
+        let canonicalBytes = Data("CANONICAL-RELEASE-D3D12-V030".utf8)
+        try devBytes.write(to: localBuildDir.appendingPathComponent("d3d12-fh6.dll"))
+        try devBytes.write(to: gameDir.appendingPathComponent("d3d12.dll"))
+
+        let indexURL = URL(string: "https://example.test/releases/v0.3.0/payloads-manifest.json")!
+        let binURL = "https://example.test/releases/v0.3.0/d3d12-fh6.dll"
+        let index = PayloadIndex(
+            version: "0.3.0",
+            releaseTag: "v0.3.0",
+            artifacts: [
+                "d3d12-fh6.dll": PayloadArtifact(
+                    fileName: "d3d12-fh6.dll",
+                    url: binURL,
+                    sha256: PayloadRepository.sha256Hex(of: canonicalBytes)
+                ),
+            ]
+        )
+        let http = StubHTTPFetcher(responses: [
+            indexURL.absoluteString: try JSONEncoder().encode(index),
+            binURL: canonicalBytes,
+        ])
+
+        let manifest = GameManifest(
+            id: "forza-horizon-6",
+            title: "Forza Horizon 6",
+            steamAppId: 2483190,
+            executable: "ForzaHorizon6.exe",
+            supportTier: .verified,
+            graphicsBackend: "D3DMetal 4",
+            summary: "FH6",
+            strategy: .declarative,
+            payloads: [FilePayload(source: "d3d12-fh6.dll", destination: "d3d12.dll")]
+        )
+        let installation = InstalledGame(steamAppId: 2483190, name: "Forza Horizon 6", installDirectory: gameDir)
+        let entry = LibraryEntry(
+            manifest: manifest,
+            installation: installation,
+            fixStatus: .installed,
+            activeProfile: nil,
+            recommendedProfile: HardwarePresetResolver.Resolution(profile: GameProfile(appId: 2483190), appliedRuleIds: [])
+        )
+
+        let repo = PayloadRepository(
+            localBuildDirectory: localBuildDir,
+            cacheDirectory: cacheDir,
+            indexURL: indexURL,
+            currentAppVersion: "0.3.0",
+            http: http
+        )
+        let hookMgr = AthenaHookManager(runtimeBuildDirectory: localBuildDir, fallbackCacheDirectory: cacheDir, home: fakeHome)
+
+        // Deployed file matches runtime/build/ -> flagged with isLocalDevBuild = true
+        let before = try await repo.checkUpdates(entries: [entry], hookManager: hookMgr)
+        XCTAssertEqual(before.updates.count, 1)
+        XCTAssertEqual(before.updates.first?.targetId, "forza-horizon-6")
+        XCTAssertEqual(before.updates.first?.isLocalDevBuild, true)
+
+        // applyReleasePayloads bypasses runtime/build/ and restores the canonical release binary
+        let locations = AthenaLocations(root: root, payloadCacheDirectory: cacheDir)
+        let runnerStack = RunnerStackStrategy(runtimeDirectory: localBuildDir, fallbackRuntimeDirectory: cacheDir)
+        let coordinator = InstallCoordinator(strategies: [
+            .declarative: DeclarativeManifestStrategy(runtimeDirectory: localBuildDir, fallbackRuntimeDirectory: cacheDir),
+            .runnerStack: runnerStack,
+        ])
+        let services = AthenaServices(
+            locations: locations,
+            engine: AthenaEngine(
+                catalog: GameCatalog(manifests: [manifest]),
+                discovery: SteamLibraryScanner(steamRoots: []),
+                profileStore: ProfileStore(profilesDirectory: AthenaIdentity.profilesDirectory(home: fakeHome)),
+                coordinator: coordinator,
+                hookManager: hookMgr
+            ),
+            steamConfig: SteamConfigManager(steamRoot: fakeHome),
+            hookManager: hookMgr,
+            payloadRepository: repo,
+            updateAgent: UpdateAgentManager(home: fakeHome),
+            runnerStack: runnerStack,
+            readinessChecker: SystemReadinessChecker(home: fakeHome),
+            home: fakeHome
+        )
+
+        let result = try await services.applyReleasePayloads(for: entry)
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertEqual(try Data(contentsOf: gameDir.appendingPathComponent("d3d12.dll")), canonicalBytes)
+
+        // Now that the canonical release binary is installed, checkUpdates reports zero differences!
+        let after = try await repo.checkUpdates(entries: [entry], hookManager: hookMgr)
+        XCTAssertEqual(after.updates, [])
+    }
+
+    func testAvailableUpdateItemDecodesLegacyJSONWithoutIsLocalDevBuild() throws {
+        let legacyJSON = """
+        {
+          "fileName": "d3d12-fh6.dll",
+          "installedSha256Prefix": "11629fcb",
+          "latestSha256Prefix": "7ca0ed8b",
+          "releaseTag": "v0.3.0",
+          "targetId": "forza-horizon-6",
+          "targetTitle": "Forza Horizon 6"
+        }
+        """
+        let decoded = try JSONDecoder().decode(AvailableUpdateItem.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.targetId, "forza-horizon-6")
+        XCTAssertFalse(decoded.isLocalDevBuild)
+    }
 }

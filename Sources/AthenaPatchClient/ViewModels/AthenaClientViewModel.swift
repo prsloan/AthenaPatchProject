@@ -142,6 +142,17 @@ final class AthenaClientViewModel: GameExtensionHost {
         return candidate
     }
 
+    /// Release payload differences reported by `lastUpdateReport` for a specific game.
+    func remoteUpdates(for entry: LibraryEntry) -> [AvailableUpdateItem] {
+        guard let updates = lastUpdateReport?.updates else { return [] }
+        return updates.filter { $0.targetId == entry.id }
+    }
+
+    /// Release difference reported by `lastUpdateReport` for `athena-engine.dylib`, if any.
+    var remoteHookUpdate: AvailableUpdateItem? {
+        lastUpdateReport?.updates.first { $0.targetId == "athena-engine-hook" }
+    }
+
     /// Every service the client talks to, wired once by `AthenaPatchInterface`.
     @ObservationIgnored let services: AthenaServices
     /// Not observed: built once, and `lazy` is not allowed on an observed property.
@@ -466,7 +477,28 @@ final class AthenaClientViewModel: GameExtensionHost {
             }
             return try await showingProgress(progress) {
                 let result = try await services.applyRecommended(for: entry, resetProfileToDefaults: resetProfileToDefaults)
-                return try await present(result)
+                let message = try await present(result)
+                if !remoteUpdates(for: entry).isEmpty {
+                    await checkForUpdatesQuietly()
+                }
+                return message
+            }
+        }
+    }
+
+    /// Downloads the canonical release payloads for `entry` and installs them directly from the
+    /// verified cache (bypassing any local developer build in `runtime/build/`), then re-checks
+    /// updates quietly so sidebar and System Readiness clear immediately.
+    func applyReleasePayloads(for entry: LibraryEntry, resetProfileToDefaults: Bool = false) async {
+        await run(failurePrefix: "Release patch update failed") { [self] in
+            try await showingProgress("Downloading canonical release patch for \(entry.manifest.title)…") {
+                let result = try await services.applyReleasePayloads(
+                    for: entry,
+                    resetProfileToDefaults: resetProfileToDefaults
+                )
+                let message = try await present(result)
+                await checkForUpdatesQuietly()
+                return message
             }
         }
     }
@@ -650,21 +682,24 @@ final class AthenaClientViewModel: GameExtensionHost {
         }
     }
 
-    func installOrUpdateAthenaHook() async {
+    func installOrUpdateAthenaHook(preferReleaseOverLocalBuild: Bool = false) async {
         await run { [self] in
-            let remoteHookUpdate = lastUpdateReport?.updates.contains { $0.targetId == "athena-engine-hook" } ?? false
+            let hasRemoteHookUpdate = remoteHookUpdate != nil
             let shouldRefresh: Bool
             switch hookStatus {
             case .updateAvailable:
                 shouldRefresh = true
             default:
-                shouldRefresh = remoteHookUpdate
+                shouldRefresh = hasRemoteHookUpdate || preferReleaseOverLocalBuild
             }
             return try await showingProgress(
                 (services.hookManager.needsSourceDownload || shouldRefresh) ? "Downloading the Athena hook…" : nil
             ) {
-                let result = try await services.installOrUpdateHook(refreshFromRelease: shouldRefresh)
-                if remoteHookUpdate {
+                let result = try await services.installOrUpdateHook(
+                    refreshFromRelease: shouldRefresh,
+                    preferReleaseOverLocalBuild: preferReleaseOverLocalBuild
+                )
+                if hasRemoteHookUpdate || preferReleaseOverLocalBuild {
                     // The saved report still lists the hook; ask again so it stops offering an
                     // update that has just been installed.
                     await checkForUpdatesQuietly()

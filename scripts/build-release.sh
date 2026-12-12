@@ -319,11 +319,11 @@ fi
 hdiutil verify -quiet "$APP_DMG"
 
 echo "=== [5/5] Generating payloads-manifest.json and SHA256SUMS.txt ==="
-python3 - "$OUT" "$VERSION" "$TAG" "$REPO" <<'PY'
+python3 - "$OUT" "$VERSION" "$TAG" "$REPO" "$ROOT" <<'PY'
 import datetime, hashlib, json, pathlib, sys
 
 out = pathlib.Path(sys.argv[1])
-version, tag, repo = sys.argv[2], sys.argv[3], sys.argv[4]
+version, tag, repo, root = sys.argv[2], sys.argv[3], sys.argv[4], pathlib.Path(sys.argv[5])
 payload_names = [
     "athena-engine.dylib",
     "d3d12-fh6.dll",
@@ -341,16 +341,81 @@ if (out / "msfs2024-fex-stack.tar.gz").is_file():
 if (out / "msfs2024-fex-41428-stack.tar.gz").is_file():
     payload_names.append("msfs2024-fex-41428-stack.tar.gz")
 
+source_inputs = {
+    "athena-engine.dylib": [
+        "runtime/engine-hooks",
+        "legacy/fixes/d3dmetal-hookable",
+        "scripts/build-engine.sh",
+    ],
+    "d3d12-fh6.dll": [
+        "runtime/d3d12-proxy/fh6",
+        "runtime/engine-hooks/rosetta-interp",
+        "scripts/build-fh6-d3d12.sh",
+    ],
+    "d3d12-fh5.dll": [
+        "runtime/d3d12-proxy/fh6",
+        "scripts/build-fh5-d3d12.sh",
+    ],
+    "steam_api64-buckshot.dll": [
+        "runtime/proxies/buckshot",
+        "scripts/build-buckshot-proxy.sh",
+    ],
+    "steam_api64-aot3.dll": [
+        "runtime/proxies/aot3",
+        "scripts/build-aot3-proxy.sh",
+    ],
+    "amd_ags_x64-katana.dll": [
+        "legacy/fixes/dwo-video-bridge.c",
+        "runtime/proxies/katana-video-bridge",
+        "scripts/build-katana-video-bridge.sh",
+    ],
+    "mgvf-asf-reader.dll": [
+        "legacy/fixes/asf-reader.c",
+        "legacy/fixes/wmv-dmo.c",
+        "legacy/fixes/wm-reader.c",
+        "legacy/fixes/dshow-graph.c",
+        "scripts/build-mgvf-asf-reader.sh",
+    ],
+    "resampledmo-x86.dll": [
+        "runtime/proxies/resampledmo",
+        "scripts/build-resampledmo-proxy.sh",
+    ],
+}
+
+def compute_source_sha256(name: str) -> str | None:
+    rel_paths = source_inputs.get(name)
+    if not rel_paths:
+        return None
+    files: list[pathlib.Path] = []
+    for rel in rel_paths:
+        p = root / rel
+        if p.is_file():
+            files.append(p)
+        elif p.is_dir():
+            files.extend(f for f in p.rglob("*") if f.is_file())
+    if not files:
+        return None
+    h = hashlib.sha256()
+    for f in sorted(set(files), key=lambda x: x.relative_to(root).as_posix()):
+        rel_str = f.relative_to(root).as_posix().encode("utf-8")
+        data = f.read_bytes()
+        h.update(rel_str + b"\0" + str(len(data)).encode("ascii") + b"\0" + data)
+    return h.hexdigest()
+
 artifacts = {}
 for name in payload_names:
     p = out / name
     data = p.read_bytes()
-    artifacts[name] = {
+    entry = {
         "fileName": name,
         "url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
         "sha256": hashlib.sha256(data).hexdigest(),
         "sizeBytes": len(data),
     }
+    src_hash = compute_source_sha256(name)
+    if src_hash:
+        entry["sourceSha256"] = src_hash
+    artifacts[name] = entry
 
 manifest = {
     "version": version,
