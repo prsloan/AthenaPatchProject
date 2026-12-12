@@ -28,6 +28,9 @@ final class MSFS2024DetailViewModel {
     private(set) var isInstallingFSLTL = false
     @ObservationIgnored private var fsltlInstallTask: Task<Void, Never>?
     var beyondATCProgress: String? = nil
+    /// Live state of the in-process MSFS 2024 Telemetry & EFB Bridge (Navigraph Simlink + UDP).
+    private(set) var telemetryState = TelemetryBridgeState()
+    @ObservationIgnored private var telemetryTask: Task<Void, Never>?
 
     @ObservationIgnored private weak var host: (any GameExtensionHost)?
     @ObservationIgnored private let service: MSFS2024Service
@@ -52,6 +55,7 @@ final class MSFS2024DetailViewModel {
         vPilot: VPilotState? = nil,
         beyondATC: BeyondATCState? = nil,
         fsltl: FSLTLBaseState? = nil,
+        telemetry: TelemetryBridgeState? = nil,
         simConnect: SimConnectState? = nil,
         userCfg: MSFSUserCfgState? = nil
     ) {
@@ -59,6 +63,7 @@ final class MSFS2024DetailViewModel {
             vPilot: vPilot ?? atcStatus.vPilot,
             beyondATC: beyondATC ?? atcStatus.beyondATC,
             fsltl: fsltl ?? atcStatus.fsltl,
+            telemetry: telemetry ?? atcStatus.telemetry,
             simConnect: simConnect ?? atcStatus.simConnect,
             userCfg: userCfg ?? atcStatus.userCfg,
             isSimConnectListening: atcStatus.isSimConnectListening
@@ -118,6 +123,9 @@ final class MSFS2024DetailViewModel {
             (service.atcStatus(for: entry), service.runnerStackInspection(for: entry))
         }
         if atcStatus != latestATC { atcStatus = latestATC }
+        if !telemetryState.isRunning || telemetryState.simlinkAppInstalled != latestATC.telemetry.simlinkAppInstalled {
+            telemetryState = latestATC.telemetry
+        }
         if runnerStack != latestRunnerStack { runnerStack = latestRunnerStack }
     }
 
@@ -316,6 +324,49 @@ final class MSFS2024DetailViewModel {
             await service.stopBeyondATC()
             refreshATCStatus(for: entry)
             return "Stopped BeyondATC cleanly."
+        }
+    }
+
+    // MARK: - Telemetry & EFB Bridge
+
+    func startTelemetryBridge(for entry: LibraryEntry) {
+        guard !telemetryState.isRunning else { return }
+        host?.setError(nil)
+        telemetryTask = Task { [weak self, service] in
+            do {
+                try await service.runTelemetryBridge(for: entry) { [weak self] snapshot in
+                    Task { @MainActor in
+                        self?.telemetryState = snapshot
+                    }
+                }
+            } catch is CancellationError {
+                // Clean user stop.
+            } catch {
+                self?.host?.setError(error.localizedDescription)
+            }
+            self?.telemetryTask = nil
+            self?.telemetryState = service.telemetryBridge.inspect()
+        }
+        host?.setStatus("Started MSFS 2024 Telemetry & EFB Bridge (native Simlink + LAN EFB UDP).")
+    }
+
+    func stopTelemetryBridge() {
+        guard let task = telemetryTask else { return }
+        task.cancel()
+        telemetryTask = nil
+        host?.setStatus("Stopped MSFS 2024 Telemetry & EFB Bridge.")
+    }
+
+    func updateTelemetryConfig(_ mutate: (inout TelemetryBridgeConfig) -> Void) {
+        var cfg = telemetryState.config
+        mutate(&cfg)
+        do {
+            let saved = try service.saveTelemetryBridgeConfig(cfg)
+            telemetryState.config = saved
+            updateATC(telemetry: telemetryState)
+            host?.setError(nil)
+        } catch {
+            host?.setError(error.localizedDescription)
         }
     }
 

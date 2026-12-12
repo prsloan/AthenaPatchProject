@@ -14,14 +14,17 @@ struct MSFSATCPanelCard: View {
     @State private var isExpanded: Bool = false
     @State private var fsltlExpanded: Bool = true
     @State private var beyondATCExpanded: Bool = true
+    @State private var telemetryExpanded: Bool = true
     @State private var vatsimExpanded: Bool = false
     @State private var confirmFSLTLInstall: Bool = false
     @State private var confirmFSLTLRemove: Bool = false
+    @State private var telemetryTargetDraft: String = ""
 
     var body: some View {
         let simConnect = viewModel.simConnectState
         let fsltl = viewModel.fsltlState
         let batc = viewModel.beyondATCState
+        let telemetry = viewModel.telemetryState
         let vp = viewModel.vPilotState
         let userCfg = viewModel.userCfgState
 
@@ -44,14 +47,14 @@ struct MSFSATCPanelCard: View {
                     Label("Supported Add-ons", systemImage: "puzzlepiece.extension")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("SimConnect · FSLTL · BeyondATC · VATSIM")
+                    Text("SimConnect · FSLTL · BeyondATC · Navigraph/EFB · VATSIM")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(AthenaTheme.gold)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(AthenaTheme.gold.opacity(0.16)))
                     Spacer()
-                    headerSummaryBadge(fsltl: fsltl, batc: batc, vp: vp, simConnect: simConnect)
+                    headerSummaryBadge(fsltl: fsltl, batc: batc, telemetry: telemetry, vp: vp, simConnect: simConnect)
                 }
                 .contentShape(Rectangle())
             }
@@ -69,7 +72,10 @@ struct MSFSATCPanelCard: View {
                 // 3. ATC Companion: BeyondATC (Offline AI ATC & Traffic)
                 beyondATCSection(batc: batc, fsltl: fsltl)
 
-                // 4. ATC Companion: VATSIM / vPilot (Online ATC + Audio for VATSIM)
+                // 4. Moving Map & EFB Bridge: Native Navigraph Simlink + Garmin Pilot / ForeFlight UDP
+                telemetryBridgeSection(telemetry: telemetry, simConnect: simConnect)
+
+                // 5. ATC Companion: VATSIM / vPilot (Online ATC + Audio for VATSIM)
                 vatsimSection(vp: vp)
 
                 // Footer: Extensibility note + Attribution / Non-affiliation
@@ -89,6 +95,8 @@ struct MSFSATCPanelCard: View {
                         Link("FSLTL", destination: FSLTLBaseModels.websiteURL).font(.caption2)
                         Text("·").font(.caption2).foregroundStyle(AthenaTheme.muted.opacity(0.85))
                         Link("BeyondATC", destination: BeyondATC.websiteURL).font(.caption2)
+                        Text("·").font(.caption2).foregroundStyle(AthenaTheme.muted.opacity(0.85))
+                        Link("Navigraph", destination: TelemetryBridgeManager.navigraphDownloadURL).font(.caption2)
                         Text("·").font(.caption2).foregroundStyle(AthenaTheme.muted.opacity(0.85))
                         if let vpilotURL = URL(string: "https://vpilot.rosscarlson.dev") {
                             Link("vPilot", destination: vpilotURL).font(.caption2)
@@ -549,7 +557,182 @@ struct MSFSATCPanelCard: View {
         )
     }
 
-    // MARK: - Section 4: VATSIM (vPilot)
+    // MARK: - Section 4: Navigraph Simlink & EFB Telemetry Bridge
+
+    @ViewBuilder
+    private func telemetryBridgeSection(telemetry: TelemetryBridgeState, simConnect: SimConnectState) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    telemetryExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: telemetryExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(AthenaTheme.muted)
+                        .frame(width: 10)
+                    Label("Navigraph Simlink & EFB Bridge (Moving Maps)", systemImage: "location.north.line.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    if telemetry.isRunning {
+                        Text(telemetry.simConnectConnected ? "Streaming" : "Waiting for Sim")
+                            .font(.caption.monospaced().weight(.semibold))
+                            .foregroundStyle(telemetry.simConnectConnected ? AthenaTheme.emerald : AthenaTheme.gold)
+                    } else {
+                        Text("Stopped")
+                            .font(.caption)
+                            .foregroundStyle(AthenaTheme.muted)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if telemetryExpanded {
+                Text("Native macOS SimConnect bridge (zero Wine) that feeds live MSFS 2024 ownship telemetry directly into the native Apple Silicon Navigraph Simlink app (for Navigraph Charts) and broadcasts XGPS/XATT & FAA GDL90 over LAN UDP for Garmin Pilot, ForeFlight, SkyDemon, and FltPlan Go.")
+                    .font(.caption2)
+                    .foregroundStyle(AthenaTheme.muted)
+
+                HStack(spacing: 10) {
+                    AthenaStatusPill(
+                        title: "SimConnect",
+                        value: telemetry.simConnectConnected
+                            ? (telemetry.simConnectAppName ?? "Connected")
+                            : (telemetry.isRunning ? "Waiting" : (simConnect.localEnabled ? "Ready" : "Off")),
+                        tint: telemetry.simConnectConnected ? AthenaTheme.emerald : (telemetry.isRunning ? AthenaTheme.gold : AthenaTheme.muted)
+                    )
+                    AthenaStatusPill(
+                        title: "Navigraph Simlink",
+                        value: !telemetry.config.simlinkEnabled
+                            ? "Off"
+                            : (telemetry.simlinkConnected
+                                ? "Connected"
+                                : (telemetry.simlinkAppInstalled ? (telemetry.isRunning ? "Waiting for App" : "Installed") : "App Not Installed")),
+                        tint: telemetry.simlinkConnected ? AthenaTheme.emerald : (telemetry.simlinkAppInstalled ? AthenaTheme.muted : AthenaTheme.gold)
+                    )
+                    AthenaStatusPill(
+                        title: "EFB UDP",
+                        value: (telemetry.config.efbUDPEnabled || telemetry.config.gdl90Enabled)
+                            ? (telemetry.isRunning && telemetry.efbPacketsSent > 0 ? "Broadcasting" : (telemetry.config.targetHost.isEmpty ? "LAN Broadcast" : telemetry.config.targetHost))
+                            : "Off",
+                        tint: (telemetry.isRunning && telemetry.efbPacketsSent > 0) ? AthenaTheme.emerald : AthenaTheme.muted
+                    )
+                }
+
+                if let summary = telemetry.lastTelemetrySummary, telemetry.isRunning {
+                    HStack(spacing: 6) {
+                        Image(systemName: "airplane.departure")
+                            .font(.caption2)
+                            .foregroundStyle(AthenaTheme.emerald)
+                        Text(summary)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.white)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("Feed native macOS Navigraph Simlink (localhost:5917)", isOn: Binding(
+                        get: { telemetry.config.simlinkEnabled },
+                        set: { enabled in viewModel.updateTelemetryConfig { $0.simlinkEnabled = enabled } }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.caption)
+                    .foregroundStyle(.white)
+
+                    Toggle("Broadcast XGPS / XATT on UDP 49002 (Garmin Pilot, ForeFlight, SkyDemon)", isOn: Binding(
+                        get: { telemetry.config.efbUDPEnabled },
+                        set: { enabled in viewModel.updateTelemetryConfig { $0.efbUDPEnabled = enabled } }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.caption)
+                    .foregroundStyle(.white)
+
+                    Toggle("Broadcast FAA GDL90 on UDP 4000 (Garmin Pilot Connext / Stratux mode)", isOn: Binding(
+                        get: { telemetry.config.gdl90Enabled },
+                        set: { enabled in viewModel.updateTelemetryConfig { $0.gdl90Enabled = enabled } }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.caption)
+                    .foregroundStyle(.white)
+
+                    HStack(spacing: 8) {
+                        Text("EFB Target IP (optional):")
+                            .font(.caption2)
+                            .foregroundStyle(AthenaTheme.muted)
+                        TextField("Blank = LAN Broadcast (e.g. 192.168.1.42)", text: $telemetryTargetDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption.monospaced())
+                            .frame(maxWidth: 260)
+                            .onAppear {
+                                telemetryTargetDraft = telemetry.config.targetHost
+                            }
+                            .onChange(of: telemetry.config.targetHost) { _, newValue in
+                                if telemetryTargetDraft != newValue {
+                                    telemetryTargetDraft = newValue
+                                }
+                            }
+                        Button("Apply") {
+                            viewModel.updateTelemetryConfig { $0.targetHost = telemetryTargetDraft }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(telemetryTargetDraft.trimmingCharacters(in: .whitespacesAndNewlines) == telemetry.config.targetHost)
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    if telemetry.isRunning {
+                        Button {
+                            viewModel.stopTelemetryBridge()
+                        } label: {
+                            Label("Stop Telemetry Bridge", systemImage: "stop.circle.fill")
+                                .font(.callout.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                    } else {
+                        Button {
+                            viewModel.startTelemetryBridge(for: entry)
+                        } label: {
+                            Label("Start Telemetry Bridge", systemImage: "play.circle.fill")
+                                .font(.callout.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(AthenaTheme.emerald)
+                        .foregroundStyle(.black)
+                        .disabled(!telemetry.config.hasAnyOutputEnabled || entry.installation?.compatDataPrefix == nil)
+                    }
+
+                    Spacer()
+
+                    if !telemetry.simlinkAppInstalled {
+                        Link(destination: TelemetryBridgeManager.navigraphDownloadURL) {
+                            Label("Get Mac Simlink", systemImage: "arrow.up.right.square")
+                                .font(.caption)
+                        }
+                    }
+                }
+
+                if let err = telemetry.lastError, telemetry.isRunning {
+                    Text(err)
+                        .font(.caption2)
+                        .foregroundStyle(AthenaTheme.gold)
+                }
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(AthenaTheme.canvas.opacity(0.55))
+        )
+    }
+
+    // MARK: - Section 5: VATSIM (vPilot)
 
     @ViewBuilder
     private func vatsimSection(vp: VPilotState) -> some View {
@@ -768,10 +951,15 @@ struct MSFSATCPanelCard: View {
     private func headerSummaryBadge(
         fsltl: FSLTLBaseState,
         batc: BeyondATCState,
+        telemetry: TelemetryBridgeState,
         vp: VPilotState,
         simConnect: SimConnectState
     ) -> some View {
-        let running = [batc.isRunning ? "BeyondATC" : nil, vp.isRunning ? "vPilot" : nil].compactMap { $0 }
+        let running = [
+            batc.isRunning ? "BeyondATC" : nil,
+            telemetry.isRunning ? "Telemetry" : nil,
+            vp.isRunning ? "vPilot" : nil,
+        ].compactMap { $0 }
         let installedCount = [fsltl.isInstalled, batc.isInstalled, vp.isInstalled].filter { $0 }.count
 
         if !running.isEmpty {
