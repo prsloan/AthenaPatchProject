@@ -214,7 +214,17 @@ public struct SteamConfigManager: Sendable {
     /// Matches a wildcard pattern (e.g., `"notproton-fex-rosetta-*"`) against locally installed tools,
     /// returning the newest version match if present.
     public func resolveRecommendedTool(for recommendation: CompatToolRecommendation) -> String? {
-        installedCompatTools().first { Self.matchesPattern($0, pattern: recommendation.pattern) }
+        let installed = installedCompatTools()
+        let alternatives = recommendation.pattern
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        for alt in alternatives {
+            if let match = installed.first(where: { Self.matchesPattern($0, pattern: alt) }) {
+                return match
+            }
+        }
+        return nil
     }
 
     /// Reads the active compatibility tool for `appId` from `config/config.vdf`.
@@ -656,11 +666,18 @@ public struct SteamConfigManager: Sendable {
 
     /// Simple glob matching supporting `*` wildcards (case-insensitive).
     public static func matchesPattern(_ value: String, pattern: String) -> Bool {
-        let escaped = NSRegularExpression.escapedPattern(for: pattern)
-            .replacingOccurrences(of: "\\*", with: ".*")
-        let regex = try? NSRegularExpression(pattern: "^\(escaped)$", options: [.caseInsensitive])
-        let range = NSRange(value.startIndex..<value.endIndex, in: value)
-        return regex?.firstMatch(in: value, options: [], range: range) != nil
+        let alternatives = pattern
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !alternatives.isEmpty else { return false }
+        return alternatives.contains { alt in
+            let escaped = NSRegularExpression.escapedPattern(for: alt)
+                .replacingOccurrences(of: "\\*", with: ".*")
+            let regex = try? NSRegularExpression(pattern: "^\(escaped)$", options: [.caseInsensitive])
+            let range = NSRange(value.startIndex..<value.endIndex, in: value)
+            return regex?.firstMatch(in: value, options: [], range: range) != nil
+        }
     }
 
     /// Splits a Steam LaunchOptions string into kept pre-Wine tokens + `%command%` + trailing args,

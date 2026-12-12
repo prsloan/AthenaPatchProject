@@ -94,13 +94,17 @@ public struct AthenaHookManager: Sendable {
     /// `getenv()` after `athena-engine.dylib` applies `2537590.env`).
     /// Exported directly via NotProton's per-game `plugins/athena-<appId>.conf` (`env =` lines, max 16)
     /// while `WINEDLLOVERRIDES` goes into `overrides =`.
+    ///
+    /// Order is priority: when a profile carries more than 16 of these, the last ones are left out.
+    /// 1. What a prebuilt component needs on every launch (CrossOver, DXVK, FEX). `HB_FEX_MAPJIT` is
+    ///    here because FEX and `ntdll.so` both read it and must agree.
+    /// 2. Dev Mode diagnostics, so switching one on always takes effect.
+    /// 3. Settings the MSFS 2024 stack's own binaries now default to (`GameManifest.builtInEnv`). A
+    ///    recommended profile no longer has them; they are exported only for a profile that overrides
+    ///    one, or one saved before the defaults moved into the binaries and not re-applied since.
     public static let earlyFEXEnvKeys: [String] = [
+        "CX_GRAPHICS_BACKEND",
         "DXVK_RELAX_FEATURES",
-        "VKD3D_CONFIG",
-        "VKD3D_DISABLE_EXTENSIONS",
-        "VKD3D_FEATURE_LEVEL",
-        "VKD3D_SHADER_MODEL",
-        "HB_VKD3D_GS_FASTFAIL",
         "FEX_DYNAMICL1CACHE",
         "HB_FEX_MAPJIT",
         "HB_FEX_SMC_DEFER_CALLRET",
@@ -108,10 +112,15 @@ public struct AthenaHookManager: Sendable {
         "HB_FEX_SMC_RETIRE",
         "HB_FEX_SMC_SKIP_SAME",
         "HB_FEX_VM_FASTPATH",
-        "HB_FAULT_FASTPATH",
-        "HB_LOCAL_TIMER",
         "MTL_HUD_ENABLED",
         "HB_FAULTSTAT",
+        "VKD3D_CONFIG",
+        "VKD3D_DISABLE_EXTENSIONS",
+        "VKD3D_FEATURE_LEVEL",
+        "VKD3D_SHADER_MODEL",
+        "HB_VKD3D_GS_FASTFAIL",
+        "HB_FAULT_FASTPATH",
+        "HB_LOCAL_TIMER",
     ]
 
     public static func profileConfToken(for appId: UInt32) -> String {

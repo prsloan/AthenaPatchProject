@@ -2,13 +2,14 @@
 # Download the pinned MSFS 2024 runner stack archive and verify it before anything uses it.
 #
 # Usage:
-#   bash scripts/fetch-msfs2024-stack.sh <output-archive-path>
+#   bash scripts/fetch-msfs2024-stack.sh [--variant 41428] <output-archive-path>
 #
-# The archive URL and SHA-256 come from runtime/msfs2024/stack-archive.pin. Three checks must pass
+# The archive URL and SHA-256 come from runtime/msfs2024/stack-archive.pin (or
+# stack-<variant>-archive.pin when --variant is given). Three checks must pass
 # before the archive is written to <output-archive-path>:
 #   1. the archive's SHA-256 equals the pinned value;
-#   2. every entry sits under msfs2024/ (no absolute paths, no "..");
-#   3. the files inside are exactly the ones listed in runtime/msfs2024/stack-checksums.sha256,
+#   2. every entry sits under msfs2024/ (or msfs2024-<variant>/) with no absolute paths or "..";
+#   3. the files inside are exactly the ones listed in the matching checksums file,
 #      each with the pinned SHA-256.
 # On any failure the script exits non-zero and leaves <output-archive-path> untouched.
 #
@@ -17,11 +18,36 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PIN="$ROOT/runtime/msfs2024/stack-archive.pin"
-CHECKSUMS="$ROOT/runtime/msfs2024/stack-checksums.sha256"
+VARIANT=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --variant)
+            [[ $# -ge 2 ]] || { echo "error: --variant requires a value" >&2; exit 2; }
+            VARIANT="$2"
+            shift 2
+            ;;
+        -*)
+            echo "usage: $(basename "$0") [--variant 41428] <output-archive-path>" >&2
+            exit 2
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
 
-[[ $# -eq 1 ]] || { echo "usage: $(basename "$0") <output-archive-path>" >&2; exit 2; }
+[[ $# -eq 1 ]] || { echo "usage: $(basename "$0") [--variant 41428] <output-archive-path>" >&2; exit 2; }
 DEST="$1"
+
+if [[ -n "$VARIANT" ]]; then
+    PIN="$ROOT/runtime/msfs2024/stack-${VARIANT}-archive.pin"
+    CHECKSUMS="$ROOT/runtime/msfs2024/stack-${VARIANT}-checksums.sha256"
+    TOP_DIR="msfs2024-${VARIANT}"
+else
+    PIN="$ROOT/runtime/msfs2024/stack-archive.pin"
+    CHECKSUMS="$ROOT/runtime/msfs2024/stack-checksums.sha256"
+    TOP_DIR="msfs2024"
+fi
 [[ -f "$PIN" ]] || { echo "error: missing $PIN" >&2; exit 1; }
 [[ -f "$CHECKSUMS" ]] || { echo "error: missing $CHECKSUMS" >&2; exit 1; }
 
@@ -46,10 +72,10 @@ if [[ "$ACTUAL" != "$EXPECTED" ]]; then
     exit 1
 fi
 
-# Refuse anything that would land outside msfs2024/ before extracting.
+# Refuse anything that would land outside $TOP_DIR/ before extracting.
 while IFS= read -r entry; do
     case "$entry" in
-        msfs2024/|msfs2024/*) ;;
+        "${TOP_DIR}/"|"${TOP_DIR}/"*) ;;
         *) echo "error: unexpected archive entry '$entry'" >&2; exit 1 ;;
     esac
     case "/$entry/" in
@@ -59,11 +85,11 @@ done < <(tar -tzf "$WORK/stack.tar.gz")
 
 mkdir "$WORK/unpacked"
 tar -xzf "$WORK/stack.tar.gz" -C "$WORK/unpacked"
-(cd "$WORK/unpacked/msfs2024" && shasum -a 256 -c --quiet "$CHECKSUMS")
+(cd "$WORK/unpacked/$TOP_DIR" && shasum -a 256 -c --quiet "$CHECKSUMS")
 
 # The archive must hold exactly the pinned files: nothing missing (checked above) and nothing extra.
 expected_names="$(awk 'NF >= 2 && $1 !~ /^#/ {print $2}' "$CHECKSUMS" | sort)"
-actual_names="$(cd "$WORK/unpacked/msfs2024" && find . -type f | sed 's|^\./||' | sort)"
+actual_names="$(cd "$WORK/unpacked/$TOP_DIR" && find . -type f | sed 's|^\./||' | sort)"
 if [[ "$expected_names" != "$actual_names" ]]; then
     echo "error: runner stack archive contents differ from $CHECKSUMS:" >&2
     diff <(printf '%s\n' "$expected_names") <(printf '%s\n' "$actual_names") >&2 || true

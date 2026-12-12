@@ -340,6 +340,12 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
     public let payloads: [FilePayload]
     /// Baseline runtime profile environment variables (loaded by `profile_loader.h` without Steam pasting).
     public let defaultEnv: [String: String]
+    /// Settings compiled into this game's patched binaries as their defaults (e.g. the MSFS 2024 runner
+    /// stack's `d3d12core.dll` and `ntdll.so`). They are documentation and migration data, never
+    /// exported: a saved profile value equal to one is redundant, so `applyRecommended` prunes it once
+    /// the binaries that carry the default are installed. A different value in a profile is an override
+    /// and is kept. A key may not also appear in `defaultEnv`.
+    public let builtInEnv: [String: String]?
     /// Hardware-conditional profile additions evaluated at recommendation time.
     public let hardwareRules: [HardwareProfileRule]
     public let tips: [String]
@@ -373,6 +379,7 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         legacyInstaller: String? = nil,
         payloads: [FilePayload] = [],
         defaultEnv: [String: String] = [:],
+        builtInEnv: [String: String]? = nil,
         hardwareRules: [HardwareProfileRule] = [],
         tips: [String] = [],
         credits: [CreditEntry] = [],
@@ -397,6 +404,7 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         self.legacyInstaller = legacyInstaller
         self.payloads = payloads
         self.defaultEnv = defaultEnv
+        self.builtInEnv = builtInEnv
         self.hardwareRules = hardwareRules
         self.tips = tips
         self.credits = credits
@@ -506,6 +514,14 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
 
         for key in defaultEnv.keys where !GameProfile.isValidEnvKey(key) {
             issues.append("invalid defaultEnv key '\(key)'")
+        }
+        for key in (builtInEnv ?? [:]).keys.sorted() {
+            if !GameProfile.isValidEnvKey(key) {
+                issues.append("invalid builtInEnv key '\(key)'")
+            }
+            if defaultEnv[key] != nil {
+                issues.append("'\(key)' is in both defaultEnv and builtInEnv")
+            }
         }
         for rule in hardwareRules {
             for key in rule.env.keys where !GameProfile.isValidEnvKey(key) {

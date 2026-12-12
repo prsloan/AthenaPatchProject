@@ -547,4 +547,27 @@ final class SteamConfigManagerTests: XCTestCase {
                 .activatesRuntimeHook
         )
     }
+
+    func testCompatToolCommaSeparatedAlternativesAndPreferenceOrder() throws {
+        XCTAssertTrue(SteamConfigManager.matchesPattern("notproton-fex-41428", pattern: "notproton-fex-41428,notproton-fex-41303"))
+        XCTAssertTrue(SteamConfigManager.matchesPattern("notproton-fex-41303", pattern: "notproton-fex-41428,notproton-fex-41303"))
+        XCTAssertFalse(SteamConfigManager.matchesPattern("notproton-fex-49999", pattern: "notproton-fex-41428,notproton-fex-41303"))
+
+        let compatDir = steamRoot.appendingPathComponent("compatibilitytools.d", isDirectory: true)
+        try FileManager.default.createDirectory(at: compatDir.appendingPathComponent("notproton-fex-41303"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: compatDir.appendingPathComponent("notproton-fex-41428"), withIntermediateDirectories: true)
+
+        let rec = CompatToolRecommendation(
+            pattern: "notproton-fex-41428,notproton-fex-41303",
+            label: "NotProton 41428 or 41303",
+            reason: "FEX required"
+        )
+        let mgr = SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { false })
+        // Prefers the first matching alternative (41428) even though 41303 sorts alphabetically before 41428.
+        XCTAssertEqual(mgr.resolveRecommendedTool(for: rec), "notproton-fex-41428")
+
+        // Falls back to 41303 when 41428 is not installed.
+        try FileManager.default.removeItem(at: compatDir.appendingPathComponent("notproton-fex-41428"))
+        XCTAssertEqual(mgr.resolveRecommendedTool(for: rec), "notproton-fex-41303")
+    }
 }

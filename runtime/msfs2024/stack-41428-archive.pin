@@ -1,0 +1,9 @@
+# Pinned prebuilt MSFS 2024 CrossOver 27.0.0.41428 (Wine 11.23) runner overlay archive.
+#
+# The release build (scripts/build-release.sh) downloads this archive when the 41428 overlay has not
+# been staged locally, checks it against the SHA-256 below, and then checks every file inside it
+# against stack-41428-checksums.sha256. A download that does not match is never shipped.
+#
+# To publish a new stack, see "Updating the MSFS 2024 runner stack" in docs/RELEASING.md.
+url=https://github.com/prsloan/AthenaPatchProject/releases/download/msfs2024-stack-4/msfs2024-fex-41428-stack.tar.gz
+sha256=1f39be13ca3ce42b6ebfbf9b9c7a4306b49574e9e7be23aecb795d5cd843834c
