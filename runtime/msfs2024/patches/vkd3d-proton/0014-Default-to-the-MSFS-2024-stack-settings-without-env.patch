@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prsloan <6308309+prsloan@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:45:00 -0800
+Subject: [PATCH] Default to the MSFS 2024 stack's settings without environment
+ variables
+
+This d3d12core.dll is only ever installed into the MSFS 2024 runner clone, and
+it is always flown with the same five settings. Each had to reach the DLL
+through one of the 16 "env" lines a NotProton plugin section may carry, which
+left no room for the launcher's diagnostic switches. They are now the build's
+defaults:
+
+  VKD3D_CONFIG=force_native_fp16,no_staggered_submit
+  VKD3D_DISABLE_EXTENSIONS=VK_KHR_maintenance7
+  VKD3D_FEATURE_LEVEL=12_1
+  VKD3D_SHADER_MODEL=6_7
+  HB_VKD3D_GS_FASTFAIL=1
+
+A variable that is set still wins. VKD3D_CONFIG=none and
+VKD3D_DISABLE_EXTENSIONS=none give stock behaviour, and HB_VKD3D_GS_FASTFAIL=0
+turns the geometry-shader fast-fail off.
+---
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index dfb412f..a593ab0 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -181,12 +181,21 @@ static unsigned int get_spec_version(const VkExtensionProperties *extensions,
+     return 0;
+ }
+ 
++/* MSFS 2024 runner stack: the settings this build is flown with are its defaults, so the launcher
++ * does not have to pass them. A variable set in the environment still wins, whatever its value
++ * (VKD3D_CONFIG=none and VKD3D_DISABLE_EXTENSIONS=none give stock behaviour). */
++static void hb_get_env_var_or_default(const char *name, const char *hb_default, char *value, size_t value_size)
++{
++    if (!vkd3d_get_env_var(name, value, value_size))
++        snprintf(value, value_size, "%s", hb_default);
++}
++
+ static bool is_extension_disabled(const char *extension_name)
+ {
+     char disabled_extensions[VKD3D_PATH_MAX];
+ 
+-    if (!vkd3d_get_env_var("VKD3D_DISABLE_EXTENSIONS", disabled_extensions, sizeof(disabled_extensions)))
+-        return false;
++    hb_get_env_var_or_default("VKD3D_DISABLE_EXTENSIONS", "VK_KHR_maintenance7",
++            disabled_extensions, sizeof(disabled_extensions));
+ 
+     return vkd3d_debug_list_has_member(disabled_extensions, extension_name);
+ }
+@@ -1311,7 +1320,7 @@ static void vkd3d_config_flags_init_once(void)
+ {
+     char config[VKD3D_PATH_MAX];
+ 
+-    vkd3d_get_env_var("VKD3D_CONFIG", config, sizeof(config));
++    hb_get_env_var_or_default("VKD3D_CONFIG", "force_native_fp16,no_staggered_submit", config, sizeof(config));
+     vkd3d_config_flags = vkd3d_parse_debug_options(config, vkd3d_config_options, ARRAY_SIZE(vkd3d_config_options));
+ 
+     if (!(vkd3d_config_flags & VKD3D_CONFIG_FLAG_SKIP_APPLICATION_WORKAROUNDS))
+@@ -9791,8 +9800,7 @@ static void d3d12_device_caps_shader_model_override(struct d3d12_device *device)
+         { "6_8", D3D_SHADER_MODEL_6_8 },
+     };
+ 
+-    if (!vkd3d_get_env_var("VKD3D_SHADER_MODEL", sm_string, sizeof(sm_string)))
+-        return;
++    hb_get_env_var_or_default("VKD3D_SHADER_MODEL", "6_7", sm_string, sizeof(sm_string));
+ 
+     for (i = 0; i < ARRAY_SIZE(shader_models); i++)
+     {
+@@ -10062,8 +10070,7 @@ static void d3d12_device_caps_override(struct d3d12_device *device)
+         { "12_2", D3D_FEATURE_LEVEL_12_2 },
+     };
+ 
+-    if (!vkd3d_get_env_var("VKD3D_FEATURE_LEVEL", fl_string, sizeof(fl_string)))
+-        return;
++    hb_get_env_var_or_default("VKD3D_FEATURE_LEVEL", "12_1", fl_string, sizeof(fl_string));
+ 
+     for (i = 0; i < ARRAY_SIZE(feature_levels); i++)
+     {
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+index 05c40aa..7488a97 100644
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -5662,8 +5662,9 @@ static bool hb_vkd3d_gs_fastfail_enabled(void)
+     static int fastfail = -1;
+     if (fastfail < 0)
+     {
++        /* On unless HB_VKD3D_GS_FASTFAIL=0: the MSFS 2024 stack is always flown with it. */
+         const char *env = getenv("HB_VKD3D_GS_FASTFAIL");
+-        fastfail = env && env[0] == '1';
++        fastfail = !env || env[0] != '0';
+     }
+     return fastfail != 0;
+ }

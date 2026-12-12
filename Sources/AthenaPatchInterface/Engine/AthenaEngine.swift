@@ -185,16 +185,31 @@ public final class AthenaEngine: Sendable {
                 merged[k] = v
                 addedDefaults += 1
             }
-            if addedDefaults > 0 {
+            // The install above succeeded, so the binaries that carry `builtInEnv` as their defaults
+            // are in place: a saved value equal to one is now redundant. An override (any other
+            // value) and a key the recommended profile still sets are kept.
+            var prunedBuiltIns = 0
+            for (k, v) in entry.manifest.builtInEnv ?? [:] where standard.values[k] == nil && merged[k] == v {
+                merged.removeValue(forKey: k)
+                prunedBuiltIns += 1
+            }
+            if addedDefaults > 0 || prunedBuiltIns > 0 {
                 let updatedProfile = GameProfile(appId: appId, values: merged)
                 try profileStore.saveProfile(
                     updatedProfile,
                     headerComment: "Managed by \(AthenaIdentity.productName) for \(entry.manifest.title) on \(hardware.chipBrand) (macOS \(hardware.macOSMajor).\(hardware.macOSMinor))"
                 )
                 try hookManager?.syncGameProfilePluginConf(for: entry.manifest, profile: updatedProfile)
+                var changes: [String] = []
+                if addedDefaults > 0 {
+                    changes.append("added \(addedDefaults) new default setting(s)")
+                }
+                if prunedBuiltIns > 0 {
+                    changes.append("removed \(prunedBuiltIns) setting(s) that are now built into the patched files")
+                }
                 return FixOperationResult(
                     succeeded: true,
-                    message: "\(installResult.message) Preserved custom profile and added \(addedDefaults) new default setting(s)."
+                    message: "\(installResult.message) Preserved custom profile and \(changes.joined(separator: " and "))."
                 )
             }
             try hookManager?.syncGameProfilePluginConf(for: entry.manifest, profile: existing)

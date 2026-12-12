@@ -168,6 +168,11 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
                 errors.append(f"{path.name}: notProtonPlugin must declare at least one patch, env, override, or injectAthenaEngine")
 
     validate_env_map(path, "defaultEnv", data.get("defaultEnv", {}), errors)
+    built_in = data.get("builtInEnv", {})
+    validate_env_map(path, "builtInEnv", built_in, errors)
+    if isinstance(built_in, dict) and isinstance(data.get("defaultEnv", {}), dict):
+        for key in sorted(set(built_in) & set(data.get("defaultEnv", {}))):
+            errors.append(f"{path.name}: '{key}' is in both defaultEnv and builtInEnv")
 
     rules = data.get("hardwareRules", [])
     if not isinstance(rules, list):

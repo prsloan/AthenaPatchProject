@@ -152,6 +152,110 @@ final class AthenaEngineTests: XCTestCase {
         XCTAssertTrue(stockReadiness[0].isAvailable)
     }
 
+    private func builtInEnvGame() -> GameManifest {
+        GameManifest(
+            id: "built-in-env-game",
+            title: "Built-in Env Game",
+            steamAppId: 4242,
+            executable: "Game.exe",
+            supportTier: .playable,
+            graphicsBackend: "test",
+            summary: "A game whose patched file carries some settings as its own defaults.",
+            strategy: .declarative,
+            payloads: [FilePayload(source: "d3d12-fh6.dll", destination: "d3d12.dll")],
+            defaultEnv: ["STILL_NEEDED": "1"],
+            builtInEnv: ["NOW_BUILT_IN": "1", "ALSO_BUILT_IN": "fast", "NEVER_SAVED": "1"]
+        )
+    }
+
+    private func engine(for game: GameManifest, profileStore: ProfileStore) -> AthenaEngine {
+        AthenaEngine(
+            catalog: GameCatalog(manifests: [game]),
+            discovery: StubDiscovery(installed: [
+                InstalledGame(steamAppId: 4242, name: game.title, installDirectory: fh6Dir),
+            ]),
+            profileStore: profileStore,
+            coordinator: InstallCoordinator(strategies: [
+                .declarative: DeclarativeManifestStrategy(runtimeDirectory: runtimeDir),
+            ])
+        )
+    }
+
+    func testApplyRecommendedPrunesSavedSettingsThatAreNowBuiltIntoThePatchedFiles() async throws {
+        let game = builtInEnvGame()
+        try game.validate()
+        let profileStore = ProfileStore(profilesDirectory: profilesDir)
+        // A profile saved by an earlier version, when these were still exported: one at the value the
+        // binaries now default to, one the user changed, and one setting of the user's own.
+        try profileStore.saveProfile(
+            GameProfile(appId: 4242, values: [
+                "STILL_NEEDED": "1",
+                "NOW_BUILT_IN": "1",
+                "ALSO_BUILT_IN": "slow",
+                "USER_EXTRA": "yes",
+            ]),
+            headerComment: nil
+        )
+        let engine = engine(for: game, profileStore: profileStore)
+        let entries = try await engine.loadLibrary(includeUnowned: false)
+
+        let result = try await engine.applyRecommended(for: entries[0])
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertTrue(result.message.contains("removed 1 setting(s) that are now built into the patched files"), result.message)
+        XCTAssertFalse(result.message.contains("new default"), result.message)
+        XCTAssertEqual(try profileStore.loadProfile(for: 4242)?.values, [
+            "STILL_NEEDED": "1",
+            "ALSO_BUILT_IN": "slow",
+            "USER_EXTRA": "yes",
+        ])
+
+        // Nothing left to prune: a second apply leaves the profile as it is.
+        let reloaded = try await engine.loadLibrary(includeUnowned: false)
+        let again = try await engine.applyRecommended(for: reloaded[0])
+        XCTAssertTrue(again.succeeded, again.message)
+        XCTAssertTrue(again.message.contains("Preserved existing .env profile."), again.message)
+
+        // A fresh profile never has the built-in settings.
+        XCTAssertEqual(try engine.resetProfileToDefaults(for: entries[0])?.values, ["STILL_NEEDED": "1"])
+    }
+
+    func testAFailedInstallKeepsSavedSettingsThatTheOldFilesStillNeed() async throws {
+        let game = builtInEnvGame()
+        let profileStore = ProfileStore(profilesDirectory: profilesDir)
+        let saved = ["STILL_NEEDED": "1", "NOW_BUILT_IN": "1"]
+        try profileStore.saveProfile(GameProfile(appId: 4242, values: saved), headerComment: nil)
+        let engine = engine(for: game, profileStore: profileStore)
+        let entries = try await engine.loadLibrary(includeUnowned: false)
+
+        // The new binaries cannot be installed, so the old ones (which do not default it on) stay.
+        try FileManager.default.removeItem(at: runtimeDir.appendingPathComponent("d3d12-fh6.dll"))
+        let result = try await engine.applyRecommended(for: entries[0])
+        XCTAssertFalse(result.succeeded, result.message)
+        XCTAssertEqual(try profileStore.loadProfile(for: 4242)?.values, saved)
+    }
+
+    func testAManifestCannotListASettingAsBothDefaultAndBuiltIn() {
+        let game = GameManifest(
+            id: "contradiction",
+            title: "Contradiction",
+            steamAppId: 4243,
+            executable: "Game.exe",
+            supportTier: .playable,
+            graphicsBackend: "test",
+            summary: "Lists one setting twice.",
+            strategy: .declarative,
+            payloads: [FilePayload(source: "a.dll", destination: "a.dll")],
+            defaultEnv: ["TWICE": "1"],
+            builtInEnv: ["TWICE": "1"]
+        )
+        XCTAssertThrowsError(try game.validate()) { error in
+            XCTAssertEqual(
+                (error as? ManifestValidationError)?.issues,
+                ["'TWICE' is in both defaultEnv and builtInEnv"]
+            )
+        }
+    }
+
     func testPayloadDeploymentStateDetectsBackupsOutdatedAndMissingSource() async throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

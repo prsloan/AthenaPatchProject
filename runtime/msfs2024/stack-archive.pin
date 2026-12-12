@@ -5,5 +5,5 @@
 # stack-checksums.sha256. A download that does not match is never shipped.
 #
 # To publish a new stack, see "Updating the MSFS 2024 runner stack" in docs/RELEASING.md.
-url=https://github.com/prsloan/AthenaPatchProject/releases/download/msfs2024-stack-2/msfs2024-fex-stack.tar.gz
-sha256=31badca92eaa5002923e7428ebf2bfe55c5dbddc61ff9dad1d03d60f8740416b
+url=https://github.com/prsloan/AthenaPatchProject/releases/download/msfs2024-stack-4/msfs2024-fex-stack.tar.gz
+sha256=e459816e5c024fd5838299ce9960a47be1d39cdd2ef2f7c87a63c2da4665c7bc

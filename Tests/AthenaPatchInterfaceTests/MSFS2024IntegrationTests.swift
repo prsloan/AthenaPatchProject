@@ -530,16 +530,57 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertTrue(conf.contains("overrides = d3d12,d3d12core,dxgi,d3d11,d3d10core=n,b;gameoverlayrenderer64,gameoverlayrenderer=d"))
         XCTAssertTrue(conf.contains("env = CX_GRAPHICS_BACKEND=wined3d"))
         XCTAssertTrue(conf.contains("env = DXVK_RELAX_FEATURES=1"))
-        XCTAssertTrue(conf.contains("env = VKD3D_CONFIG=force_native_fp16,no_staggered_submit"))
-        XCTAssertTrue(conf.contains("env = VKD3D_DISABLE_EXTENSIONS=VK_KHR_maintenance7"))
-        XCTAssertTrue(conf.contains("env = VKD3D_FEATURE_LEVEL=12_1"))
-        XCTAssertTrue(conf.contains("env = VKD3D_SHADER_MODEL=6_7"))
-        XCTAssertTrue(conf.contains("env = HB_VKD3D_GS_FASTFAIL=1"))
         XCTAssertTrue(conf.contains("env = HB_FEX_MAPJIT=1"))
-        XCTAssertTrue(conf.contains("env = HB_LOCAL_TIMER=1"))
-        let envLineCount = conf.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("env = ") }.count
-        XCTAssertEqual(envLineCount, 16)
-        XCTAssertLessThanOrEqual(envLineCount, 16)
+        // Seven settings are the stack binaries' own defaults now (vkd3d-proton 0014, Wine 0015/0013),
+        // so the recommended profile no longer spends an `env =` line on any of them.
+        let builtIn = try XCTUnwrap(msfs.builtInEnv)
+        XCTAssertEqual(builtIn, [
+            "VKD3D_CONFIG": "force_native_fp16,no_staggered_submit",
+            "VKD3D_DISABLE_EXTENSIONS": "VK_KHR_maintenance7",
+            "VKD3D_FEATURE_LEVEL": "12_1",
+            "VKD3D_SHADER_MODEL": "6_7",
+            "HB_VKD3D_GS_FASTFAIL": "1",
+            "HB_FAULT_FASTPATH": "1",
+            "HB_LOCAL_TIMER": "1",
+        ])
+        for key in builtIn.keys {
+            XCTAssertNil(msfs.defaultEnv[key], "\(key) is built in and must not also be a default")
+            XCTAssertFalse(conf.contains("env = \(key)="), "\(key) is built in and must not be exported by default")
+            XCTAssertTrue(AthenaHookManager.earlyFEXEnvKeys.contains(key), "an override of \(key) must still reach the DLL early")
+        }
+        // FEX reads HB_FEX_MAPJIT too, so it cannot become a built-in default of ntdll.so alone.
+        XCTAssertEqual(msfs.defaultEnv["HB_FEX_MAPJIT"], "1")
+        XCTAssertNil(builtIn["HB_FEX_MAPJIT"])
+        func envLines(_ conf: String) -> [String] {
+            conf.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("env = ") }.map(String.init)
+        }
+        XCTAssertEqual(envLines(conf).count, 9)
+
+        // Dev Mode diagnostics fit beside the recommended profile.
+        var devValues = msfs.defaultEnv
+        for key in MSFSFlightMode.diagnosticKeys { devValues[key] = "1" }
+        let devConf = AthenaHookManager.renderGameProfileConf(for: msfs, profile: GameProfile(appId: 2537590, values: devValues))
+        XCTAssertTrue(devConf.contains("env = MTL_HUD_ENABLED=1"))
+        XCTAssertTrue(devConf.contains("env = HB_FAULTSTAT=1"))
+        XCTAssertEqual(envLines(devConf).count, 11)
+
+        // A profile saved before the defaults moved into the binaries still exports them (the old
+        // binaries may still be installed), and an override is exported like any other value.
+        var legacyValues = msfs.defaultEnv.merging(builtIn) { current, _ in current }
+        legacyValues["VKD3D_FEATURE_LEVEL"] = "12_2"
+        let legacyConf = AthenaHookManager.renderGameProfileConf(for: msfs, profile: GameProfile(appId: 2537590, values: legacyValues))
+        XCTAssertEqual(envLines(legacyConf).count, 16)
+        XCTAssertTrue(legacyConf.contains("env = VKD3D_CONFIG=force_native_fp16,no_staggered_submit"))
+        XCTAssertTrue(legacyConf.contains("env = VKD3D_FEATURE_LEVEL=12_2"))
+        XCTAssertTrue(legacyConf.contains("env = HB_LOCAL_TIMER=1"))
+
+        // With Dev Mode on as well, the diagnostics win and NotProton's limit of 16 still holds.
+        for key in MSFSFlightMode.diagnosticKeys { legacyValues[key] = "1" }
+        let legacyDevConf = AthenaHookManager.renderGameProfileConf(for: msfs, profile: GameProfile(appId: 2537590, values: legacyValues))
+        XCTAssertEqual(envLines(legacyDevConf).count, 16)
+        XCTAssertTrue(legacyDevConf.contains("env = MTL_HUD_ENABLED=1"))
+        XCTAssertTrue(legacyDevConf.contains("env = HB_FAULTSTAT=1"))
+        XCTAssertTrue(legacyDevConf.contains("env = HB_FEX_VM_FASTPATH=1"))
 
         // Verify MoltenVK default-ON flags were condensed out of defaultEnv and memory rules are wired
         XCTAssertNil(msfs.defaultEnv["HB_MVK_UNTRACKED"])
