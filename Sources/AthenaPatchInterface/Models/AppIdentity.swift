@@ -21,7 +21,23 @@ public enum AthenaIdentity {
     public static let bundleIdentifier = "com.prsloan.athena-patch-client"
     public static let repositorySlug = "prsloan/AthenaPatchProject"
     public static let releasesURL = URL(string: "https://github.com/\(repositorySlug)/releases")!
+    /// Latest-release manifest URL used for update checks (`releases/latest`).
     public static let payloadIndexURL = URL(string: "https://github.com/\(repositorySlug)/releases/latest/download/payloads-manifest.json")!
+
+    /// Version-pinned payload manifest URL for a specific app version (e.g. `v0.3.0`), ensuring
+    /// downloaded payloads match the running app's bundled `games/*.json` manifests and checksums.
+    public static func payloadIndexURL(forVersion version: String = AthenaIdentity.version) -> URL {
+        let tag = version.hasPrefix("v") ? version : "v\(version)"
+        return URL(string: "https://github.com/\(repositorySlug)/releases/download/\(tag)/payloads-manifest.json")!
+    }
+
+    public static func releaseAssetURL(tag: String, fileName: String) -> URL {
+        URL(string: "https://github.com/\(repositorySlug)/releases/download/\(tag)/\(fileName)")!
+    }
+
+    public static func releasePageURL(tag: String) -> URL {
+        URL(string: "https://github.com/\(repositorySlug)/releases/tag/\(tag)")!
+    }
 
     public static func homeDirectory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
         if let override = environment["ATHENA_PATCH_HOME"], !override.isEmpty {

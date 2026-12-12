@@ -24,7 +24,7 @@ mkdir -p "$(dirname "$OUT")"
 "$CC" -shared -O2 -Wall -Wextra \
     -o "$WORK/steam_api64-aot3.dll" \
     "$SRC/athena-aot3-proxy.c" "$SRC/steam_api64.def" \
-    -Wl,--enable-stdcall-fixup \
+    -Wl,--enable-stdcall-fixup -Wl,--no-insert-timestamp \
     -lole32 -luuid -lkernel32 -static-libgcc
 
 mv -f "$WORK/steam_api64-aot3.dll" "$OUT"

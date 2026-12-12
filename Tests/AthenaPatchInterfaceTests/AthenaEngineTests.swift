@@ -343,28 +343,8 @@ final class AthenaEngineTests: XCTestCase {
         XCTAssertEqual(runnerCheck.severity, .ok)
         XCTAssertTrue(runnerCheck.detail.contains("crossover-27.0.0.41303-fex"))
 
-        let nominalThermal = try XCTUnwrap(
-            SystemReadinessChecker(home: fakeHome, thermalStateProvider: { .nominal })
-                .runChecks()
-                .first { $0.id == "thermal" }
-        )
-        XCTAssertEqual(nominalThermal.severity, .ok)
-        XCTAssertEqual(nominalThermal.versionSummary, "Nominal")
-
-        let seriousThermal = try XCTUnwrap(
-            SystemReadinessChecker(home: fakeHome, thermalStateProvider: { .serious })
-                .runChecks()
-                .first { $0.id == "thermal" }
-        )
-        XCTAssertEqual(seriousThermal.severity, .warning)
-        XCTAssertEqual(seriousThermal.versionSummary, "Throttling (Serious)")
-
-        let criticalThermal = try XCTUnwrap(
-            SystemReadinessChecker(home: fakeHome, thermalStateProvider: { .critical })
-                .runChecks()
-                .first { $0.id == "thermal" }
-        )
-        XCTAssertEqual(criticalThermal.severity, .missing)
-        XCTAssertEqual(criticalThermal.versionSummary, "Critical Thermal")
+        // Thermal state was removed from Host System Readiness (non-actionable when idle).
+        XCTAssertNil(checks.first { $0.id == "thermal" })
+        XCTAssertNotNil(checks.first { $0.id == "app-installation" })
     }
 }

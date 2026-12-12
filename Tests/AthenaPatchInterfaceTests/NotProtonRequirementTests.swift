@@ -259,7 +259,7 @@ final class NotProtonRequirementTests: XCTestCase {
     // MARK: - Readiness check
 
     private func readinessCheck(_ fs: InMemoryFileSystem) throws -> ReadinessCheck {
-        let checker = SystemReadinessChecker(fs: fs, home: home, thermalStateProvider: { .nominal })
+        let checker = SystemReadinessChecker(fs: fs, home: home)
         return try XCTUnwrap(checker.runChecks().first { $0.id == "notproton" })
     }
 
