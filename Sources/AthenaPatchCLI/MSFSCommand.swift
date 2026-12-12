@@ -21,6 +21,12 @@ private struct MSFSStatusPayload: Codable {
     let vPilotVersion: String?
     let vPilotRunning: Bool
     let vPilotRunnerAvailable: Bool
+    let fsltlInstalled: Bool
+    let fsltlVersion: String?
+    let beyondATCInstalled: Bool
+    let beyondATCRunning: Bool
+    let beyondATCToolbarInstalled: Bool
+    let beyondATCToolbarVersion: String?
 }
 
 enum MSFSCommand {
@@ -32,6 +38,8 @@ enum MSFSCommand {
       \(AthenaIdentity.cliName) msfs preset <low|medium|high|restore>
       \(AthenaIdentity.cliName) msfs mode <clean|diagnostic>
       \(AthenaIdentity.cliName) msfs log [--json]
+      \(AthenaIdentity.cliName) msfs fsltl <install|remove>
+      \(AthenaIdentity.cliName) msfs beyondatc <install <installer.exe>|toolbar <path>|launch|stop>
       \(AthenaIdentity.cliName) msfs vpilot <install|launch|stop>
     """
 
@@ -68,7 +76,13 @@ enum MSFSCommand {
                     vPilotInstalled: status.vPilot.isInstalled,
                     vPilotVersion: status.vPilot.installedVersion,
                     vPilotRunning: status.vPilot.isRunning,
-                    vPilotRunnerAvailable: status.vPilot.runnerAvailable
+                    vPilotRunnerAvailable: status.vPilot.runnerAvailable,
+                    fsltlInstalled: status.fsltl.isInstalled,
+                    fsltlVersion: status.fsltl.installedVersion,
+                    beyondATCInstalled: status.beyondATC.isInstalled,
+                    beyondATCRunning: status.beyondATC.isRunning,
+                    beyondATCToolbarInstalled: status.beyondATC.hasToolbarInstalled,
+                    beyondATCToolbarVersion: status.beyondATC.toolbarVersion
                 ))
             } else {
                 print("\(entry.manifest.title): \(entry.isOwnedAndInstalled ? "installed" : "not installed")")
@@ -77,6 +91,8 @@ enum MSFSCommand {
                 print("  SimConnect TCP:     \(describe(status.simConnect))\(status.isSimConnectListening ? " (listening)" : "")")
                 print("  Simulated traffic:  \(status.userCfg.exists ? (status.userCfg.simulatedAirTrafficEnabled ? "on" : "off") : "unknown (no UserCfg.opt yet)")")
                 print("  Graphics preset:    \(status.userCfg.currentPreset ?? "unknown")\(status.userCfg.hasBackup ? " (original backed up)" : "")")
+                print("  FSLTL Base Models:  \(describe(status.fsltl))")
+                print("  BeyondATC:          \(describe(status.beyondATC))")
                 print("  vPilot:             \(describe(status.vPilot))")
             }
 
@@ -147,6 +163,57 @@ enum MSFSCommand {
                 print("  Failed pipelines: \(summary.failedPipelineCount)")
             }
 
+        case "fsltl":
+            switch argument {
+            case "install":
+                let state = try await msfs.installFSLTL(for: entry) { step in
+                    print("  \(step)")
+                }
+                print("Installed FSLTL Traffic Base Models \(state.installedVersion ?? "").")
+            case "remove":
+                _ = try msfs.removeFSLTL(for: entry)
+                print("Removed FSLTL Traffic Base Models from MSFS 2024 Community.")
+            default:
+                failUsage()
+            }
+
+        case "beyondatc":
+            let extraPath = positional.dropFirst(2).first
+            switch argument {
+            case "install":
+                guard let installerPath = extraPath else {
+                    fputs("usage: \(AthenaIdentity.cliName) msfs beyondatc install </path/to/BeyondATCInstaller.exe>\n", stderr)
+                    fputs("Download BeyondATCInstaller.exe from \(BeyondATC.downloadURL.absoluteString) first.\n", stderr)
+                    exit(2)
+                }
+                let state = try await msfs.installBeyondATC(
+                    fromInstallerURL: URL(fileURLWithPath: (installerPath as NSString).expandingTildeInPath),
+                    for: entry
+                ) { step in
+                    print("  \(step)")
+                }
+                print("Installed BeyondATC into \(state.prefixPath).")
+            case "toolbar":
+                guard let toolbarPath = extraPath else {
+                    fputs("usage: \(AthenaIdentity.cliName) msfs beyondatc toolbar </path/to/beyondatc-toolbar-or-zip>\n", stderr)
+                    fputs("Download the BeyondATC Toolbar from \(BeyondATC.downloadURL.absoluteString) first.\n", stderr)
+                    exit(2)
+                }
+                let state = try await msfs.installBeyondATCToolbar(
+                    fromURL: URL(fileURLWithPath: (toolbarPath as NSString).expandingTildeInPath),
+                    for: entry
+                )
+                print("Installed BeyondATC Toolbar \(state.toolbarVersion ?? "") into MSFS 2024 Community.")
+            case "launch":
+                try msfs.launchBeyondATC(for: entry)
+                print("Started BeyondATC (-force-d3d11).")
+            case "stop":
+                await msfs.stopBeyondATC()
+                print("Stopped BeyondATC.")
+            default:
+                failUsage()
+            }
+
         case "vpilot":
             switch argument {
             case "install":
@@ -191,6 +258,25 @@ enum MSFSCommand {
         guard state.runnerAvailable else { return "unavailable (no Rosetta Wine runner found)" }
         guard state.isInstalled else { return "not installed" }
         return "\(state.installedVersion ?? "installed")\(state.isRunning ? ", running" : "")"
+    }
+
+    private static func describe(_ state: FSLTLBaseState) -> String {
+        guard state.isInstalled else { return "not installed" }
+        let ver = state.installedVersion.map { "v\($0)" } ?? "installed"
+        return state.hasVMRRules ? "\(ver) (with vPilot .vmr rules)" : ver
+    }
+
+    private static func describe(_ state: BeyondATCState) -> String {
+        guard state.runnerAvailable else { return "unavailable (no Rosetta Wine runner found)" }
+        guard state.isInstalled else {
+            return state.hasToolbarInstalled ? "not installed (toolbar \(state.toolbarVersion ?? "installed"))" : "not installed"
+        }
+        var parts = ["installed"]
+        if state.isRunning { parts.append("running") }
+        if state.hasToolbarInstalled {
+            parts.append("toolbar \(state.toolbarVersion.map { "v\($0)" } ?? "ok")")
+        }
+        return parts.joined(separator: ", ")
     }
 
     private static func printJSON<T: Encodable>(_ value: T) throws {

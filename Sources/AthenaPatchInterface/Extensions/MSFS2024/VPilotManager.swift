@@ -24,6 +24,69 @@ public struct RosettaWineRunner: Equatable, Sendable {
         self.wineLoader = wineLoader
         self.wineServer = wineServer
     }
+
+    /// Finds an installed NotProton CrossOver runner that ships Rosetta 2 `x86_64-unix/wine`.
+    /// Shared by all isolated Rosetta 2 companion-app prefixes (vPilot, BeyondATC, etc.).
+    public static func find(
+        homeDirectory: URL = AthenaIdentity.homeDirectory(),
+        fs: FileSystemReading = LocalFileSystem()
+    ) -> RosettaWineRunner? {
+        let runnersDir = homeDirectory.appendingPathComponent("Library/Application Support/notproton/runners", isDirectory: true)
+        guard fs.directoryExists(at: runnersDir),
+              let entries = try? fs.contentsOfDirectory(at: runnersDir) else {
+            return nil
+        }
+
+        // Prefer crossover-27*-fex (matching MSFS 2024's installed runner), then crossover-26*, then any crossover-*
+        let sorted = entries.sorted { a, b in
+            let an = a.lastPathComponent
+            let bn = b.lastPathComponent
+            let aScore = an.contains("crossover-27") ? 0 : (an.contains("crossover-26") ? 1 : 2)
+            let bScore = bn.contains("crossover-27") ? 0 : (bn.contains("crossover-26") ? 1 : 2)
+            if aScore != bScore { return aScore < bScore }
+            return an > bn
+        }
+
+        for entry in sorted where entry.lastPathComponent.hasPrefix("crossover-") {
+            let cxRoot = entry.appendingPathComponent("CrossOver", isDirectory: true)
+            let wine = cxRoot.appendingPathComponent("lib/wine/x86_64-unix/wine")
+            guard fs.fileExists(at: wine) else { continue }
+            let serverX86 = cxRoot.appendingPathComponent("bin/wineserver-x86")
+            let serverStd = cxRoot.appendingPathComponent("bin/wineserver")
+            let server = fs.fileExists(at: serverX86) ? serverX86 : (fs.fileExists(at: serverStd) ? serverStd : nil)
+            if let server {
+                return RosettaWineRunner(
+                    name: entry.lastPathComponent,
+                    cxRoot: cxRoot,
+                    wineLoader: wine,
+                    wineServer: server
+                )
+            }
+        }
+        return nil
+    }
+
+    /// Base Wine environment for an isolated Rosetta 2 companion prefix, with ephemeral proxy vars stripped.
+    public static func baseWineEnvironment(
+        for runner: RosettaWineRunner,
+        prefix: URL,
+        dllOverrides: String? = nil
+    ) -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
+            env.removeValue(forKey: key)
+        }
+        env["CX_ROOT"] = runner.cxRoot.path
+        env["WINELOADER"] = runner.wineLoader.path
+        env["WINESERVER"] = runner.wineServer.path
+        env["WINEPREFIX"] = prefix.path
+        env["WINEMSYNC"] = "1"
+        env["WINEDEBUG"] = "-all"
+        if let dllOverrides, !dllOverrides.isEmpty {
+            env["WINEDLLOVERRIDES"] = dllOverrides
+        }
+        return env
+    }
 }
 
 /// A vPilot release Athena Patch will install: where its installer and `SimConnect.dll` are downloaded
@@ -583,39 +646,7 @@ public struct VPilotManager: Sendable {
 
     /// Finds an installed NotProton CrossOver runner that ships Rosetta 2 `x86_64-unix/wine`.
     public func findRosettaWineRunner() -> RosettaWineRunner? {
-        let runnersDir = homeDirectory.appendingPathComponent("Library/Application Support/notproton/runners", isDirectory: true)
-        guard fs.directoryExists(at: runnersDir),
-              let entries = try? fs.contentsOfDirectory(at: runnersDir) else {
-            return nil
-        }
-
-        // Prefer crossover-27*-fex (matching MSFS 2024's installed runner), then crossover-26*, then any crossover-*
-        let sorted = entries.sorted { a, b in
-            let an = a.lastPathComponent
-            let bn = b.lastPathComponent
-            let aScore = an.contains("crossover-27") ? 0 : (an.contains("crossover-26") ? 1 : 2)
-            let bScore = bn.contains("crossover-27") ? 0 : (bn.contains("crossover-26") ? 1 : 2)
-            if aScore != bScore { return aScore < bScore }
-            return an > bn
-        }
-
-        for entry in sorted where entry.lastPathComponent.hasPrefix("crossover-") {
-            let cxRoot = entry.appendingPathComponent("CrossOver", isDirectory: true)
-            let wine = cxRoot.appendingPathComponent("lib/wine/x86_64-unix/wine")
-            guard fs.fileExists(at: wine) else { continue }
-            let serverX86 = cxRoot.appendingPathComponent("bin/wineserver-x86")
-            let serverStd = cxRoot.appendingPathComponent("bin/wineserver")
-            let server = fs.fileExists(at: serverX86) ? serverX86 : (fs.fileExists(at: serverStd) ? serverStd : nil)
-            if let server {
-                return RosettaWineRunner(
-                    name: entry.lastPathComponent,
-                    cxRoot: cxRoot,
-                    wineLoader: wine,
-                    wineServer: server
-                )
-            }
-        }
-        return nil
+        RosettaWineRunner.find(homeDirectory: homeDirectory, fs: fs)
     }
 
     public func inspect() -> VPilotState {
@@ -874,19 +905,7 @@ public struct VPilotManager: Sendable {
     }
 
     public static func wineEnvironment(for runner: RosettaWineRunner, prefix: URL) -> [String: String] {
-        var env = ProcessInfo.processInfo.environment
-        // Strip ephemeral proxy variables so vPilot's VATSIM / AFV connections never hit a dead proxy.
-        for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
-            env.removeValue(forKey: key)
-        }
-        env["CX_ROOT"] = runner.cxRoot.path
-        env["WINELOADER"] = runner.wineLoader.path
-        env["WINESERVER"] = runner.wineServer.path
-        env["WINEPREFIX"] = prefix.path
-        env["WINEMSYNC"] = "1"
-        env["WINEDEBUG"] = "-all"
-        env["WINEDLLOVERRIDES"] = "resampledmo=n"
-        return env
+        RosettaWineRunner.baseWineEnvironment(for: runner, prefix: prefix, dllOverrides: "resampledmo=n")
     }
 
     public static func isVPilotRunning() -> Bool {

@@ -21,6 +21,8 @@ final class MSFS2024DetailViewModel {
     /// so it is loaded off the main thread and never from a view body.
     private(set) var runnerStack: RunnerStackInspection?
     var vPilotProgress: String? = nil
+    var fsltlProgress: String? = nil
+    var beyondATCProgress: String? = nil
 
     @ObservationIgnored private weak var host: (any GameExtensionHost)?
     @ObservationIgnored private let service: MSFS2024Service
@@ -35,17 +37,23 @@ final class MSFS2024DetailViewModel {
     var hostMemoryGB: Int { host?.hardware.memoryGB ?? 0 }
 
     var vPilotState: VPilotState { atcStatus.vPilot }
+    var beyondATCState: BeyondATCState { atcStatus.beyondATC }
+    var fsltlState: FSLTLBaseState { atcStatus.fsltl }
     var simConnectState: SimConnectState { atcStatus.simConnect }
     var userCfgState: MSFSUserCfgState { atcStatus.userCfg }
     var simConnectListening: Bool { atcStatus.isSimConnectListening }
 
     private func updateATC(
         vPilot: VPilotState? = nil,
+        beyondATC: BeyondATCState? = nil,
+        fsltl: FSLTLBaseState? = nil,
         simConnect: SimConnectState? = nil,
         userCfg: MSFSUserCfgState? = nil
     ) {
         atcStatus = MSFSATCStatus(
             vPilot: vPilot ?? atcStatus.vPilot,
+            beyondATC: beyondATC ?? atcStatus.beyondATC,
+            fsltl: fsltl ?? atcStatus.fsltl,
             simConnect: simConnect ?? atcStatus.simConnect,
             userCfg: userCfg ?? atcStatus.userCfg,
             isSimConnectListening: atcStatus.isSimConnectListening
@@ -185,6 +193,77 @@ final class MSFS2024DetailViewModel {
             await service.stopVPilot()
             refreshATCStatus(for: entry)
             return "Stopped vPilot cleanly."
+        }
+    }
+
+    // MARK: - FSLTL Traffic Base Models
+
+    func installFSLTL(for entry: LibraryEntry) async {
+        fsltlProgress = "Preparing FSLTL Base Models download..."
+        defer { fsltlProgress = nil }
+        await host?.perform { [self] in
+            let state = try await service.installFSLTL(for: entry) { [weak self] step in
+                Task { @MainActor in self?.fsltlProgress = step }
+            }
+            updateATC(fsltl: state)
+            refreshATCStatus(for: entry)
+            let ver = state.installedVersion.map { "v\($0)" } ?? ""
+            return "Installed FSLTL Traffic Base Models \(ver) into MSFS 2024 Community folder."
+        }
+    }
+
+    func removeFSLTL(for entry: LibraryEntry) async {
+        await host?.perform { [self] in
+            let state = try await runOffMain { [service] in try service.removeFSLTL(for: entry) }
+            updateATC(fsltl: state)
+            refreshATCStatus(for: entry)
+            return "Removed FSLTL Traffic Base Models from MSFS 2024 Community folder."
+        }
+    }
+
+    // MARK: - BeyondATC
+
+    func installBeyondATC(fromInstallerURL installerURL: URL, for entry: LibraryEntry) async {
+        beyondATCProgress = "Preparing BeyondATC installation..."
+        defer { beyondATCProgress = nil }
+        await host?.perform { [self] in
+            let state = try await service.installBeyondATC(fromInstallerURL: installerURL, for: entry) { [weak self] step in
+                Task { @MainActor in self?.beyondATCProgress = step }
+            }
+            updateATC(beyondATC: state)
+            refreshATCStatus(for: entry)
+            return "Installed BeyondATC in an isolated Rosetta 2 Wine prefix with SimConnect TCP wired."
+        }
+    }
+
+    func installBeyondATCToolbar(fromURL sourceURL: URL, for entry: LibraryEntry) async {
+        await host?.perform { [self] in
+            let state = try await service.installBeyondATCToolbar(fromURL: sourceURL, for: entry)
+            updateATC(beyondATC: state)
+            refreshATCStatus(for: entry)
+            let ver = state.toolbarVersion.map { "v\($0) " } ?? ""
+            return "Installed BeyondATC Toolbar \(ver)into MSFS 2024 Community folder."
+        }
+    }
+
+    func launchBeyondATC(for entry: LibraryEntry) async {
+        guard let host else { return }
+        do {
+            try await runOffMain { [service] in try service.launchBeyondATC(for: entry) }
+            host.setStatus("Launched BeyondATC (-force-d3d11). Start a flight in MSFS 2024 and click Fly in BeyondATC.")
+            host.setError(nil)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            refreshATCStatus(for: entry)
+        } catch {
+            host.setError(error.localizedDescription)
+        }
+    }
+
+    func stopBeyondATC(for entry: LibraryEntry) async {
+        await host?.perform { [self] in
+            await service.stopBeyondATC()
+            refreshATCStatus(for: entry)
+            return "Stopped BeyondATC cleanly."
         }
     }
 
