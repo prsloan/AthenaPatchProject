@@ -128,6 +128,10 @@ final class AthenaClientViewModel: GameExtensionHost {
     var crashResultsByGame: [String: GameCrashResult] = [:]
     private var detailSnapshots: [String: GameDetailSnapshot] = [:]
     @ObservationIgnored private var lastFocusRefreshAt: Date?
+    /// When the latest release was last asked about, by the user or automatically.
+    @ObservationIgnored private var lastUpdateCheckAt: Date?
+    /// How stale the last check may get before returning to the app asks again.
+    private static let automaticUpdateCheckInterval: TimeInterval = 6 * 60 * 60
 
     /// Available app update that is still strictly newer than the currently running version.
     var activeAppUpdate: AvailableAppUpdate? {
@@ -244,6 +248,34 @@ final class AthenaClientViewModel: GameExtensionHost {
             selection = .game(first.id)
         }
         await ensureHookInstalledOnLaunch()
+        await reportLastUpdateOutcome()
+        await checkForUpdatesQuietly()
+    }
+
+    /// Says once, at the first launch after an in-app update, whether it took. A failure replaces
+    /// whatever the banner shows: the user was promised a new version and did not get it.
+    private func reportLastUpdateOutcome() async {
+        let outcome = await runOffMain { [services] in services.appSelfUpdater.consumeUpdateOutcome() }
+        switch outcome {
+        case .succeeded(let version):
+            if statusBanner == nil, warningBanner == nil, lastError == nil {
+                statusBanner = "\(AthenaIdentity.clientName) was updated to v\(version)."
+            }
+        case .failed(let targetVersion, _, let reason, let logFilePath):
+            statusBanner = nil
+            warningBanner = "The update to v\(targetVersion) did not complete. \(reason) Details are in \(logFilePath)."
+        case nil:
+            break
+        }
+    }
+
+    /// Asks for the latest release without the busy indicator or any banner of its own: the
+    /// app-update bar and System Readiness show the result. A failure (offline at launch) is
+    /// silent, and leaves the previous report in place.
+    private func checkForUpdatesQuietly() async {
+        lastUpdateCheckAt = Date()
+        guard let report = try? await services.checkForUpdates(entries: entries) else { return }
+        lastUpdateReport = report
     }
 
     /// Installs the Athena runtime hook on launch when NotProton is ready and no hook is installed
@@ -362,6 +394,12 @@ final class AthenaClientViewModel: GameExtensionHost {
         if !isBusy {
             await refreshReadiness()
             await refreshLibrary()
+        }
+        // An app left open for days still learns about a release. `bootstrap()` makes the first
+        // check, so nothing happens here until that one has been started.
+        if let lastCheck = lastUpdateCheckAt,
+           now.timeIntervalSince(lastCheck) >= Self.automaticUpdateCheckInterval {
+            await checkForUpdatesQuietly()
         }
     }
 
@@ -529,6 +567,7 @@ final class AthenaClientViewModel: GameExtensionHost {
 
         busyCount += 1
         defer { busyCount -= 1 }
+        lastUpdateCheckAt = Date()
         do {
             let report = try await services.checkForUpdates(entries: entries)
             lastUpdateReport = report
@@ -625,9 +664,19 @@ final class AthenaClientViewModel: GameExtensionHost {
                 (services.hookManager.needsSourceDownload || shouldRefresh) ? "Downloading the Athena hook…" : nil
             ) {
                 let result = try await services.installOrUpdateHook(refreshFromRelease: shouldRefresh)
+                if remoteHookUpdate {
+                    // The saved report still lists the hook; ask again so it stops offering an
+                    // update that has just been installed.
+                    await checkForUpdatesQuietly()
+                }
                 await refreshReadiness()
                 await refreshAllInstalledSnapshots()
-                return try result.successMessage()
+                let message = try result.successMessage()
+                guard !result.warnings.isEmpty else { return message }
+                statusBanner = nil
+                lastError = nil
+                warningBanner = ([message] + result.warnings).joined(separator: " ")
+                return nil
             }
         }
     }

@@ -239,7 +239,7 @@ struct AthenaPatchCLI {
                         print("  Homebrew: brew upgrade --cask \(AppInstallationInspector.homebrewCaskToken)")
                     }
                     if !report.updates.isEmpty {
-                        print("Payload updates available in \(report.releaseTag):")
+                        print("Payload updates available in \(report.updates.first?.releaseTag ?? report.releaseTag):")
                         for u in report.updates {
                             let cur = u.installedSha256Prefix ?? "none"
                             print("  - \(u.targetTitle) (\(u.fileName)): \(cur) -> \(u.latestSha256Prefix)")

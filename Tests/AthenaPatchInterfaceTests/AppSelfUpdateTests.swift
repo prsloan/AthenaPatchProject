@@ -53,6 +53,38 @@ private final class RecordingProcessRunner: ProcessRunning, @unchecked Sendable 
     }
 }
 
+/// Runs every program for real except `codesign`, whose arguments it records and whose verdict
+/// the test chooses.
+private final class CodesignStubRunner: ProcessRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [[String]] = []
+    let codesignExitCode: Int32
+    private let system = SystemProcessRunner()
+
+    init(codesignExitCode: Int32 = 0) {
+        self.codesignExitCode = codesignExitCode
+    }
+
+    var codesignInvocations: [[String]] {
+        lock.withLock { recorded }
+    }
+
+    func run(executable: String, arguments: [String], environment: [String: String]) async -> ProcessResult {
+        guard executable == "/usr/bin/codesign" else {
+            return await system.run(executable: executable, arguments: arguments, environment: environment)
+        }
+        lock.withLock { recorded.append(arguments) }
+        return ProcessResult(exitCode: codesignExitCode, output: codesignExitCode == 0 ? "" : "test-requirement: code failed to satisfy specified code requirement(s)")
+    }
+
+    func launchDetached(
+        executable: String,
+        arguments: [String],
+        environment: [String: String],
+        currentDirectory: URL?
+    ) throws {}
+}
+
 final class AppSelfUpdateTests: XCTestCase {
     private var tempRoot: URL!
     private var fakeHome: URL!
@@ -365,7 +397,7 @@ final class AppSelfUpdateTests: XCTestCase {
         XCTAssertTrue(script.contains("kill -0 4242"))
         XCTAssertTrue(script.contains("upgrade --cask"))
         XCTAssertTrue(script.contains(AppInstallationInspector.homebrewCaskToken))
-        XCTAssertTrue(script.contains("/usr/bin/open -n"))
+        XCTAssertTrue(script.contains("'/usr/bin/open' -n"))
     }
 
     func testSelfUpdaterVerifiesDirectZipAndGeneratesAtomicSwapScript() async throws {
@@ -427,7 +459,7 @@ final class AppSelfUpdateTests: XCTestCase {
         let script = try String(contentsOfFile: plan.helperScriptPath, encoding: .utf8)
         XCTAssertTrue(script.contains("kill -0 9999"))
         XCTAssertTrue(script.contains(".athena-old.$$"))
-        XCTAssertTrue(script.contains("/usr/bin/open -n"))
+        XCTAssertTrue(script.contains("'/usr/bin/open' -n"))
 
         // Tampered SHA-256 must be rejected before extraction.
         let badUpdate = AvailableAppUpdate(
@@ -497,5 +529,357 @@ final class AppSelfUpdateTests: XCTestCase {
         XCTAssertTrue(cleanupRes.succeeded)
         XCTAssertEqual(runner.invocations.first?.executable, "/usr/sbin/diskutil")
         XCTAssertEqual(runner.invocations.first?.arguments, ["eject", "/Volumes/Athena Patch Client"])
+    }
+
+    // MARK: - Helper scripts, run for real
+
+    /// A PID above macOS's maximum, so the helpers' wait loop ends at once.
+    private static let exitedPID: Int32 = 999_999
+
+    private var relaunchMarker: URL { tempRoot.appendingPathComponent("relaunched.txt") }
+
+    /// Stands in for `/usr/bin/open`: records its arguments instead of opening anything.
+    private func makeRelaunchStub() throws -> String {
+        let stub = tempRoot.appendingPathComponent("open-stub.sh")
+        try Data("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '\(relaunchMarker.path)'\n".utf8).write(to: stub)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: stub.path)
+        return stub.path
+    }
+
+    private func update(to version: String, archive: PayloadArtifact? = nil) -> AvailableAppUpdate {
+        AvailableAppUpdate(
+            currentVersion: "0.2.3",
+            latestVersion: version,
+            releaseTag: "v\(version)",
+            releaseURL: "https://github.com/prsloan/AthenaPatchProject/releases/tag/v\(version)",
+            archive: archive
+        )
+    }
+
+    /// v0.2.3 installed as a direct bundle, with a real v0.3.0 zip on offer.
+    private func makeDirectSwapFixture(
+        processRunner: ProcessRunning = SystemProcessRunner(),
+        verifyCodeSignature: Bool = false,
+        runningTeamIdentifier: @escaping @Sendable () -> String? = { nil }
+    ) async throws -> (updater: AppSelfUpdater, update: AvailableAppUpdate, installedApp: URL, launcher: RecordingDetachedLauncher) {
+        let newApp = tempRoot.appendingPathComponent("release-build/\(AppInstallationInspector.appBundleName)", isDirectory: true)
+        try createFakeAppBundle(at: newApp, version: "0.3.0")
+        let zipPath = tempRoot.appendingPathComponent("AthenaPatchClient-v0.3.0.zip")
+        let zipped = await SystemProcessRunner().run(
+            executable: "/usr/bin/ditto",
+            arguments: ["-c", "-k", "--keepParent", newApp.path, zipPath.path],
+            environment: [:]
+        )
+        XCTAssertEqual(zipped.exitCode, 0, zipped.output)
+        let zipData = try Data(contentsOf: zipPath)
+
+        let installedApp = fakeAppsDir.appendingPathComponent(AppInstallationInspector.appBundleName, isDirectory: true)
+        try createFakeAppBundle(at: installedApp, version: "0.2.3")
+
+        let zipURL = "https://example.test/AthenaPatchClient-v0.3.0.zip"
+        let http = StubHTTPFetcher(responses: [zipURL: zipData])
+        let inspector = AppInstallationInspector(
+            home: fakeHome,
+            runningBundleURL: installedApp,
+            runningVersion: "0.2.3",
+            systemApplicationsDirectory: fakeAppsDir,
+            volumesDirectory: fakeVolumesDir,
+            caskroomDirectories: [fakeCaskroomDir],
+            homebrewBinaries: []
+        )
+        let launcher = RecordingDetachedLauncher()
+        let updater = AppSelfUpdater(
+            home: fakeHome,
+            payloadRepository: PayloadRepository(
+                cacheDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true),
+                http: http
+            ),
+            inspector: inspector,
+            http: http,
+            processRunner: processRunner,
+            detachedLauncher: launcher,
+            verifyCodeSignature: verifyCodeSignature,
+            runningTeamIdentifier: runningTeamIdentifier,
+            relaunchExecutable: try makeRelaunchStub()
+        )
+        let archive = PayloadArtifact(
+            fileName: "AthenaPatchClient-v0.3.0.zip",
+            url: zipURL,
+            sha256: PayloadRepository.sha256Hex(of: zipData)
+        )
+        return (updater, update(to: "0.3.0", archive: archive), installedApp, launcher)
+    }
+
+    private func runHelper(_ plan: AppSelfUpdatePlan) async -> ProcessResult {
+        await SystemProcessRunner().run(executable: "/bin/sh", arguments: [plan.helperScriptPath], environment: [:])
+    }
+
+    private func installedVersion(of app: URL) -> String? {
+        AppInstallationInspector(home: fakeHome).readBundleVersion(at: app)
+    }
+
+    func testDirectSwapHelperInstallsTheNewBundleAndReportsSuccess() async throws {
+        let (updater, update, installedApp, _) = try await makeDirectSwapFixture()
+        let plan = try await updater.scheduleUpdate(to: update, currentPID: Self.exitedPID)
+
+        let run = await runHelper(plan)
+        XCTAssertEqual(run.exitCode, 0, run.output)
+        XCTAssertEqual(installedVersion(of: installedApp), "0.3.0")
+        XCTAssertEqual(
+            try String(contentsOf: relaunchMarker, encoding: .utf8),
+            "-n \(installedApp.path)\n"
+        )
+        // Nothing is left beside the installed app, and the helper cleaned up after itself.
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fakeAppsDir.path), [AppInstallationInspector.appBundleName])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: plan.helperScriptPath))
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: updater.updatesDirectory.path).sorted(),
+            ["pending-update.json", "update-result.txt"]
+        )
+
+        XCTAssertEqual(updater.consumeUpdateOutcome(runningVersion: "0.3.0"), .succeeded(version: "0.3.0"))
+        XCTAssertNil(updater.consumeUpdateOutcome(runningVersion: "0.3.0"), "An outcome is reported once")
+    }
+
+    func testDirectSwapHelperReopensTheInstalledAppWhenItCannotBeReplaced() async throws {
+        let (updater, update, installedApp, _) = try await makeDirectSwapFixture()
+        let plan = try await updater.scheduleUpdate(to: update, currentPID: Self.exitedPID)
+
+        // The folder becomes read-only between the in-app check and the helper running, which is
+        // also what a macOS App Management refusal looks like to `mv`.
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o555)], ofItemAtPath: fakeAppsDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: fakeAppsDir.path)
+        }
+
+        let run = await runHelper(plan)
+        XCTAssertEqual(run.exitCode, 1, run.output)
+        XCTAssertEqual(installedVersion(of: installedApp), "0.2.3")
+        XCTAssertEqual(
+            try String(contentsOf: relaunchMarker, encoding: .utf8),
+            "-n \(installedApp.path)\n",
+            "The installed version must be reopened when the swap fails"
+        )
+
+        guard case .failed(let target, let method, let reason, let logPath) = updater.consumeUpdateOutcome(runningVersion: "0.2.3") else {
+            return XCTFail("Expected a failed outcome")
+        }
+        XCTAssertEqual(target, "0.3.0")
+        XCTAssertEqual(method, .directArchiveSwap)
+        XCTAssertTrue(reason.contains("did not allow"), reason)
+        XCTAssertEqual(logPath, updater.updateLogURL.path)
+        XCTAssertTrue(try String(contentsOf: updater.updateLogURL, encoding: .utf8).contains("Failed to move existing app bundle aside"))
+    }
+
+    func testDirectSwapIsRefusedWhileTheAppIsStillOpenWhenItsFolderIsNotWritable() async throws {
+        let (updater, update, _, launcher) = try await makeDirectSwapFixture()
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o555)], ofItemAtPath: fakeAppsDir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: fakeAppsDir.path)
+        }
+
+        do {
+            _ = try await updater.scheduleUpdate(to: update, currentPID: Self.exitedPID)
+            XCTFail("Expected the update to be refused")
+        } catch let error as AppSelfUpdateError {
+            XCTAssertEqual(error, .destinationNotWritable(directory: fakeAppsDir.path))
+        }
+        XCTAssertTrue(launcher.launches.isEmpty)
+        XCTAssertNil(updater.consumeUpdateOutcome(runningVersion: "0.2.3"))
+    }
+
+    func testOutcomeWaitsForAHelperThatMayStillBeRunning() async throws {
+        let (updater, update, _, _) = try await makeDirectSwapFixture()
+        _ = try await updater.scheduleUpdate(to: update, currentPID: Self.exitedPID)
+
+        // The user reopened the old version while the helper is still working: say nothing yet.
+        XCTAssertNil(updater.consumeUpdateOutcome(runningVersion: "0.2.3"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: updater.pendingUpdateURL.path))
+
+        let later = Date().addingTimeInterval(AppSelfUpdater.helperGracePeriod + 60)
+        guard case .failed(_, _, let reason, _) = updater.consumeUpdateOutcome(runningVersion: "0.2.3", now: later) else {
+            return XCTFail("Expected a failed outcome once the helper is overdue")
+        }
+        XCTAssertTrue(reason.contains("never finished"), reason)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: updater.pendingUpdateURL.path))
+    }
+
+    /// A cask install whose `brew` is `brewScript`.
+    private func makeHomebrewFixture(brewScript: String) throws -> (updater: AppSelfUpdater, installedApp: URL) {
+        let installedApp = fakeAppsDir.appendingPathComponent(AppInstallationInspector.appBundleName, isDirectory: true)
+        try createFakeAppBundle(at: installedApp, version: "0.2.3")
+        try FileManager.default.createDirectory(
+            at: fakeCaskroomDir.appendingPathComponent("athena-patch-client/0.2.3", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createDirectory(at: fakeBrewBin.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(brewScript.utf8).write(to: fakeBrewBin)
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: fakeBrewBin.path)
+
+        let inspector = AppInstallationInspector(
+            home: fakeHome,
+            runningBundleURL: installedApp,
+            runningVersion: "0.2.3",
+            systemApplicationsDirectory: fakeAppsDir,
+            volumesDirectory: fakeVolumesDir,
+            caskroomDirectories: [fakeCaskroomDir],
+            homebrewBinaries: [fakeBrewBin]
+        )
+        let updater = AppSelfUpdater(
+            home: fakeHome,
+            payloadRepository: PayloadRepository(cacheDirectory: tempRoot.appendingPathComponent("cache", isDirectory: true)),
+            inspector: inspector,
+            detachedLauncher: RecordingDetachedLauncher(),
+            relaunchExecutable: try makeRelaunchStub()
+        )
+        return (updater, installedApp)
+    }
+
+    func testHomebrewHelperThatUpgradesNothingIsReportedAsAFailedUpdate() async throws {
+        // `brew upgrade` exits 0 without installing anything, as it does before the tap lists the release.
+        let (updater, installedApp) = try makeHomebrewFixture(brewScript: "#!/bin/sh\nexit 0\n")
+        let plan = try await updater.scheduleUpdate(to: update(to: "0.3.0"), currentPID: Self.exitedPID)
+
+        let run = await runHelper(plan)
+        XCTAssertEqual(run.exitCode, 0, run.output)
+        XCTAssertEqual(try String(contentsOf: relaunchMarker, encoding: .utf8), "-n \(installedApp.path)\n")
+
+        guard case .failed(let target, let method, let reason, _) = updater.consumeUpdateOutcome(runningVersion: "0.2.3") else {
+            return XCTFail("Expected a failed outcome: the version did not change")
+        }
+        XCTAssertEqual(target, "0.3.0")
+        XCTAssertEqual(method, .homebrewCask)
+        XCTAssertTrue(reason.contains("tap may not list"), reason)
+    }
+
+    func testHomebrewHelperReportsBrewsExitStatusAndStillReopensTheApp() async throws {
+        let brew = "#!/bin/sh\nif [ \"$1\" = upgrade ]; then echo 'Error: cask is broken'; exit 3; fi\nexit 0\n"
+        let (updater, installedApp) = try makeHomebrewFixture(brewScript: brew)
+        let plan = try await updater.scheduleUpdate(to: update(to: "0.3.0"), currentPID: Self.exitedPID)
+
+        let run = await runHelper(plan)
+        XCTAssertEqual(run.exitCode, 3, run.output)
+        XCTAssertEqual(try String(contentsOf: relaunchMarker, encoding: .utf8), "-n \(installedApp.path)\n")
+
+        guard case .failed(_, _, let reason, let logPath) = updater.consumeUpdateOutcome(runningVersion: "0.2.3") else {
+            return XCTFail("Expected a failed outcome")
+        }
+        XCTAssertTrue(reason.contains("exit status 3"), reason)
+        XCTAssertTrue(try String(contentsOfFile: logPath, encoding: .utf8).contains("Error: cask is broken"))
+    }
+
+    // MARK: - Signer pinning
+
+    func testUpdateSignatureMustComeFromTheRunningAppsTeam() async throws {
+        let runner = CodesignStubRunner()
+        let (updater, update, _, launcher) = try await makeDirectSwapFixture(
+            processRunner: runner,
+            verifyCodeSignature: true,
+            runningTeamIdentifier: { "ABCDE12345" }
+        )
+        _ = try await updater.scheduleUpdate(to: update, currentPID: Self.exitedPID)
+
+        let requirement = "=anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\""
+        // The bundle and the embedded CLI are both checked against the same signer.
+        XCTAssertEqual(runner.codesignInvocations.count, 2)
+        for arguments in runner.codesignInvocations {
+            XCTAssertEqual(Array(arguments.dropLast()), ["--verify", "--strict", "-R", requirement])
+        }
+        XCTAssertEqual(launcher.launches.count, 1)
+    }
+
+    func testUpdateFromAnotherSignerIsRejectedBeforeAnythingIsScheduled() async throws {
+        let (updater, update, _, launcher) = try await makeDirectSwapFixture(
+            processRunner: CodesignStubRunner(codesignExitCode: 3),
+            verifyCodeSignature: true,
+            runningTeamIdentifier: { "ABCDE12345" }
+        )
+        do {
+            _ = try await updater.scheduleUpdate(to: update, currentPID: Self.exitedPID)
+            XCTFail("Expected the signature check to reject the update")
+        } catch let error as AppSelfUpdateError {
+            guard case .bundleVerificationFailed = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+        XCTAssertTrue(launcher.launches.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: updater.pendingUpdateURL.path))
+    }
+
+    func testAnAdHocSignedBuildVerifiesWithoutASignerRequirement() async throws {
+        let runner = CodesignStubRunner()
+        let (updater, update, _, _) = try await makeDirectSwapFixture(
+            processRunner: runner,
+            verifyCodeSignature: true,
+            runningTeamIdentifier: { nil }
+        )
+        _ = try await updater.scheduleUpdate(to: update, currentPID: Self.exitedPID)
+        XCTAssertFalse(runner.codesignInvocations.isEmpty)
+        for arguments in runner.codesignInvocations {
+            XCTAssertEqual(Array(arguments.dropLast()), ["--verify", "--strict"])
+        }
+    }
+
+    func testSigningRequirementRejectsAnythingThatIsNotATeamIdentifier() {
+        XCTAssertEqual(
+            AppSelfUpdater.signingRequirement(teamIdentifier: "ABCDE12345"),
+            "anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\""
+        )
+        XCTAssertNil(AppSelfUpdater.signingRequirement(teamIdentifier: ""))
+        XCTAssertNil(AppSelfUpdater.signingRequirement(teamIdentifier: "ABC\" or anchor apple"))
+    }
+
+    // MARK: - Payload updates while an app update is pending
+
+    func testPayloadUpdatesAreComparedWithTheRunningVersionsReleaseWhileAnAppUpdateIsPending() async throws {
+        let cacheDir = tempRoot.appendingPathComponent("cache", isDirectory: true)
+        let latestURL = URL(string: "https://example.test/releases/latest/payloads-manifest.json")!
+        let versionedURL = URL(string: "https://example.test/releases/v0.2.3/payloads-manifest.json")!
+        let v023Hook = Data("V023-HOOK".utf8)
+        let v030Hook = Data("V030-HOOK".utf8)
+        func index(_ version: String, hook: Data) -> PayloadIndex {
+            PayloadIndex(
+                version: version,
+                releaseTag: "v\(version)",
+                artifacts: [
+                    AthenaHookManager.dylibName: PayloadArtifact(
+                        fileName: AthenaHookManager.dylibName,
+                        url: "https://example.test/v\(version)/\(AthenaHookManager.dylibName)",
+                        sha256: PayloadRepository.sha256Hex(of: hook)
+                    ),
+                ]
+            )
+        }
+        let repo = PayloadRepository(
+            cacheDirectory: cacheDir,
+            indexURL: latestURL,
+            payloadIndexURL: versionedURL,
+            currentAppVersion: "0.2.3",
+            http: StubHTTPFetcher(responses: [
+                versionedURL.absoluteString: try JSONEncoder().encode(index("0.2.3", hook: v023Hook)),
+                latestURL.absoluteString: try JSONEncoder().encode(index("0.3.0", hook: v030Hook)),
+            ])
+        )
+        let hookManager = AthenaHookManager(
+            runtimeBuildDirectory: tempRoot.appendingPathComponent("empty-build", isDirectory: true),
+            fallbackCacheDirectory: cacheDir,
+            home: fakeHome
+        )
+        try FileManager.default.createDirectory(at: hookManager.pluginsDirectory, withIntermediateDirectories: true)
+
+        // The installed hook is the one this app version ships: v0.3.0's hook is not on offer
+        // until the app itself is updated, so it must not be listed.
+        try v023Hook.write(to: hookManager.installedDylibURL)
+        let current = try await repo.checkUpdates(entries: [], hookManager: hookManager)
+        XCTAssertEqual(current.appUpdate?.latestVersion, "0.3.0")
+        XCTAssertEqual(current.updates, [])
+
+        // An installed hook older than this app version's own release is still reported, and
+        // names the release it can actually be downloaded from.
+        try Data("ANCIENT-HOOK".utf8).write(to: hookManager.installedDylibURL)
+        let stale = try await repo.checkUpdates(entries: [], hookManager: hookManager)
+        XCTAssertEqual(stale.updates.map(\.targetId), ["athena-engine-hook"])
+        XCTAssertEqual(stale.updates.first?.releaseTag, "v0.2.3")
+        XCTAssertEqual(stale.updates.first?.latestSha256Prefix, String(PayloadRepository.sha256Hex(of: v023Hook).prefix(8)))
     }
 }

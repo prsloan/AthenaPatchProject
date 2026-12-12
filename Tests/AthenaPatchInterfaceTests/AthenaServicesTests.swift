@@ -1047,6 +1047,48 @@ final class AthenaServicesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: installed), Data("OLDER-RELEASE-BUILD".utf8))
     }
 
+    /// A hook with an older build installed and a different build in the download cache.
+    private func servicesWithCachedHookUpdate(
+        http: RecordingHTTPFetcher
+    ) throws -> (services: AthenaServices, installed: URL) {
+        let home = try makeDirectory("home")
+        let notProton = try makeNotProton(in: home, version: "1.3.0")
+        let plugins = notProton.appendingPathComponent("plugins", isDirectory: true)
+        try FileManager.default.createDirectory(at: plugins, withIntermediateDirectories: true)
+        let services = try services(catalog: [], home: home, http: http)
+        let installed = plugins.appendingPathComponent(AthenaHookManager.dylibName)
+        try Data("INSTALLED-HOOK".utf8).write(to: installed)
+        try Data(AthenaHookManager.renderPluginConf().utf8)
+            .write(to: plugins.appendingPathComponent(AthenaHookManager.confName))
+        try Data("CACHED-HOOK".utf8)
+            .write(to: services.locations.payloadCacheDirectory.appendingPathComponent(AthenaHookManager.dylibName))
+        return (services, installed)
+    }
+
+    func testRefreshingTheHookFallsBackToTheCopyOnThisMacWhenTheReleaseIsUnreachable() async throws {
+        // Every request fails, as it does offline.
+        let http = RecordingHTTPFetcher()
+        let (services, installed) = try servicesWithCachedHookUpdate(http: http)
+
+        let result = try await services.installOrUpdateHook(refreshFromRelease: true)
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertEqual(try Data(contentsOf: installed), Data("CACHED-HOOK".utf8))
+        XCTAssertFalse(http.requestedURLs.isEmpty, "The release should have been asked first")
+        XCTAssertEqual(result.warnings.count, 1)
+        XCTAssertTrue(result.warnings[0].contains("copy already on this Mac"), result.warnings[0])
+    }
+
+    func testRefreshingTheHookInstallsTheReleaseBuildWhenItCanBeReached() async throws {
+        let releaseHook = Data("RELEASE-HOOK".utf8)
+        let http = RecordingHTTPFetcher(responses: try releaseResponses([AthenaHookManager.dylibName: releaseHook]))
+        let (services, installed) = try servicesWithCachedHookUpdate(http: http)
+
+        let result = try await services.installOrUpdateHook(refreshFromRelease: true)
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertEqual(try Data(contentsOf: installed), releaseHook)
+        XCTAssertEqual(result.warnings, [])
+    }
+
     func testOutdatedNotProtonIsReportedEvenWithAHookFileInPlace() async throws {
         let home = try makeDirectory("home")
         let gameDir = try makeDirectory("game")

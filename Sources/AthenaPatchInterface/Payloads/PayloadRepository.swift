@@ -590,8 +590,13 @@ public struct PayloadRepository: Sendable {
         return results
     }
 
-    /// Compares the running app version, locally deployed game payloads, and the installed
-    /// NotProton engine hook against the latest remote release index to report available updates.
+    /// Compares the running app version against the latest release, and the locally deployed game
+    /// payloads and installed NotProton engine hook against the manifest this app version downloads
+    /// from, to report available updates.
+    ///
+    /// The two manifests differ only while an app update is pending. Payloads are then compared
+    /// with the running version's own release, because that is all `syncPayloads` will fetch:
+    /// listing the newer release's payloads would offer updates this app cannot install.
     public func checkUpdates(
         entries: [LibraryEntry],
         hookManager: AthenaHookManager,
@@ -610,6 +615,15 @@ public struct PayloadRepository: Sendable {
             )
         } else {
             appUpdate = nil
+        }
+
+        let payloadIndex: PayloadIndex
+        if appUpdate != nil, payloadIndexURL != indexURL {
+            // The app update is still worth reporting when this second fetch fails.
+            payloadIndex = (try? await fetchPayloadIndex())
+                ?? PayloadIndex(version: runningVersion, releaseTag: index.releaseTag, artifacts: [:])
+        } else {
+            payloadIndex = index
         }
 
         var updates: [AvailableUpdateItem] = []
@@ -636,7 +650,7 @@ public struct PayloadRepository: Sendable {
                 payloadsToCheck = entry.manifest.allPayloads
             }
             for payload in payloadsToCheck {
-                guard let artifact = index.artifacts[payload.source] else { continue }
+                guard let artifact = payloadIndex.artifacts[payload.source] else { continue }
                 guard let dst = RunnerStackStrategy.destinationURL(
                     for: payload,
                     manifest: entry.manifest,
@@ -654,14 +668,14 @@ public struct PayloadRepository: Sendable {
                         fileName: payload.source,
                         installedSha256Prefix: String(installedHash.prefix(8)),
                         latestSha256Prefix: String(artifact.sha256.prefix(8)),
-                        releaseTag: index.releaseTag
+                        releaseTag: payloadIndex.releaseTag
                     ))
                 }
             }
         }
 
         // 2. Check installed NotProton Athena engine hook
-        if let hookArtifact = index.artifacts[AthenaHookManager.dylibName] {
+        if let hookArtifact = payloadIndex.artifacts[AthenaHookManager.dylibName] {
             let hookURL = hookManager.installedDylibURL
             if fs.fileExists(at: hookURL),
                let installedHash = try? fs.sha256Hex(at: hookURL),
@@ -672,7 +686,7 @@ public struct PayloadRepository: Sendable {
                     fileName: AthenaHookManager.dylibName,
                     installedSha256Prefix: String(installedHash.prefix(8)),
                     latestSha256Prefix: String(hookArtifact.sha256.prefix(8)),
-                    releaseTag: index.releaseTag
+                    releaseTag: payloadIndex.releaseTag
                 ))
             }
         }

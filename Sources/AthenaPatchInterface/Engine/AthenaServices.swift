@@ -470,8 +470,12 @@ public struct AthenaServices: Sendable {
     ///
     /// Nothing is downloaded when NotProton could not load the hook anyway; the result then
     /// explains what is wrong with NotProton.
+    ///
+    /// A refresh is best effort: when a copy of the hook is already on this Mac and the release
+    /// cannot be reached, that copy is installed and the result carries a warning saying so.
     public func installOrUpdateHook(refreshFromRelease: Bool = false) async throws -> FixOperationResult {
         var fetched: [PayloadSyncItem] = []
+        var refreshWarnings: [String] = []
         let hasLocalDevHook = FileManager.default.fileExists(
             atPath: locations.runtimeBuildDirectory.appendingPathComponent(AthenaHookManager.dylibName).path
         )
@@ -483,15 +487,27 @@ public struct AthenaServices: Sendable {
         default:
             notProtonReady = true
         }
-        let shouldSync = hookManager.needsSourceDownload
-            || (refreshFromRelease && !hasLocalDevHook && notProtonReady)
-        if shouldSync {
-            let names = [AthenaHookManager.dylibName]
+        let names = [AthenaHookManager.dylibName]
+        if hookManager.needsSourceDownload {
             fetched = try await fetchMissing(subject: "The Athena hook", names: names) {
                 try await payloadRepository.syncPayloads(names: names)
             }
+        } else if refreshFromRelease && !hasLocalDevHook && notProtonReady {
+            do {
+                fetched = try await payloadRepository.syncPayloads(names: names).filter { $0.action == .downloaded }
+            } catch {
+                refreshWarnings.append(
+                    "The release could not be checked for a newer hook (\(error.localizedDescription)), so the copy already on this Mac was used."
+                )
+            }
         }
-        return Self.prefixing(try hookManager.installOrUpdate(), withDownloadsFrom: fetched)
+        let result = Self.prefixing(try hookManager.installOrUpdate(), withDownloadsFrom: fetched)
+        guard !refreshWarnings.isEmpty else { return result }
+        return FixOperationResult(
+            succeeded: result.succeeded,
+            message: result.message,
+            warnings: result.warnings + refreshWarnings
+        )
     }
 
     /// Runs `download` for `names` and turns its failures into errors that say who needed what.
