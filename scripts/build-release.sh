@@ -358,6 +358,16 @@ manifest = {
     "generatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "artifacts": artifacts,
 }
+app_zip_name = f"AthenaPatchClient-{tag}.zip"
+app_zip_path = out / app_zip_name
+if app_zip_path.is_file():
+    app_zip_data = app_zip_path.read_bytes()
+    manifest["clientApp"] = {
+        "fileName": app_zip_name,
+        "url": f"https://github.com/{repo}/releases/download/{tag}/{app_zip_name}",
+        "sha256": hashlib.sha256(app_zip_data).hexdigest(),
+        "sizeBytes": len(app_zip_data),
+    }
 (out / "payloads-manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 checksum_lines = []

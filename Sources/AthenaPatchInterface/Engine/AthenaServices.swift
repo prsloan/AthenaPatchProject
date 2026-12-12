@@ -54,6 +54,7 @@ public struct AthenaLocations: Equatable, Sendable {
     public static func resolveRoot(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         bundleResourceURL: URL? = Bundle.main.resourceURL,
+        executableURL: URL? = Bundle.main.executableURL,
         currentDirectory: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true),
         sharedDataDirectories: [URL] = AthenaLocations.homebrewShareDirectories,
         fs: FileSystemReading = LocalFileSystem()
@@ -63,6 +64,18 @@ public struct AthenaLocations: Equatable, Sendable {
         }
         var candidates: [URL] = []
         if let bundleResourceURL { candidates.append(bundleResourceURL) }
+        // When `athena-patch` inside `Athena Patch Client.app/Contents/MacOS/` is invoked via a
+        // symlink (e.g. `/opt/homebrew/bin/athena-patch`), `Bundle.main.resourceURL` may point to
+        // the symlink directory rather than the real `.app/Contents/Resources`. Resolve symlinks
+        // so the CLI always reads the exact `games/` shipped inside its parent app bundle.
+        if let executableURL {
+            let realExec = executableURL.resolvingSymlinksInPath()
+            let macOSDir = realExec.deletingLastPathComponent()
+            if macOSDir.lastPathComponent == "MacOS" {
+                let contentsDir = macOSDir.deletingLastPathComponent()
+                candidates.append(contentsDir.appendingPathComponent("Resources", isDirectory: true))
+            }
+        }
         candidates.append(currentDirectory)
         candidates.append(contentsOf: sharedDataDirectories)
         #if DEBUG
@@ -156,6 +169,8 @@ public struct AthenaServices: Sendable {
     public let updateAgent: UpdateAgentManager
     public let runnerStack: RunnerStackStrategy
     public let readinessChecker: SystemReadinessChecker
+    public let appInspector: AppInstallationInspector
+    public let appSelfUpdater: AppSelfUpdater
     /// Microsoft Flight Simulator 2024 helpers: graphics presets, flight mode, SimConnect, VATSIM Mode, vPilot.
     public let msfs2024: MSFS2024Service
 
@@ -171,6 +186,8 @@ public struct AthenaServices: Sendable {
         updateAgent: UpdateAgentManager,
         runnerStack: RunnerStackStrategy,
         readinessChecker: SystemReadinessChecker,
+        appInspector: AppInstallationInspector? = nil,
+        appSelfUpdater: AppSelfUpdater? = nil,
         msfs2024: MSFS2024Service? = nil,
         home: URL = AthenaIdentity.homeDirectory()
     ) {
@@ -182,6 +199,13 @@ public struct AthenaServices: Sendable {
         self.updateAgent = updateAgent
         self.runnerStack = runnerStack
         self.readinessChecker = readinessChecker
+        let resolvedInspector = appInspector ?? AppInstallationInspector(home: home)
+        self.appInspector = resolvedInspector
+        self.appSelfUpdater = appSelfUpdater ?? AppSelfUpdater(
+            home: home,
+            payloadRepository: payloadRepository,
+            inspector: resolvedInspector
+        )
         self.msfs2024 = msfs2024 ?? MSFS2024Service(
             profileStore: engine.profileStore,
             hookManager: hookManager,
@@ -223,6 +247,8 @@ public struct AthenaServices: Sendable {
             fallbackCacheDirectory: cacheDir,
             home: home
         )
+        let appInspector = AppInstallationInspector(home: home)
+        let payloadRepository = PayloadRepository(localBuildDirectory: runtimeDir, cacheDirectory: cacheDir)
         self.init(
             locations: locations,
             engine: AthenaEngine(
@@ -234,14 +260,16 @@ public struct AthenaServices: Sendable {
             ),
             steamConfig: SteamConfigManager(steamRoot: steamRoot),
             hookManager: hookManager,
-            payloadRepository: PayloadRepository(localBuildDirectory: runtimeDir, cacheDirectory: cacheDir),
+            payloadRepository: payloadRepository,
             updateAgent: UpdateAgentManager(home: home),
             runnerStack: runnerStack,
             readinessChecker: SystemReadinessChecker(
                 home: home,
                 runtimeBuildDirectory: runtimeDir,
-                fallbackCacheDirectory: cacheDir
+                fallbackCacheDirectory: cacheDir,
+                appInspector: appInspector
             ),
+            appInspector: appInspector,
             home: home
         )
     }
@@ -437,13 +465,27 @@ public struct AthenaServices: Sendable {
     }
 
     /// Installs or updates the Athena hook in NotProton's plugins folder, downloading
-    /// `athena-engine.dylib` first when it is not on this Mac yet.
+    /// `athena-engine.dylib` first when it is not on this Mac yet (or when `refreshFromRelease`
+    /// is requested and no local developer build is present).
     ///
     /// Nothing is downloaded when NotProton could not load the hook anyway; the result then
     /// explains what is wrong with NotProton.
-    public func installOrUpdateHook() async throws -> FixOperationResult {
+    public func installOrUpdateHook(refreshFromRelease: Bool = false) async throws -> FixOperationResult {
         var fetched: [PayloadSyncItem] = []
-        if hookManager.needsSourceDownload {
+        let hasLocalDevHook = FileManager.default.fileExists(
+            atPath: locations.runtimeBuildDirectory.appendingPathComponent(AthenaHookManager.dylibName).path
+        )
+        let hookStatus = hookManager.status()
+        let notProtonReady: Bool
+        switch hookStatus {
+        case .notProtonMissing, .notProtonOutdated:
+            notProtonReady = false
+        default:
+            notProtonReady = true
+        }
+        let shouldSync = hookManager.needsSourceDownload
+            || (refreshFromRelease && !hasLocalDevHook && notProtonReady)
+        if shouldSync {
             let names = [AthenaHookManager.dylibName]
             fetched = try await fetchMissing(subject: "The Athena hook", names: names) {
                 try await payloadRepository.syncPayloads(names: names)

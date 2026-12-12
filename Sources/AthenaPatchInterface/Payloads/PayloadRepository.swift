@@ -43,17 +43,22 @@ public struct PayloadIndex: Codable, Equatable, Sendable {
     public let releaseTag: String
     public let generatedAt: String?
     public let artifacts: [String: PayloadArtifact]
+    /// Optional metadata for `AthenaPatchClient-<releaseTag>.zip` used by the in-app self-updater.
+    /// Absent in releases prior to v0.3.1, where the updater falls back to `SHA256SUMS.txt`.
+    public let clientApp: PayloadArtifact?
 
     public init(
         version: String,
         releaseTag: String,
         generatedAt: String? = nil,
-        artifacts: [String: PayloadArtifact]
+        artifacts: [String: PayloadArtifact],
+        clientApp: PayloadArtifact? = nil
     ) {
         self.version = version
         self.releaseTag = releaseTag
         self.generatedAt = generatedAt
         self.artifacts = artifacts
+        self.clientApp = clientApp
     }
 }
 
@@ -102,19 +107,50 @@ public struct AvailableUpdateItem: Codable, Equatable, Sendable {
     }
 }
 
+public struct AvailableAppUpdate: Codable, Equatable, Sendable {
+    public let currentVersion: String
+    public let latestVersion: String
+    public let releaseTag: String
+    public let releaseURL: String
+    public let archive: PayloadArtifact?
+
+    public init(
+        currentVersion: String,
+        latestVersion: String,
+        releaseTag: String,
+        releaseURL: String,
+        archive: PayloadArtifact? = nil
+    ) {
+        self.currentVersion = currentVersion
+        self.latestVersion = latestVersion
+        self.releaseTag = releaseTag
+        self.releaseURL = releaseURL
+        self.archive = archive
+    }
+}
+
 public struct UpdateCheckReport: Codable, Equatable, Sendable {
     public let checkedAt: String
     public let releaseTag: String
     public let releaseVersion: String
     public let updates: [AvailableUpdateItem]
+    public let appUpdate: AvailableAppUpdate?
 
-    public var hasUpdates: Bool { !updates.isEmpty }
+    public var hasAppUpdate: Bool { appUpdate != nil }
+    public var hasUpdates: Bool { appUpdate != nil || !updates.isEmpty }
 
-    public init(checkedAt: String, releaseTag: String, releaseVersion: String, updates: [AvailableUpdateItem]) {
+    public init(
+        checkedAt: String,
+        releaseTag: String,
+        releaseVersion: String,
+        updates: [AvailableUpdateItem],
+        appUpdate: AvailableAppUpdate? = nil
+    ) {
         self.checkedAt = checkedAt
         self.releaseTag = releaseTag
         self.releaseVersion = releaseVersion
         self.updates = updates
+        self.appUpdate = appUpdate
     }
 }
 
@@ -123,6 +159,7 @@ public enum PayloadRepositoryError: Error, Equatable, Sendable, LocalizedError {
     case invalidDownloadURL(String)
     case artifactNotFound(String)
     case checksumMismatch(fileName: String, expected: String, actual: String)
+    case appUpdateRequired(currentVersion: String, latestVersion: String, releaseTag: String, fileName: String)
     case archiveExtractionFailed(fileName: String, detail: String)
 
     public var errorDescription: String? {
@@ -135,6 +172,8 @@ public enum PayloadRepositoryError: Error, Equatable, Sendable, LocalizedError {
             return "Payload '\(name)' was not listed in the release payloads-manifest.json."
         case .checksumMismatch(let name, let expected, let actual):
             return "SHA-256 verification failed for '\(name)': expected \(expected.prefix(12)), got \(actual.prefix(12)). Download rejected."
+        case .appUpdateRequired(let currentVersion, _, let releaseTag, let fileName):
+            return "Athena Patch \(releaseTag) is available (you are running v\(currentVersion)), and '\(fileName)' changed in that release. Update Athena Patch Client first, then retry."
         case .archiveExtractionFailed(let name, let detail):
             return "Failed to extract verified payload archive '\(name)': \(detail)"
         }
@@ -145,7 +184,12 @@ public enum PayloadRepositoryError: Error, Equatable, Sendable, LocalizedError {
 public struct PayloadRepository: Sendable {
     public let localBuildDirectory: URL?
     public let cacheDirectory: URL
+    /// Latest-release manifest URL used by `checkUpdates` to discover new releases.
     public let indexURL: URL
+    /// Version-matched manifest URL used when downloading payloads for the running app version
+    /// so bundled game manifests and pinned checksums always align with the downloaded archives.
+    public let payloadIndexURL: URL
+    public let currentAppVersion: String
     private let fs: FileSystemProtocol
     private let http: HTTPFetching
     private let processRunner: ProcessRunning
@@ -153,14 +197,28 @@ public struct PayloadRepository: Sendable {
     public init(
         localBuildDirectory: URL? = nil,
         cacheDirectory: URL = AthenaIdentity.payloadsDirectory(),
-        indexURL: URL = PayloadRepository.defaultIndexURL(),
+        indexURL: URL? = nil,
+        payloadIndexURL: URL? = nil,
+        currentAppVersion: String = AthenaIdentity.version,
         fs: FileSystemProtocol = LocalFileSystem(),
         http: HTTPFetching = URLSessionHTTPFetcher(),
         processRunner: ProcessRunning = SystemProcessRunner()
     ) {
+        let resolvedLatest = indexURL ?? PayloadRepository.defaultIndexURL()
+        let resolvedPayload: URL
+        if let explicitPayloadURL = payloadIndexURL {
+            resolvedPayload = explicitPayloadURL
+        } else if indexURL != nil {
+            // Explicit custom indexURL (e.g. tests or ATHENA_PATCH_RELEASE_URL) serves both roles.
+            resolvedPayload = resolvedLatest
+        } else {
+            resolvedPayload = PayloadRepository.defaultPayloadIndexURL(forVersion: currentAppVersion)
+        }
         self.localBuildDirectory = localBuildDirectory
         self.cacheDirectory = cacheDirectory
-        self.indexURL = indexURL
+        self.indexURL = resolvedLatest
+        self.payloadIndexURL = resolvedPayload
+        self.currentAppVersion = currentAppVersion
         self.fs = fs
         self.http = http
         self.processRunner = processRunner
@@ -177,6 +235,18 @@ public struct PayloadRepository: Sendable {
         return AthenaIdentity.payloadIndexURL
     }
 
+    public static func defaultPayloadIndexURL(
+        forVersion version: String = AthenaIdentity.version,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        if let override = environment["ATHENA_PATCH_RELEASE_URL"],
+           !override.isEmpty,
+           let url = URL(string: override) {
+            return url
+        }
+        return AthenaIdentity.payloadIndexURL(forVersion: version)
+    }
+
     /// Resolves a payload binary by name: prefers a local developer build (`runtime/build/<name>`)
     /// when present, falling back to the verified cache (`~/Library/Application Support/AthenaPatch/payloads/<name>`).
     public func resolvePayload(named fileName: String) -> URL? {
@@ -189,9 +259,65 @@ public struct PayloadRepository: Sendable {
         return nil
     }
 
+    /// Fetches the latest-release `payloads-manifest.json` (used for update checks).
     public func fetchIndex() async throws -> PayloadIndex {
         let data = try await http.fetchData(from: indexURL)
         return try JSONDecoder().decode(PayloadIndex.self, from: data)
+    }
+
+    /// Fetches the `payloads-manifest.json` matching the running app version (used for payload downloads).
+    /// Falls back to `indexURL` only if the versioned release tag does not exist yet (404, e.g. local dev builds).
+    public func fetchPayloadIndex() async throws -> PayloadIndex {
+        do {
+            let data = try await http.fetchData(from: payloadIndexURL)
+            return try JSONDecoder().decode(PayloadIndex.self, from: data)
+        } catch let error as PayloadRepositoryError {
+            if case .httpStatus(404, _) = error, payloadIndexURL != indexURL {
+                return try await fetchIndex()
+            }
+            throw error
+        }
+    }
+
+    /// Resolves the `AthenaPatchClient-<releaseTag>.zip` artifact for an app update, using the
+    /// manifest's `clientApp` entry when available or falling back to `SHA256SUMS.txt` on the release.
+    public func resolveClientAppArtifact(for update: AvailableAppUpdate) async throws -> PayloadArtifact {
+        if let archive = update.archive {
+            return archive
+        }
+        let zipName = "AthenaPatchClient-\(update.releaseTag).zip"
+        let sumsURL = Self.releaseAssetURL(relativeTo: indexURL, tag: update.releaseTag, fileName: "SHA256SUMS.txt")
+        let data = try await http.fetchData(from: sumsURL)
+        guard let text = String(data: data, encoding: .utf8),
+              let sha256 = Self.parseChecksum(for: zipName, in: text) else {
+            throw PayloadRepositoryError.artifactNotFound(zipName)
+        }
+        let zipURL = Self.releaseAssetURL(relativeTo: indexURL, tag: update.releaseTag, fileName: zipName)
+        return PayloadArtifact(fileName: zipName, url: zipURL.absoluteString, sha256: sha256)
+    }
+
+    /// Looks up `fileName` in a plain-text `SHA256SUMS.txt` (`<hex>  <fileName>`).
+    /// Actual digest calculation uses `CryptoKit.SHA256` (`sha256Hex(of:)`).
+    public static func parseChecksum(for fileName: String, in checksumText: String) -> String? {
+        let expectedHexLength = SHA256.byteCount * 2
+        return checksumText.split(whereSeparator: \.isNewline).compactMap { line -> String? in
+            let parts = line.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
+            guard parts.count == 2 else { return nil }
+            let hash = parts[0]
+            let name = parts[1].drop { $0.isWhitespace || $0 == "*" }
+            guard name == fileName, hash.count == expectedHexLength, hash.allSatisfy(\.isHexDigit) else {
+                return nil
+            }
+            return hash.lowercased()
+        }.first
+    }
+
+    private static func releaseAssetURL(relativeTo indexURL: URL, tag: String, fileName: String) -> URL {
+        // Preserve custom hosts/paths in tests while targeting standard GitHub Release URLs in production.
+        if indexURL.host == "github.com" {
+            return AthenaIdentity.releaseAssetURL(tag: tag, fileName: fileName)
+        }
+        return indexURL.deletingLastPathComponent().appendingPathComponent(fileName)
     }
 
     /// Downloads `fileName` listed in `index`, verifies its SHA-256 BEFORE touching disk,
@@ -304,6 +430,14 @@ public struct PayloadRepository: Sendable {
                 }
                 let fileHash = try fs.sha256Hex(at: extractedFile).lowercased()
                 if let pinned = payload.sha256, pinned.lowercased() != fileHash {
+                    if SemanticVersion.isNewer(index.version, than: currentAppVersion) {
+                        throw PayloadRepositoryError.appUpdateRequired(
+                            currentVersion: currentAppVersion,
+                            latestVersion: index.version,
+                            releaseTag: index.releaseTag,
+                            fileName: source
+                        )
+                    }
                     throw PayloadRepositoryError.checksumMismatch(
                         fileName: source,
                         expected: pinned.lowercased(),
@@ -340,7 +474,7 @@ public struct PayloadRepository: Sendable {
         var allResults: [PayloadSyncItem] = []
 
         if let archiveName = manifest.payloadArchive {
-            let index = try await fetchIndex()
+            let index = try await fetchPayloadIndex()
             allResults.append(contentsOf: try await syncArchive(
                 named: archiveName,
                 expectedPayloads: primaryPayloads,
@@ -387,9 +521,24 @@ public struct PayloadRepository: Sendable {
         return try await downloadAndExtractArchive(named: archiveName, expectedPayloads: expectedPayloads, from: index)
     }
 
-    /// The payload files `manifest` needs that are in neither the local build folder nor the cache.
+    /// The payload files `manifest` needs that are not on this Mac yet (or whose cached copy
+    /// no longer matches a manifest-pinned SHA-256 after an app update).
     public func missingPayloadSources(for manifest: GameManifest) -> [String] {
-        Set(manifest.allPayloads.map(\.source)).sorted().filter { resolvePayload(named: $0) == nil }
+        let uniqueBySource = Dictionary(grouping: manifest.allPayloads, by: \.source).compactMapValues(\.first)
+        return uniqueBySource.keys.sorted().filter { source in
+            guard let resolved = resolvePayload(named: source) else { return true }
+            // Never invalidate a local developer build in `runtime/build/`.
+            if let localDir = localBuildDirectory,
+               resolved.standardizedFileURL.path.hasPrefix(localDir.standardizedFileURL.path + "/") {
+                return false
+            }
+            if let pinned = uniqueBySource[source]?.sha256?.lowercased(),
+               let cachedHash = try? fs.sha256Hex(at: resolved).lowercased(),
+               cachedHash != pinned {
+                return true
+            }
+            return false
+        }
     }
 
     /// Downloads the payloads `manifest` needs that are not on this Mac yet, and nothing else.
@@ -409,7 +558,7 @@ public struct PayloadRepository: Sendable {
 
     /// Ensures every requested payload filename is present and up-to-date in `cacheDirectory`.
     public func syncPayloads(names: [String]) async throws -> [PayloadSyncItem] {
-        let index = try await fetchIndex()
+        let index = try await fetchPayloadIndex()
         var results: [PayloadSyncItem] = []
         let uniqueNames = Array(Set(names)).sorted()
 
@@ -441,13 +590,28 @@ public struct PayloadRepository: Sendable {
         return results
     }
 
-    /// Compares locally deployed game payloads and the installed NotProton engine hook
-    /// against the remote release index to report available updates.
+    /// Compares the running app version, locally deployed game payloads, and the installed
+    /// NotProton engine hook against the latest remote release index to report available updates.
     public func checkUpdates(
         entries: [LibraryEntry],
-        hookManager: AthenaHookManager
+        hookManager: AthenaHookManager,
+        currentAppVersion: String? = nil
     ) async throws -> UpdateCheckReport {
         let index = try await fetchIndex()
+        let runningVersion = currentAppVersion ?? self.currentAppVersion
+        let appUpdate: AvailableAppUpdate?
+        if SemanticVersion.isNewer(index.version, than: runningVersion) {
+            appUpdate = AvailableAppUpdate(
+                currentVersion: runningVersion,
+                latestVersion: index.version,
+                releaseTag: index.releaseTag,
+                releaseURL: AthenaIdentity.releasePageURL(tag: index.releaseTag).absoluteString,
+                archive: index.clientApp
+            )
+        } else {
+            appUpdate = nil
+        }
+
         var updates: [AvailableUpdateItem] = []
 
         // 1. Check installed games' declarative & runner-stack payloads
@@ -518,7 +682,8 @@ public struct PayloadRepository: Sendable {
             checkedAt: formatter.string(from: Date()),
             releaseTag: index.releaseTag,
             releaseVersion: index.version,
-            updates: updates
+            updates: updates,
+            appUpdate: appUpdate
         )
     }
 

@@ -32,14 +32,30 @@ struct AthenaPatchClientApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") {
+                    Task { await viewModel.checkForRemoteUpdates(presentDialog: true) }
+                }
+                .disabled(viewModel.isBusy)
+            }
+            CommandGroup(after: .sidebar) {
+                Button("Rescan Library") {
+                    Task { await viewModel.rescanLibrary() }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(viewModel.isBusy)
+            }
+        }
     }
 }
 
 private struct RootContentView: View {
-    let viewModel: AthenaClientViewModel
+    @Bindable var viewModel: AthenaClientViewModel
 
     var body: some View {
         VStack(spacing: 0) {
+            appUpdateBannerBar
             bannerBar
 
             NavigationSplitView {
@@ -62,6 +78,143 @@ private struct RootContentView: View {
             .navigationSplitViewStyle(.balanced)
         }
         .background(AthenaTheme.canvas)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await viewModel.handleAppBecameActive() }
+        }
+        .alert(
+            updateDialogTitle,
+            isPresented: Binding(
+                get: { viewModel.updateCheckDialog != nil },
+                set: { if !$0 { viewModel.updateCheckDialog = nil } }
+            )
+        ) {
+            updateDialogActions
+        } message: {
+            Text(updateDialogMessage)
+        }
+    }
+
+    @ViewBuilder
+    private var appUpdateBannerBar: some View {
+        if let install = viewModel.installationReport,
+           install.needsRelaunchForDiskUpdate,
+           let diskVersion = install.diskVersionAtRunningBundle {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .foregroundStyle(AthenaTheme.gold)
+                Text("\(AthenaIdentity.clientName) v\(diskVersion) is installed on disk (you are running v\(install.runningVersion)). Relaunch to finish updating.")
+                    .font(.caption.weight(.medium))
+                Spacer()
+                Button("Relaunch Now") {
+                    Task { await viewModel.relaunchForDiskUpdate() }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(AthenaTheme.gold)
+                .foregroundStyle(.black)
+                .disabled(viewModel.isBusy)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .foregroundStyle(.white)
+            .background(AthenaTheme.gold.opacity(0.18))
+        } else if let appUpdate = viewModel.activeAppUpdate,
+                  viewModel.dismissedAppUpdateTag != appUpdate.releaseTag {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(AthenaTheme.gold)
+                Text("\(AthenaIdentity.clientName) v\(appUpdate.latestVersion) is available (you have v\(appUpdate.currentVersion)).")
+                    .font(.caption.weight(.medium))
+                Spacer()
+                if let url = URL(string: appUpdate.releaseURL) {
+                    Button("Release Notes") {
+                        viewModel.openURL(url)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                Button("Update & Relaunch") {
+                    Task { await viewModel.installAppUpdate(appUpdate) }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(AthenaTheme.gold)
+                .foregroundStyle(.black)
+                .disabled(viewModel.isBusy)
+                Button("Dismiss") {
+                    viewModel.dismissedAppUpdateTag = appUpdate.releaseTag
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(AthenaTheme.muted)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .foregroundStyle(.white)
+            .background(AthenaTheme.gold.opacity(0.16))
+        }
+    }
+
+    private var updateDialogTitle: String {
+        switch viewModel.updateCheckDialog {
+        case .upToDate:
+            return "You're Up to Date"
+        case .appUpdateAvailable(let update):
+            return "Update Available (v\(update.latestVersion))"
+        case .relaunchRequired(_, let diskVersion):
+            return "Relaunch for v\(diskVersion)"
+        case .failed:
+            return "Update Check Failed"
+        case nil:
+            return ""
+        }
+    }
+
+    private var updateDialogMessage: String {
+        switch viewModel.updateCheckDialog {
+        case .upToDate(let version, let tag):
+            return "\(AthenaIdentity.clientName) v\(version) is currently the newest version available (\(tag))."
+        case .appUpdateAvailable(let update):
+            return "\(AthenaIdentity.clientName) v\(update.latestVersion) is available — you are currently running v\(update.currentVersion). Existing patched games will stay untouched until you choose to update them."
+        case .relaunchRequired(let running, let disk):
+            return "\(AthenaIdentity.clientName) v\(disk) is already installed on disk, while this window is still running v\(running). Relaunch to switch to v\(disk)."
+        case .failed(let message):
+            return message
+        case nil:
+            return ""
+        }
+    }
+
+    @ViewBuilder
+    private var updateDialogActions: some View {
+        switch viewModel.updateCheckDialog {
+        case .appUpdateAvailable(let update):
+            Button("Update & Relaunch") {
+                viewModel.updateCheckDialog = nil
+                Task { await viewModel.installAppUpdate(update) }
+            }
+            if let url = URL(string: update.releaseURL) {
+                Button("Release Notes") {
+                    viewModel.updateCheckDialog = nil
+                    viewModel.openURL(url)
+                }
+            }
+            Button("Later", role: .cancel) {
+                viewModel.updateCheckDialog = nil
+            }
+        case .relaunchRequired:
+            Button("Relaunch Now") {
+                viewModel.updateCheckDialog = nil
+                Task { await viewModel.relaunchForDiskUpdate() }
+            }
+            Button("Later", role: .cancel) {
+                viewModel.updateCheckDialog = nil
+            }
+        case .upToDate, .failed, nil:
+            Button("OK", role: .cancel) {
+                viewModel.updateCheckDialog = nil
+            }
+        }
     }
 
     @ViewBuilder

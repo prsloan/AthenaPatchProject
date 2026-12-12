@@ -22,6 +22,13 @@ struct GameStallResult: Equatable {
     let summary: StallLogSummary
 }
 
+enum UpdateCheckDialogState: Equatable {
+    case upToDate(version: String, releaseTag: String)
+    case appUpdateAvailable(AvailableAppUpdate)
+    case relaunchRequired(runningVersion: String, diskVersion: String)
+    case failed(String)
+}
+
 /// Facts about one game that cost disk or process work to compute (Steam config parsing, hashing
 /// every deployed payload). Loaded off the main thread and cached, so a view body never triggers I/O.
 struct GameDetailSnapshot: Equatable, Sendable {
@@ -113,8 +120,23 @@ final class AthenaClientViewModel: GameExtensionHost {
     )
     /// The latest update check, including one the background job ran while the app was closed.
     private(set) var lastUpdateReport: UpdateCheckReport?
+    private(set) var installationReport: AppInstallationReport?
+    /// Modal dialog state for explicit menu-bar "Check for Updates…" checks.
+    var updateCheckDialog: UpdateCheckDialogState?
+    /// Tracks whether the user dismissed the top app-update banner for a specific release tag.
+    var dismissedAppUpdateTag: String?
     var crashResultsByGame: [String: GameCrashResult] = [:]
     private var detailSnapshots: [String: GameDetailSnapshot] = [:]
+    @ObservationIgnored private var lastFocusRefreshAt: Date?
+
+    /// Available app update that is still strictly newer than the currently running version.
+    var activeAppUpdate: AvailableAppUpdate? {
+        guard let candidate = lastUpdateReport?.appUpdate,
+              SemanticVersion.isNewer(candidate.latestVersion, than: AthenaIdentity.version) else {
+            return nil
+        }
+        return candidate
+    }
 
     /// Every service the client talks to, wired once by `AthenaPatchInterface`.
     @ObservationIgnored let services: AthenaServices
@@ -300,21 +322,46 @@ final class AthenaClientViewModel: GameExtensionHost {
     }
 
     func refreshReadiness() async {
-        let (checks, hook, presence, agent, report) = await runOffMain { [services] in
+        let (checks, hook, presence, agent, report, installReport) = await runOffMain { [services] in
             (
                 services.readinessChecker.runChecks(),
                 services.hookManager.status(),
                 services.hookManager.hookPresence(),
                 services.updateAgent.status(),
-                services.updateAgent.latestReport()
+                services.updateAgent.latestReport(),
+                services.appInspector.inspect()
             )
         }
         readinessChecks = checks
         hookStatus = hook
         hookPresence = presence
         updateAgentStatus = agent
+        installationReport = installReport
         if let report {
             lastUpdateReport = report
+        }
+    }
+
+    func rescanLibrary() async {
+        await refreshReadiness()
+        await refreshLibrary()
+    }
+
+    /// Lightweight check when returning focus to the app: immediately detects a newer bundle
+    /// replaced on disk (e.g. after `brew upgrade` in Terminal) and gently rescans after a gap.
+    func handleAppBecameActive() async {
+        let now = Date()
+        let installReport = await runOffMain { [services] in
+            services.appInspector.inspect()
+        }
+        installationReport = installReport
+        if let last = lastFocusRefreshAt, now.timeIntervalSince(last) < 15 {
+            return
+        }
+        lastFocusRefreshAt = now
+        if !isBusy {
+            await refreshReadiness()
+            await refreshLibrary()
         }
     }
 
@@ -472,13 +519,85 @@ final class AthenaClientViewModel: GameExtensionHost {
         }
     }
 
-    func checkForRemoteUpdates() async {
-        await run(failurePrefix: "Update check failed") { [self] in
+    func checkForRemoteUpdates(presentDialog: Bool = false) async {
+        let installReport = await runOffMain { [services] in services.appInspector.inspect() }
+        installationReport = installReport
+        if presentDialog, installReport.needsRelaunchForDiskUpdate, let diskVer = installReport.diskVersionAtRunningBundle {
+            updateCheckDialog = .relaunchRequired(runningVersion: installReport.runningVersion, diskVersion: diskVer)
+            return
+        }
+
+        busyCount += 1
+        defer { busyCount -= 1 }
+        do {
             let report = try await services.checkForUpdates(entries: entries)
             lastUpdateReport = report
-            return report.hasUpdates
-                ? "\(report.updates.count) update(s) available in release \(report.releaseTag)."
-                : "All installed payloads are up to date with release \(report.releaseTag)."
+            if let appUpdate = activeAppUpdate {
+                dismissedAppUpdateTag = nil
+                if presentDialog {
+                    updateCheckDialog = .appUpdateAvailable(appUpdate)
+                }
+                statusBanner = "\(AthenaIdentity.clientName) v\(appUpdate.latestVersion) is available (running v\(appUpdate.currentVersion))."
+                warningBanner = nil
+                lastError = nil
+            } else {
+                if presentDialog {
+                    updateCheckDialog = .upToDate(version: AthenaIdentity.version, releaseTag: report.releaseTag)
+                }
+                statusBanner = report.updates.isEmpty
+                    ? "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is up to date (\(report.releaseTag))."
+                    : "\(AthenaIdentity.clientName) is up to date (\(report.releaseTag)); \(report.updates.count) optional game/hook patch update(s) available."
+                warningBanner = nil
+                lastError = nil
+            }
+        } catch {
+            let message = "Update check failed: \(error.localizedDescription)"
+            lastError = message
+            if presentDialog {
+                updateCheckDialog = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    func installAppUpdate(_ update: AvailableAppUpdate) async {
+        await run(failurePrefix: "App update failed") { [self] in
+            try await showingProgress("Preparing \(AthenaIdentity.clientName) v\(update.latestVersion)…") {
+                let currentInstall = await runOffMain { [services] in services.appInspector.inspect() }
+                installationReport = currentInstall
+                let plan = try await services.appSelfUpdater.scheduleUpdate(to: update, inspection: currentInstall)
+                statusBanner = plan.summary
+                // Give SwiftUI one beat to paint the progress message, then quit cleanly so the
+                // detached updater helper can swap/upgrade the bundle and relaunch.
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                NSApplication.shared.terminate(nil)
+                return plan.summary
+            }
+        }
+    }
+
+    func relaunchForDiskUpdate() async {
+        await run(failurePrefix: "Relaunch failed") { [self] in
+            let currentInstall = await runOffMain { [services] in services.appInspector.inspect() }
+            installationReport = currentInstall
+            guard let appPath = currentInstall.runningBundlePath else {
+                throw OperationFailure(message: "Could not locate the running app bundle to relaunch.")
+            }
+            let targetVer = currentInstall.diskVersionAtRunningBundle ?? currentInstall.runningVersion
+            let plan = try await runOffMain { [services] in
+                try services.appSelfUpdater.scheduleRelaunch(appBundlePath: appPath, targetVersion: targetVer)
+            }
+            statusBanner = plan.summary
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            NSApplication.shared.terminate(nil)
+            return plan.summary
+        }
+    }
+
+    func cleanupDuplicateBundle(_ bundle: DiscoveredAppBundle) async {
+        await run(failurePrefix: "Cleanup failed") { [self] in
+            let result = try await services.appSelfUpdater.cleanupDuplicateBundle(bundle)
+            await refreshReadiness()
+            return try result.successMessage()
         }
     }
 
@@ -494,8 +613,18 @@ final class AthenaClientViewModel: GameExtensionHost {
 
     func installOrUpdateAthenaHook() async {
         await run { [self] in
-            try await showingProgress(services.hookManager.needsSourceDownload ? "Downloading the Athena hook…" : nil) {
-                let result = try await services.installOrUpdateHook()
+            let remoteHookUpdate = lastUpdateReport?.updates.contains { $0.targetId == "athena-engine-hook" } ?? false
+            let shouldRefresh: Bool
+            switch hookStatus {
+            case .updateAvailable:
+                shouldRefresh = true
+            default:
+                shouldRefresh = remoteHookUpdate
+            }
+            return try await showingProgress(
+                (services.hookManager.needsSourceDownload || shouldRefresh) ? "Downloading the Athena hook…" : nil
+            ) {
+                let result = try await services.installOrUpdateHook(refreshFromRelease: shouldRefresh)
                 await refreshReadiness()
                 await refreshAllInstalledSnapshots()
                 return try result.successMessage()

@@ -43,20 +43,20 @@ public struct SystemReadinessChecker: Sendable {
     private let home: URL
     private let runtimeBuildDirectory: URL?
     private let fallbackCacheDirectory: URL?
-    private let thermalStateProvider: @Sendable () -> ProcessInfo.ThermalState
+    private let appInspector: AppInstallationInspector
 
     public init(
         fs: FileSystemReading = LocalFileSystem(),
         home: URL = AthenaIdentity.homeDirectory(),
         runtimeBuildDirectory: URL? = nil,
         fallbackCacheDirectory: URL? = nil,
-        thermalStateProvider: @escaping @Sendable () -> ProcessInfo.ThermalState = { ProcessInfo.processInfo.thermalState }
+        appInspector: AppInstallationInspector? = nil
     ) {
         self.fs = fs
         self.home = home
         self.runtimeBuildDirectory = runtimeBuildDirectory
         self.fallbackCacheDirectory = fallbackCacheDirectory
-        self.thermalStateProvider = thermalStateProvider
+        self.appInspector = appInspector ?? AppInstallationInspector(home: home, fs: fs)
     }
 
     public func runChecks() -> [ReadinessCheck] {
@@ -208,8 +208,8 @@ public struct SystemReadinessChecker: Sendable {
             detail: profilesDir.path
         ))
 
-        // 6. macOS Thermal & Cooling State
-        checks.append(evaluateThermalState(thermalStateProvider()))
+        // 6. Athena Patch Client installation hygiene (disk-vs-running version, DMG/translocation, duplicates)
+        checks.append(appInstallationCheck(appInspector.inspect()))
 
         return checks
     }
@@ -255,47 +255,93 @@ public struct SystemReadinessChecker: Sendable {
         )
     }
 
-    private func evaluateThermalState(_ state: ProcessInfo.ThermalState) -> ReadinessCheck {
-        switch state {
-        case .nominal:
+    private func appInstallationCheck(_ report: AppInstallationReport) -> ReadinessCheck {
+        if report.needsRelaunchForDiskUpdate, let diskVer = report.diskVersionAtRunningBundle {
             return ReadinessCheck(
-                id: "thermal",
-                title: "Thermal & Cooling State",
-                severity: .ok,
-                versionSummary: "Nominal",
-                detail: "System thermals are cool — sustained Apple Silicon GPU/CPU boost clocks are available."
-            )
-        case .fair:
-            return ReadinessCheck(
-                id: "thermal",
-                title: "Thermal & Cooling State",
-                severity: .ok,
-                versionSummary: "Warm (Fair)",
-                detail: "Mac is warm under load; performance is normal. Consider raising fan speeds during long Ultra sessions."
-            )
-        case .serious:
-            return ReadinessCheck(
-                id: "thermal",
-                title: "Thermal & Cooling State",
+                id: "app-installation",
+                title: AthenaIdentity.clientName,
                 severity: .warning,
-                versionSummary: "Throttling (Serious)",
-                detail: "macOS is throttling clocks under thermal load, which can cause open-world frame pacing hitches. Increase fan speed or improve cooling."
+                versionSummary: "Relaunch for v\(diskVer)",
+                detail: "v\(diskVer) is installed on disk at \(report.runningBundlePath ?? AppInstallationInspector.canonicalAppPath), but v\(report.runningVersion) is still running. Relaunch to finish updating."
             )
-        case .critical:
+        }
+
+        switch report.origin {
+        case .diskImage:
             return ReadinessCheck(
-                id: "thermal",
-                title: "Thermal & Cooling State",
-                severity: .missing,
-                versionSummary: "Critical Thermal",
-                detail: "Severe thermal throttling is active. Cool down the Mac or run maximum fans before launching heavy 3D titles."
+                id: "app-installation",
+                title: AthenaIdentity.clientName,
+                severity: .warning,
+                versionSummary: "Running from DMG",
+                detail: "Move \(AppInstallationInspector.appBundleName) into /Applications, eject the disk image, and open it from /Applications."
             )
-        @unknown default:
+        case .translocated:
             return ReadinessCheck(
-                id: "thermal",
-                title: "Thermal & Cooling State",
+                id: "app-installation",
+                title: AthenaIdentity.clientName,
+                severity: .warning,
+                versionSummary: "App Translocation",
+                detail: "macOS is running the app from a temporary quarantine mount. Move \(AppInstallationInspector.appBundleName) into /Applications and reopen it."
+            )
+        case .otherLocation:
+            return ReadinessCheck(
+                id: "app-installation",
+                title: AthenaIdentity.clientName,
+                severity: .warning,
+                versionSummary: "v\(report.runningVersion) (Non-standard folder)",
+                detail: "Running from \(report.runningBundlePath ?? "an unexpected folder"). Move it into /Applications so updates keep one canonical copy."
+            )
+        case .homebrewCask, .directBundle, .devBuild:
+            break
+        }
+
+        if !report.duplicateBundles.isEmpty {
+            let extraList = report.duplicateBundles.map { bundle in
+                let ver = bundle.version.map { " (v\($0))" } ?? ""
+                return "\(bundle.path)\(ver)"
+            }.joined(separator: ", ")
+            return ReadinessCheck(
+                id: "app-installation",
+                title: AthenaIdentity.clientName,
+                severity: .warning,
+                versionSummary: "v\(report.runningVersion) · \(report.duplicateBundles.count) extra copy",
+                detail: "Extra app copy detected: \(extraList). Remove extra copies or eject the installer DMG to avoid launching an older version."
+            )
+        }
+
+        switch report.origin {
+        case .homebrewCask:
+            return ReadinessCheck(
+                id: "app-installation",
+                title: AthenaIdentity.clientName,
                 severity: .ok,
-                versionSummary: "Unknown",
-                detail: "macOS reported an unrecognised thermal state."
+                versionSummary: "v\(report.runningVersion) (Homebrew)",
+                detail: report.runningBundlePath ?? AppInstallationInspector.canonicalAppPath
+            )
+        case .directBundle:
+            return ReadinessCheck(
+                id: "app-installation",
+                title: AthenaIdentity.clientName,
+                severity: .ok,
+                versionSummary: "v\(report.runningVersion)",
+                detail: report.runningBundlePath ?? AppInstallationInspector.canonicalAppPath
+            )
+        case .devBuild:
+            return ReadinessCheck(
+                id: "app-installation",
+                title: AthenaIdentity.clientName,
+                severity: .ok,
+                versionSummary: "v\(report.runningVersion) (CLI / Dev)",
+                detail: "Running outside a packaged .app bundle."
+            )
+        case .diskImage, .translocated, .otherLocation:
+            // Handled above.
+            return ReadinessCheck(
+                id: "app-installation",
+                title: AthenaIdentity.clientName,
+                severity: .warning,
+                versionSummary: "v\(report.runningVersion)",
+                detail: report.runningBundlePath ?? AppInstallationInspector.canonicalAppPath
             )
         }
     }

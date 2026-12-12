@@ -19,13 +19,27 @@ struct SidebarView: View {
                 .padding(.bottom, 8)
 
             List(selection: $viewModel.selection) {
-                Section("Library (\(viewModel.filteredEntries.count))") {
+                Section {
                     ForEach(viewModel.filteredEntries) { entry in
                         LibraryRow(
                             entry: entry,
                             needsSetup: !viewModel.setupIssues(for: entry).isEmpty
                         )
                             .tag(SidebarSelection.game(entry.id))
+                    }
+                } header: {
+                    HStack(spacing: 4) {
+                        Text("Library (\(viewModel.filteredEntries.count))")
+                        Button {
+                            Task { await viewModel.rescanLibrary() }
+                        } label: {
+                            Text("(Rescan: ⌘R)")
+                                .foregroundStyle(AthenaTheme.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.isBusy)
+                        .help("Rescan Steam libraries, readiness, and profiles (⌘R)")
+                        Spacer(minLength: 0)
                     }
                 }
 
@@ -104,24 +118,11 @@ struct SidebarView: View {
                 Text("Athena Patch")
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
-                Text("Apple Silicon Client")
-                    .font(.caption2)
+                Text("v\(AthenaIdentity.version)")
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(AthenaTheme.muted)
             }
             Spacer()
-            Button {
-                Task {
-                    await viewModel.refreshReadiness()
-                    await viewModel.refreshLibrary()
-                }
-            } label: {
-                Label("Rescan library", systemImage: "arrow.clockwise")
-                    .labelStyle(.iconOnly)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AthenaTheme.muted)
-            }
-            .buttonStyle(.plain)
-            .help("Rescan Steam libraries, readiness, and profiles")
         }
     }
 
