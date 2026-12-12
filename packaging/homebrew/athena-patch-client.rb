@@ -13,6 +13,9 @@ cask "athena-patch-client" do
   depends_on macos: :sonoma
 
   app "Athena Patch Client.app"
+  binary "#{appdir}/Athena Patch Client.app/Contents/MacOS/athena-patch"
+
+  uninstall quit: "com.prsloan.athena-patch-client"
 
   zap trash: [
     "~/Library/Application Support/AthenaPatch",

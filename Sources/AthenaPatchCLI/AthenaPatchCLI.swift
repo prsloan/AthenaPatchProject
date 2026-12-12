@@ -230,13 +230,21 @@ struct AthenaPatchCLI {
                 let report = try await services.checkForUpdates(entries: entries)
                 if wantsJSON {
                     try printJSON(report)
-                } else if report.updates.isEmpty {
-                    print("All installed Athena Patch payloads are up to date (release \(report.releaseTag)).")
+                } else if !report.hasUpdates {
+                    print("Athena Patch v\(AthenaIdentity.version) and all installed payloads are up to date (release \(report.releaseTag)).")
                 } else {
-                    print("Updates available in \(report.releaseTag):")
-                    for u in report.updates {
-                        let cur = u.installedSha256Prefix ?? "none"
-                        print("  - \(u.targetTitle) (\(u.fileName)): \(cur) -> \(u.latestSha256Prefix)")
+                    if let appUpdate = report.appUpdate {
+                        print("App update available: \(AthenaIdentity.clientName) v\(appUpdate.currentVersion) -> v\(appUpdate.latestVersion) (\(appUpdate.releaseTag))")
+                        print("  Release: \(appUpdate.releaseURL)")
+                        print("  Homebrew: brew upgrade --cask \(AppInstallationInspector.homebrewCaskToken)")
+                    }
+                    if !report.updates.isEmpty {
+                        print("Payload updates available in \(report.updates.first?.releaseTag ?? report.releaseTag):")
+                        for u in report.updates {
+                            let cur = u.installedSha256Prefix ?? "none"
+                            let tag = u.isLocalDevBuild ? " [local dev build]" : ""
+                            print("  - \(u.targetTitle) (\(u.fileName)): \(cur) -> \(u.latestSha256Prefix)\(tag)")
+                        }
                     }
                 }
 

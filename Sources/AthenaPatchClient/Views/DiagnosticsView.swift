@@ -43,7 +43,8 @@ struct DiagnosticsView: View {
                 Spacer()
                 if shouldShowInstallHookButton {
                     Button {
-                        Task { await viewModel.installOrUpdateAthenaHook() }
+                        let preferRelease = viewModel.remoteHookUpdate != nil
+                        Task { await viewModel.installOrUpdateAthenaHook(preferReleaseOverLocalBuild: preferRelease) }
                     } label: {
                         Label(installHookButtonTitle, systemImage: "arrow.down.circle.fill")
                             .font(.caption.weight(.semibold))
@@ -64,38 +65,85 @@ struct DiagnosticsView: View {
 
             VStack(spacing: 8) {
                 ForEach(viewModel.readinessChecks) { item in
-                    HStack(spacing: 10) {
-                        Image(systemName: iconName(for: item.severity))
-                            .foregroundStyle(color(for: item.severity))
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 8) {
-                                Text(item.title)
-                                    .font(.callout.weight(.medium))
-                                    .foregroundStyle(.white)
-                                if let ver = item.versionSummary {
-                                    Text(ver)
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .foregroundStyle(color(for: item.severity))
-                                        .background(Capsule().fill(color(for: item.severity).opacity(0.16)))
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            Image(systemName: iconName(for: item.severity))
+                                .foregroundStyle(color(for: item.severity))
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 8) {
+                                    Text(item.title)
+                                        .font(.callout.weight(.medium))
+                                        .foregroundStyle(.white)
+                                    if let ver = item.versionSummary {
+                                        Text(ver)
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .foregroundStyle(color(for: item.severity))
+                                            .background(Capsule().fill(color(for: item.severity).opacity(0.16)))
+                                    }
+                                }
+                                Text(item.detail)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(AthenaTheme.muted)
+                                    .lineLimit(3)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            if item.id == "app-installation",
+                               viewModel.installationReport?.needsRelaunchForDiskUpdate == true {
+                                Button {
+                                    Task { await viewModel.relaunchForDiskUpdate() }
+                                } label: {
+                                    Label("Relaunch Now", systemImage: "arrow.triangle.2.circlepath")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(AthenaTheme.gold)
+                                .foregroundStyle(.black)
+                                .disabled(viewModel.isBusy)
+                            }
+                            if let urlStr = item.helpURL, let url = URL(string: urlStr) {
+                                Button {
+                                    viewModel.openURL(url)
+                                } label: {
+                                    Label("Download", systemImage: "arrow.up.right.square")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+
+                        if item.id == "app-installation",
+                           let duplicates = viewModel.installationReport?.duplicateBundles,
+                           !duplicates.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(duplicates) { extra in
+                                    HStack(spacing: 8) {
+                                        Text("\(extra.path)\(extra.version.map { " (v\($0))" } ?? "")")
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(AthenaTheme.amber)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer()
+                                        if !extra.isRunningBundle {
+                                            Button {
+                                                Task { await viewModel.cleanupDuplicateBundle(extra) }
+                                            } label: {
+                                                Label(
+                                                    extra.isMountedVolume ? "Eject DMG" : "Move to Trash",
+                                                    systemImage: extra.isMountedVolume ? "eject.fill" : "trash"
+                                                )
+                                                .font(.caption2.weight(.semibold))
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            .disabled(viewModel.isBusy)
+                                        }
+                                    }
                                 }
                             }
-                            Text(item.detail)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(AthenaTheme.muted)
-                                .lineLimit(2)
-                                .truncationMode(.middle)
-                        }
-                        Spacer()
-                        if let urlStr = item.helpURL, let url = URL(string: urlStr) {
-                            Button {
-                                viewModel.openURL(url)
-                            } label: {
-                                Label("Download", systemImage: "arrow.up.right.square")
-                                    .font(.caption)
-                            }
-                            .buttonStyle(.bordered)
+                            .padding(.leading, 26)
                         }
                     }
                     .padding(10)
@@ -114,12 +162,17 @@ struct DiagnosticsView: View {
         // `.sourceMissing` only means the hook has not been downloaded yet; installing fetches it.
         case .notInstalled, .updateAvailable, .sourceMissing:
             return true
-        case .notProtonMissing, .notProtonOutdated, .upToDate:
+        case .upToDate:
+            return viewModel.remoteHookUpdate != nil
+        case .notProtonMissing, .notProtonOutdated:
             return false
         }
     }
 
     private var installHookButtonTitle: String {
+        if let remote = viewModel.remoteHookUpdate {
+            return remote.isLocalDevBuild ? "Restore Release Hook" : "Update Athena Hook"
+        }
         switch viewModel.hookStatus {
         case .updateAvailable: return "Update Athena Hook"
         default: return "Install Athena Hook"
@@ -130,27 +183,30 @@ struct DiagnosticsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label("Release Payloads & Background Updates", systemImage: "arrow.down.to.line.circle.fill")
+                    Label("App Updates & Background Checks", systemImage: "arrow.down.to.line.circle.fill")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("Download SHA-256 verified release payloads without a local compiler, or enable an opt-in daily launchd update check.")
+                    Text("Check for newer Athena Patch releases (or use Check for Updates… in the app menu). Game patches are fetched automatically when you apply or update a game.")
                         .font(.caption)
                         .foregroundStyle(AthenaTheme.muted)
                 }
                 Spacer()
+                if let appUpdate = viewModel.activeAppUpdate {
+                    Button {
+                        Task { await viewModel.installAppUpdate(appUpdate) }
+                    } label: {
+                        Label("Update to v\(appUpdate.latestVersion)", systemImage: "arrow.down.circle.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(AthenaTheme.gold)
+                    .foregroundStyle(.black)
+                    .disabled(viewModel.isBusy)
+                }
                 Button {
                     Task { await viewModel.checkForRemoteUpdates() }
                 } label: {
-                    Label("Check Updates", systemImage: "magnifyingglass")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .disabled(viewModel.isBusy)
-
-                Button {
-                    Task { await viewModel.fetchPayloads() }
-                } label: {
-                    Label("Sync Payloads", systemImage: "arrow.down.circle")
+                    Label("Check for Updates", systemImage: "magnifyingglass")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
@@ -181,14 +237,42 @@ struct DiagnosticsView: View {
             }
 
             if let report = viewModel.lastUpdateReport {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(report.hasUpdates
-                         ? "\(report.updates.count) update(s) available in \(report.releaseTag):"
-                         : "Up to date with \(report.releaseTag).")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(report.hasUpdates ? AthenaTheme.amber : AthenaTheme.emerald)
+                let appUpdate = viewModel.activeAppUpdate
+                VStack(alignment: .leading, spacing: 6) {
+                    if let appUpdate {
+                        HStack(spacing: 8) {
+                            Text("App update available: v\(appUpdate.currentVersion) → v\(appUpdate.latestVersion) (\(appUpdate.releaseTag))")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AthenaTheme.gold)
+                            Spacer()
+                            if let url = URL(string: appUpdate.releaseURL) {
+                                Button("Release Notes") {
+                                    viewModel.openURL(url)
+                                }
+                                .buttonStyle(.plain)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(AthenaTheme.gold)
+                            }
+                        }
+                    } else {
+                        let devCount = report.updates.filter(\.isLocalDevBuild).count
+                        let updateCount = report.updates.count - devCount
+                        let headline: String = if report.updates.isEmpty {
+                            "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is up to date with \(report.releaseTag)."
+                        } else if updateCount == 0 {
+                            "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is current; \(devCount) deployed local dev build(s) differ from \(report.releaseTag):"
+                        } else if devCount == 0 {
+                            "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is current; \(updateCount) optional game/hook patch update(s) in \(report.releaseTag):"
+                        } else {
+                            "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is current; \(updateCount) patch update(s) and \(devCount) local dev build(s) differ from \(report.releaseTag):"
+                        }
+                        Text(headline)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(report.updates.isEmpty ? AthenaTheme.emerald : AthenaTheme.amber)
+                    }
                     ForEach(report.updates, id: \.fileName) { item in
-                        Text("• \(item.targetTitle) (\(item.fileName)): \(item.installedSha256Prefix ?? "none") → \(item.latestSha256Prefix)")
+                        let suffix = item.isLocalDevBuild ? " [local dev build]" : ""
+                        Text("• \(item.targetTitle) (\(item.fileName)): \(item.installedSha256Prefix ?? "none") → \(item.latestSha256Prefix)\(suffix)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(AthenaTheme.muted)
                     }

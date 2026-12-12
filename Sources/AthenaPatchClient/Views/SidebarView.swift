@@ -19,13 +19,30 @@ struct SidebarView: View {
                 .padding(.bottom, 8)
 
             List(selection: $viewModel.selection) {
-                Section("Library (\(viewModel.filteredEntries.count))") {
+                Section {
                     ForEach(viewModel.filteredEntries) { entry in
+                        let remoteUpdates = viewModel.remoteUpdates(for: entry)
                         LibraryRow(
                             entry: entry,
-                            needsSetup: !viewModel.setupIssues(for: entry).isEmpty
+                            needsSetup: !viewModel.setupIssues(for: entry).isEmpty,
+                            hasUpdate: !remoteUpdates.isEmpty,
+                            isLocalDevBuild: !remoteUpdates.isEmpty && remoteUpdates.allSatisfy(\.isLocalDevBuild)
                         )
                             .tag(SidebarSelection.game(entry.id))
+                    }
+                } header: {
+                    HStack(spacing: 4) {
+                        Text("Library (\(viewModel.filteredEntries.count))")
+                        Button {
+                            Task { await viewModel.rescanLibrary() }
+                        } label: {
+                            Text("(Rescan: ⌘R)")
+                                .foregroundStyle(AthenaTheme.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.isBusy)
+                        .help("Rescan Steam libraries, readiness, and profiles (⌘R)")
+                        Spacer(minLength: 0)
                     }
                 }
 
@@ -104,24 +121,11 @@ struct SidebarView: View {
                 Text("Athena Patch")
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
-                Text("Apple Silicon Client")
-                    .font(.caption2)
+                Text("v\(AthenaIdentity.version)")
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(AthenaTheme.muted)
             }
             Spacer()
-            Button {
-                Task {
-                    await viewModel.refreshReadiness()
-                    await viewModel.refreshLibrary()
-                }
-            } label: {
-                Label("Rescan library", systemImage: "arrow.clockwise")
-                    .labelStyle(.iconOnly)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AthenaTheme.muted)
-            }
-            .buttonStyle(.plain)
-            .help("Rescan Steam libraries, readiness, and profiles")
         }
     }
 
@@ -195,6 +199,8 @@ struct SidebarView: View {
 private struct LibraryRow: View {
     let entry: LibraryEntry
     let needsSetup: Bool
+    let hasUpdate: Bool
+    let isLocalDevBuild: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -203,7 +209,12 @@ private struct LibraryRow: View {
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
                 Spacer()
-                StatusBadge(status: entry.fixStatus, needsSetup: needsSetup)
+                StatusBadge(
+                    status: entry.fixStatus,
+                    needsSetup: needsSetup,
+                    hasUpdate: hasUpdate,
+                    isLocalDevBuild: isLocalDevBuild
+                )
             }
             HStack(spacing: 6) {
                 Text(entry.manifest.graphicsBackend)

@@ -12,6 +12,8 @@ struct GameHeroCard: View {
 
     var body: some View {
         let setupIssues = viewModel.setupIssues(for: entry)
+        let remoteUpdates = viewModel.remoteUpdates(for: entry)
+        let isLocalDevBuild = !remoteUpdates.isEmpty && remoteUpdates.allSatisfy(\.isLocalDevBuild)
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -20,7 +22,12 @@ struct GameHeroCard: View {
                             .font(.title.bold())
                             .foregroundStyle(.white)
                         SupportTierBadge(tier: entry.manifest.supportTier)
-                        StatusBadge(status: entry.fixStatus, needsSetup: !setupIssues.isEmpty)
+                        StatusBadge(
+                            status: entry.fixStatus,
+                            needsSetup: !setupIssues.isEmpty,
+                            hasUpdate: !remoteUpdates.isEmpty,
+                            isLocalDevBuild: isLocalDevBuild
+                        )
                     }
                     HStack(spacing: 12) {
                         Label(entry.manifest.graphicsBackend, systemImage: "cube.transparent")
@@ -63,7 +70,7 @@ struct GameHeroCard: View {
                 if !setupIssues.isEmpty {
                     setupIncompleteCallout(issues: setupIssues)
                 }
-                actionBar(setupIssues: setupIssues)
+                actionBar(setupIssues: setupIssues, remoteUpdates: remoteUpdates, isLocalDevBuild: isLocalDevBuild)
             }
         }
         .padding(20)
@@ -102,7 +109,15 @@ struct GameHeroCard: View {
     }
 
     @ViewBuilder
-    private func actionBar(setupIssues: [GameSetupIssue]) -> some View {
+    private func actionBar(
+        setupIssues: [GameSetupIssue],
+        remoteUpdates: [AvailableUpdateItem],
+        isLocalDevBuild: Bool
+    ) -> some View {
+        let remoteDetail = remoteUpdates.map { item in
+            "\(item.fileName): \(item.installedSha256Prefix ?? "none") → \(item.latestSha256Prefix) (\(item.releaseTag))"
+        }.joined(separator: ", ")
+
         HStack(spacing: 10) {
             switch entry.patchState {
             case .notPatched:
@@ -117,8 +132,27 @@ struct GameHeroCard: View {
                 .disabled(viewModel.isBusy)
 
             case .upToDate:
-                // With setup left over, the Finish Setup button below takes this badge's place.
-                if setupIssues.isEmpty {
+                if !remoteUpdates.isEmpty {
+                    Button {
+                        Task { await viewModel.applyReleasePayloads(for: entry) }
+                    } label: {
+                        Label(
+                            isLocalDevBuild ? "Restore Release Patch" : "Update Patch",
+                            systemImage: isLocalDevBuild ? "arrow.counterclockwise.circle.fill" : "arrow.down.circle.fill"
+                        )
+                        .font(.callout.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(isLocalDevBuild ? AthenaTheme.gold : AthenaTheme.amber)
+                    .foregroundStyle(.black)
+                    .disabled(viewModel.isBusy)
+                    .help(
+                        isLocalDevBuild
+                            ? "Deployed files match a local dev build that differs from canonical release: \(remoteDetail)"
+                            : "Update available in canonical release: \(remoteDetail)"
+                    )
+                } else if setupIssues.isEmpty {
+                    // With setup left over, the Finish Setup button below takes this badge's place.
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.seal.fill")
                             .foregroundStyle(AthenaTheme.emerald)
@@ -146,6 +180,21 @@ struct GameHeroCard: View {
                 .foregroundStyle(.black)
                 .disabled(viewModel.isBusy)
                 .help("Differs from standard defaults on: \(changedKeys.joined(separator: ", "))")
+
+                if !remoteUpdates.isEmpty {
+                    Button {
+                        Task { await viewModel.applyReleasePayloads(for: entry) }
+                    } label: {
+                        Label(
+                            isLocalDevBuild ? "Restore Release Patch" : "Update Patch",
+                            systemImage: isLocalDevBuild ? "arrow.counterclockwise.circle.fill" : "arrow.down.circle.fill"
+                        )
+                        .font(.callout.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(viewModel.isBusy)
+                    .help(remoteDetail)
+                }
 
             case .updateAvailable(let reason):
                 Button {
