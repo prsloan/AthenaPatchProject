@@ -308,7 +308,24 @@ public final class AthenaEngine: Sendable {
         notProtonLaunchersDirectory: URL = RunnerStackStrategy.defaultNotProtonLaunchersDirectory(),
         fs: FileSystemReading = LocalFileSystem()
     ) -> [PayloadAvailability] {
-        manifest.payloads.map { payload in
+        let effectivePayloads: [FilePayload]
+        if manifest.strategy == .runnerStack, let appId = manifest.steamAppId {
+            let runnerStrategy = RunnerStackStrategy(
+                runtimeDirectory: runtimeDirectory,
+                fallbackRuntimeDirectory: fallbackRuntimeDirectory,
+                notProtonLaunchersDirectory: notProtonLaunchersDirectory
+            )
+            let sharedName = runnerStrategy.sharedRunnerName(for: appId)
+            switch manifest.runnerPayloads(forSharedRunnerName: sharedName) {
+            case .supported(_, let resolved):
+                effectivePayloads = resolved
+            case .unsupported:
+                effectivePayloads = manifest.payloads
+            }
+        } else {
+            effectivePayloads = manifest.allPayloads
+        }
+        return effectivePayloads.map { payload in
             let primarySrc = runtimeDirectory.appendingPathComponent(payload.source)
             let srcURL: URL
             if fs.fileExists(at: primarySrc) {

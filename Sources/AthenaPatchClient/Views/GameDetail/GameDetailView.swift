@@ -26,7 +26,7 @@ struct GameDetailView: View {
                     if let legacy = snapshot.launchOptions, legacy.needsMigration {
                         LaunchOptionsMigrationCard(entry: entry, inspection: legacy, viewModel: viewModel)
                     }
-                    if !entry.manifest.payloads.isEmpty {
+                    if !entry.manifest.allPayloads.isEmpty {
                         PayloadReadinessCard(entry: entry, viewModel: viewModel)
                     }
                     if let sections = detailExtension?.detailSections(for: entry) {

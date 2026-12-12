@@ -26,6 +26,12 @@ public struct RunnerStackInspection: Equatable, Sendable {
     public let activeCacheFileCount: Int
     public let savedCacheFileCount: Int
     public let isGameRunning: Bool
+    /// Name of the active shared CrossOver runner directory (e.g., `"crossover-27.0.0.41303-fex"`).
+    public let activeRunnerName: String?
+    /// Matched `RunnerStackVariant.label`, if `runnerVariants` is configured and matched.
+    public let matchedVariantLabel: String?
+    /// `false` when `runnerVariants` is configured and `activeRunnerName` does not match any supported variant.
+    public let isRunnerSupported: Bool
 
     public init(
         runnerCloneExists: Bool,
@@ -36,7 +42,10 @@ public struct RunnerStackInspection: Equatable, Sendable {
         moltenVKCacheDirectory: String?,
         activeCacheFileCount: Int,
         savedCacheFileCount: Int,
-        isGameRunning: Bool
+        isGameRunning: Bool,
+        activeRunnerName: String? = nil,
+        matchedVariantLabel: String? = nil,
+        isRunnerSupported: Bool = true
     ) {
         self.runnerCloneExists = runnerCloneExists
         self.runnerClonePath = runnerClonePath
@@ -47,6 +56,9 @@ public struct RunnerStackInspection: Equatable, Sendable {
         self.activeCacheFileCount = activeCacheFileCount
         self.savedCacheFileCount = savedCacheFileCount
         self.isGameRunning = isGameRunning
+        self.activeRunnerName = activeRunnerName
+        self.matchedVariantLabel = matchedVariantLabel
+        self.isRunnerSupported = isRunnerSupported
     }
 }
 
@@ -142,6 +154,11 @@ public struct RunnerStackStrategy: FixStrategy {
         launcherDirectory(for: appId).appendingPathComponent("athena-saved", isDirectory: true)
     }
 
+    /// Manifest file read by NotProton's `prelaunch` auto-heal hook after a runner refresh.
+    public func prelaunchManifestURL(for appId: UInt32) -> URL {
+        launcherDirectory(for: appId).appendingPathComponent("athena-runner-stack.tsv")
+    }
+
     /// Resolves NotProton's shared CrossOver tree through `<launcher>/runner/bin` symlink.
     public func sharedRunnerRoot(for appId: UInt32) -> URL? {
         let runnerBin = runnerDirectory(for: appId).appendingPathComponent("bin")
@@ -155,6 +172,21 @@ public struct RunnerStackStrategy: FixStrategy {
             targetURL = runnerBin.deletingLastPathComponent().appendingPathComponent(linkTarget).standardizedFileURL
         }
         return targetURL.deletingLastPathComponent()
+    }
+
+    /// Extracts the shared CrossOver runner directory name (e.g., `"crossover-27.0.0.41303-fex"`)
+    /// from `<launcher>/runner/bin -> .../runners/<runnerName>/CrossOver/bin`.
+    public func sharedRunnerName(for appId: UInt32) -> String? {
+        guard let shared = sharedRunnerRoot(for: appId) else { return nil }
+        return Self.runnerName(fromSharedRoot: shared)
+    }
+
+    public static func runnerName(fromSharedRoot sharedRoot: URL) -> String {
+        let last = sharedRoot.lastPathComponent
+        if last.caseInsensitiveCompare("CrossOver") == .orderedSame {
+            return sharedRoot.deletingLastPathComponent().lastPathComponent
+        }
+        return last
     }
 
     /// Inspects runner clone, APFS materialization, MoltenVK pipeline cache, and running state.
@@ -185,6 +217,18 @@ public struct RunnerStackStrategy: FixStrategy {
         let pattern = manifest.runnerStack?.runningProcessPattern ?? manifest.executable
         let running = runningCheck(pattern)
 
+        let activeName = shared.map { Self.runnerName(fromSharedRoot: $0) }
+        let matchedLabel: String?
+        let isSupported: Bool
+        switch manifest.runnerPayloads(forSharedRunnerName: activeName) {
+        case .supported(let variant, _):
+            matchedLabel = variant?.label
+            isSupported = true
+        case .unsupported:
+            matchedLabel = nil
+            isSupported = false
+        }
+
         return RunnerStackInspection(
             runnerCloneExists: cloneExists,
             runnerClonePath: runnerDir.path,
@@ -194,14 +238,17 @@ public struct RunnerStackStrategy: FixStrategy {
             moltenVKCacheDirectory: cacheDir?.path,
             activeCacheFileCount: activeCount,
             savedCacheFileCount: savedCount,
-            isGameRunning: running
+            isGameRunning: running,
+            activeRunnerName: activeName,
+            matchedVariantLabel: matchedLabel,
+            isRunnerSupported: isSupported
         )
     }
 
     // MARK: - FixStrategy
 
     public func status(for manifest: GameManifest, installation: InstalledGame) async -> FixStatus {
-        guard let appId = manifest.steamAppId, !manifest.payloads.isEmpty else {
+        guard let appId = manifest.steamAppId, !manifest.allPayloads.isEmpty else {
             return .notInstalled
         }
         let runnerDir = runnerDirectory(for: appId)
@@ -209,12 +256,25 @@ public struct RunnerStackStrategy: FixStrategy {
             return .notInstalled
         }
 
+        let shared = sharedRunnerRoot(for: appId)
+        let activeName = shared.map { Self.runnerName(fromSharedRoot: $0) }
+        let effectivePayloads: [FilePayload]
+        switch manifest.runnerPayloads(forSharedRunnerName: activeName) {
+        case .supported(_, let resolved):
+            effectivePayloads = resolved
+        case .unsupported(let active, let supportedLabels):
+            return .error(Self.unsupportedRunnerMessage(
+                title: manifest.title,
+                activeRunnerName: active,
+                supportedLabels: supportedLabels
+            ))
+        }
+
         var matched = 0
         var hasCustomOrOutdated = false
         var missingOrDiffers: [String] = []
-        let shared = sharedRunnerRoot(for: appId)
 
-        for payload in manifest.payloads {
+        for payload in effectivePayloads {
             guard let dst = Self.destinationURL(
                 for: payload,
                 manifest: manifest,
@@ -267,13 +327,13 @@ public struct RunnerStackStrategy: FixStrategy {
             }
         }
 
-        if matched == manifest.payloads.count { return .installed }
+        if matched == effectivePayloads.count { return .installed }
         if matched == 0 && !hasCustomOrOutdated { return .notInstalled }
         return .partiallyInstalled(reason: summarizeIssues(missingOrDiffers))
     }
 
     public func install(manifest: GameManifest, installation: InstalledGame) async -> FixOperationResult {
-        guard let appId = manifest.steamAppId, !manifest.payloads.isEmpty else {
+        guard let appId = manifest.steamAppId, !manifest.allPayloads.isEmpty else {
             return FixOperationResult(succeeded: false, message: "Manifest \(manifest.id) declares no runner-stack payloads.")
         }
 
@@ -293,10 +353,28 @@ public struct RunnerStackStrategy: FixStrategy {
             )
         }
 
+        let activeName = Self.runnerName(fromSharedRoot: shared)
+        let matchedVariant: RunnerStackVariant?
+        let effectivePayloads: [FilePayload]
+        switch manifest.runnerPayloads(forSharedRunnerName: activeName) {
+        case .supported(let variant, let resolved):
+            matchedVariant = variant
+            effectivePayloads = resolved
+        case .unsupported(let active, let supportedLabels):
+            return FixOperationResult(
+                succeeded: false,
+                message: Self.unsupportedRunnerMessage(
+                    title: manifest.title,
+                    activeRunnerName: active,
+                    supportedLabels: supportedLabels
+                )
+            )
+        }
+
         // Verify all source binaries exist and match pinned SHA-256 BEFORE touching disk.
         var resolvedSources: [(payload: FilePayload, src: URL, srcHash: String)] = []
         var knownHashes: Set<String> = []
-        for payload in manifest.payloads {
+        for payload in effectivePayloads {
             let src = resolveSourceURL(for: payload)
             guard fs.fileExists(at: src) else {
                 return FixOperationResult(
@@ -388,10 +466,20 @@ public struct RunnerStackStrategy: FixStrategy {
         // 4. Restore matching MoltenVK pipeline cache files if absent.
         let restoredCache = await restoreMoltenVKCache(manifest: manifest, appId: appId)
 
+        // 5. Record runner-scoped payloads for NotProton's prelaunch auto-heal hook so a NotProton
+        // update that refreshes `launchers/<appId>/runner/` restores our verified stack automatically.
+        try? writePrelaunchManifest(
+            appId: appId,
+            activeRunnerName: activeName,
+            materializePaths: manifest.runnerStack?.materializePaths ?? [],
+            resolvedSources: resolvedSources
+        )
+
         let cacheNote = restoredCache > 0 ? " Restored \(restoredCache) saved MoltenVK cache file(s)." : ""
+        let variantNote = matchedVariant.map { " [\($0.label)]" } ?? ""
         return FixOperationResult(
             succeeded: true,
-            message: "Installed \(manifest.title) runner stack (\(changedCount) updated, \(manifest.payloads.count) verified).\(cacheNote)"
+            message: "Installed \(manifest.title) runner stack\(variantNote) (\(changedCount) updated, \(effectivePayloads.count) verified).\(cacheNote)"
         )
     }
 
@@ -408,6 +496,9 @@ public struct RunnerStackStrategy: FixStrategy {
             )
         }
 
+        // Remove the prelaunch auto-heal manifest so NotProton does not re-apply our stack after restore.
+        try? fs.removeItem(at: prelaunchManifestURL(for: appId))
+
         let runnerDir = runnerDirectory(for: appId)
         guard let shared = sharedRunnerRoot(for: appId), fs.directoryExists(at: runnerDir) else {
             return FixOperationResult(succeeded: true, message: "No NotProton runner clone found for \(manifest.title); nothing to restore.")
@@ -418,7 +509,14 @@ public struct RunnerStackStrategy: FixStrategy {
         var restoredCount = 0
         let materializedSet = Set(manifest.runnerStack?.materializePaths ?? [])
 
-        for payload in manifest.payloads {
+        // Deduplicate by (scope, destination) across all declared variants so stock restore works
+        // cleanly even if the user switched runners before restoring.
+        var seenTargets: Set<String> = []
+        let uniquePayloads = manifest.allPayloads.filter { payload in
+            seenTargets.insert("\(payload.resolvedTargetScope.rawValue):\(payload.destination)").inserted
+        }
+
+        for payload in uniquePayloads {
             guard let dst = Self.destinationURL(
                 for: payload,
                 manifest: manifest,
@@ -677,6 +775,35 @@ public struct RunnerStackStrategy: FixStrategy {
             }
         }
         return restored
+    }
+
+    private func writePrelaunchManifest(
+        appId: UInt32,
+        activeRunnerName: String,
+        materializePaths: [String],
+        resolvedSources: [(payload: FilePayload, src: URL, srcHash: String)]
+    ) throws {
+        var lines: [String] = [
+            "# Athena Patch prelaunch runner-stack manifest (auto-generated; do not edit)",
+            "RUNNER\t\(activeRunnerName)",
+        ]
+        for rel in materializePaths {
+            lines.append("MAT\t\(rel)")
+        }
+        for item in resolvedSources where item.payload.resolvedTargetScope == .notProtonRunner {
+            lines.append("FILE\t\(item.payload.destination)\t\(item.src.path)\t\(item.srcHash)")
+        }
+        let data = Data((lines.joined(separator: "\n") + "\n").utf8)
+        try fs.writeDataAtomically(data, to: prelaunchManifestURL(for: appId))
+    }
+
+    public static func unsupportedRunnerMessage(
+        title: String,
+        activeRunnerName: String,
+        supportedLabels: [String]
+    ) -> String {
+        let supported = supportedLabels.joined(separator: ", ")
+        return "\(title) is currently configured for NotProton runner '\(activeRunnerName)', which does not have a verified Wine/FEX overlay yet (supported: \(supported)). Switch Compatibility in Steam to a supported runner to avoid Wine protocol mismatches."
     }
 
     private func summarizeIssues(_ issues: [String]) -> String {

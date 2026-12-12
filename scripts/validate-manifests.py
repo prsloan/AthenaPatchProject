@@ -30,6 +30,24 @@ def validate_env_map(path: pathlib.Path, label: str, env: object, errors: list[s
             errors.append(f"{path.name}: env value for {k!r} in {label} must be a string")
 
 
+def validate_payload_item(path: pathlib.Path, label: str, item: object, errors: list[str]) -> None:
+    if not isinstance(item, dict):
+        errors.append(f"{path.name}: {label} must be an object")
+        return
+    for req in ("source", "destination"):
+        if not isinstance(item.get(req), str) or not item[req].strip():
+            errors.append(f"{path.name}: {label}.{req} must be non-empty string")
+    scope = item.get("targetScope")
+    if scope is not None and scope not in TARGET_SCOPES:
+        errors.append(f"{path.name}: {label}.targetScope invalid ({scope!r})")
+    fwd = item.get("forwardOriginalTo")
+    if fwd is not None and (not isinstance(fwd, str) or not fwd.strip()):
+        errors.append(f"{path.name}: {label}.forwardOriginalTo must be non-empty string or null")
+    sha = item.get("sha256")
+    if sha is not None and (not isinstance(sha, str) or not SHA256_RE.match(sha)):
+        errors.append(f"{path.name}: {label}.sha256 must be 64-char hex or null")
+
+
 def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[int]) -> list[str]:
     errors: list[str] = []
     try:
@@ -71,29 +89,48 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
         errors.append(f"{path.name}: invalid strategy {strategy!r}")
 
     payloads = data.get("payloads", [])
+    variant_payload_count = 0
+    runner_stack = data.get("runnerStack")
+    if runner_stack is not None:
+        if not isinstance(runner_stack, dict):
+            errors.append(f"{path.name}: runnerStack must be an object or null")
+        else:
+            variants = runner_stack.get("runnerVariants")
+            if variants is not None:
+                if not isinstance(variants, list):
+                    errors.append(f"{path.name}: runnerStack.runnerVariants must be a list or null")
+                else:
+                    for vidx, variant in enumerate(variants):
+                        vlabel = f"runnerStack.runnerVariants[{vidx}]"
+                        if not isinstance(variant, dict):
+                            errors.append(f"{path.name}: {vlabel} must be an object")
+                            continue
+                        for req in ("runnerPattern", "label"):
+                            if not isinstance(variant.get(req), str) or not variant[req].strip():
+                                errors.append(f"{path.name}: {vlabel}.{req} must be non-empty string")
+                        varch = variant.get("payloadArchive")
+                        if varch is not None and (not isinstance(varch, str) or not varch.strip()):
+                            errors.append(f"{path.name}: {vlabel}.payloadArchive must be non-empty string or null")
+                        vpayloads = variant.get("payloads")
+                        if not isinstance(vpayloads, list) or len(vpayloads) == 0:
+                            errors.append(f"{path.name}: {vlabel}.payloads must be a non-empty list")
+                        else:
+                            variant_payload_count += len(vpayloads)
+                            for pidx, item in enumerate(vpayloads):
+                                validate_payload_item(path, f"{vlabel}.payloads[{pidx}]", item, errors)
+
     if not isinstance(payloads, list):
         errors.append(f"{path.name}: payloads must be a list")
     else:
-        if strategy in ("declarative", "runnerStack") and len(payloads) == 0:
-            errors.append(f"{path.name}: {strategy} strategy must declare at least one payload")
+        total_payloads = len(payloads) + variant_payload_count
+        if strategy == "declarative" and len(payloads) == 0:
+            errors.append(f"{path.name}: declarative strategy must declare at least one payload")
+        if strategy == "runnerStack" and total_payloads == 0:
+            errors.append(f"{path.name}: runnerStack strategy must declare at least one payload")
         if strategy == "runnerStack" and app_id is None:
             errors.append(f"{path.name}: runnerStack strategy requires a steamAppId")
         for idx, item in enumerate(payloads):
-            if not isinstance(item, dict):
-                errors.append(f"{path.name}: payloads[{idx}] must be an object")
-                continue
-            for req in ("source", "destination"):
-                if not isinstance(item.get(req), str) or not item[req].strip():
-                    errors.append(f"{path.name}: payloads[{idx}].{req} must be non-empty string")
-            scope = item.get("targetScope")
-            if scope is not None and scope not in TARGET_SCOPES:
-                errors.append(f"{path.name}: payloads[{idx}].targetScope invalid ({scope!r})")
-            fwd = item.get("forwardOriginalTo")
-            if fwd is not None and (not isinstance(fwd, str) or not fwd.strip()):
-                errors.append(f"{path.name}: payloads[{idx}].forwardOriginalTo must be non-empty string or null")
-            sha = item.get("sha256")
-            if sha is not None and (not isinstance(sha, str) or not SHA256_RE.match(sha)):
-                errors.append(f"{path.name}: payloads[{idx}].sha256 must be 64-char hex or null")
+            validate_payload_item(path, f"payloads[{idx}]", item, errors)
 
     if strategy == "legacyScript":
         legacy = data.get("legacyInstaller")
