@@ -743,4 +743,18 @@ final class MSFS2024AddonsTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: installedToolbar.appendingPathComponent("marker.txt"), encoding: .utf8), "new")
         XCTAssertEqual(communityLeftovers(community), [])
     }
+
+    func testCompanionWineEnvironmentEnablesBackgroundControllerPTT() {
+        let runner = RosettaWineRunner(
+            name: "crossover-test",
+            cxRoot: tempRoot.appendingPathComponent("CrossOver", isDirectory: true),
+            wineLoader: tempRoot.appendingPathComponent("CrossOver/lib/wine/x86_64-unix/wine"),
+            wineServer: tempRoot.appendingPathComponent("CrossOver/bin/wineserver-x86")
+        )
+        let prefix = tempRoot.appendingPathComponent("pfx", isDirectory: true)
+        let batcEnv = BeyondATCManager.wineEnvironment(for: runner, prefix: prefix)
+        let vpilotEnv = VPilotManager.wineEnvironment(for: runner, prefix: prefix)
+        XCTAssertEqual(batcEnv["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"], "1")
+        XCTAssertEqual(vpilotEnv["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"], "1")
+    }
 }

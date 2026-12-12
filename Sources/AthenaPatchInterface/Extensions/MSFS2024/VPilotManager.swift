@@ -82,6 +82,9 @@ public struct RosettaWineRunner: Equatable, Sendable {
         env["WINEPREFIX"] = prefix.path
         env["WINEMSYNC"] = "1"
         env["WINEDEBUG"] = "-all"
+        // Allow Wine's SDL2 HID bus driver (winebus.so) to deliver joystick/yoke/gamepad
+        // Push-to-Talk buttons to BeyondATC and vPilot while MSFS 2024 has foreground focus.
+        env["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
         if let dllOverrides, !dllOverrides.isEmpty {
             env["WINEDLLOVERRIDES"] = dllOverrides
         }
