@@ -331,38 +331,65 @@ public struct PayloadRepository: Sendable {
     }
 
     /// Syncs all payloads required by `manifest`: prefers atomic `payloadArchive` download/extraction
-    /// when declared, otherwise falls back to individual payload downloads.
+    /// when declared (including any per-variant runner archive), otherwise falls back to individual downloads.
     public func syncManifestPayloads(for manifest: GameManifest) async throws -> [PayloadSyncItem] {
+        let variants = manifest.runnerStack?.runnerVariants ?? []
+        let primaryPayloads = manifest.payloads + variants.filter { $0.payloadArchive == nil }.flatMap(\.payloads)
+        let separateArchiveVariants = variants.filter { $0.payloadArchive != nil }
+
+        var allResults: [PayloadSyncItem] = []
+
         if let archiveName = manifest.payloadArchive {
             let index = try await fetchIndex()
-            guard index.artifacts[archiveName] != nil else {
-                return [PayloadSyncItem(fileName: archiveName, action: .missingFromIndex)]
-            }
-            // Check if every payload already exists in cache with matching pinned SHA-256.
-            let uniqueSources = Dictionary(grouping: manifest.payloads, by: \.source).compactMapValues(\.first)
-            let allPresent = !uniqueSources.isEmpty && uniqueSources.allSatisfy { source, payload in
-                let cached = cacheDirectory.appendingPathComponent(source)
-                guard fs.fileExists(at: cached) else { return false }
-                if let pinned = payload.sha256 {
-                    return (try? fs.sha256Hex(at: cached).lowercased()) == pinned.lowercased()
-                }
-                return true
-            }
-            if allPresent {
-                return uniqueSources.keys.sorted().map { source in
-                    let cached = cacheDirectory.appendingPathComponent(source)
-                    let hash = (try? fs.sha256Hex(at: cached)).map { String($0.prefix(8)) }
-                    return PayloadSyncItem(fileName: source, action: .alreadyUpToDate, sha256Prefix: hash, localPath: cached.path)
+            allResults.append(contentsOf: try await syncArchive(
+                named: archiveName,
+                expectedPayloads: primaryPayloads,
+                from: index
+            ))
+            for variant in separateArchiveVariants {
+                if let variantArchive = variant.payloadArchive, !variant.payloads.isEmpty {
+                    allResults.append(contentsOf: try await syncArchive(
+                        named: variantArchive,
+                        expectedPayloads: variant.payloads,
+                        from: index
+                    ))
                 }
             }
-            return try await downloadAndExtractArchive(named: archiveName, expectedPayloads: manifest.payloads, from: index)
+            return allResults
         }
-        return try await syncPayloads(names: manifest.payloads.map(\.source))
+        return try await syncPayloads(names: manifest.allPayloads.map(\.source))
+    }
+
+    private func syncArchive(
+        named archiveName: String,
+        expectedPayloads: [FilePayload],
+        from index: PayloadIndex
+    ) async throws -> [PayloadSyncItem] {
+        guard index.artifacts[archiveName] != nil else {
+            return [PayloadSyncItem(fileName: archiveName, action: .missingFromIndex)]
+        }
+        let uniqueSources = Dictionary(grouping: expectedPayloads, by: \.source).compactMapValues(\.first)
+        let allPresent = !uniqueSources.isEmpty && uniqueSources.allSatisfy { source, payload in
+            let cached = cacheDirectory.appendingPathComponent(source)
+            guard fs.fileExists(at: cached) else { return false }
+            if let pinned = payload.sha256 {
+                return (try? fs.sha256Hex(at: cached).lowercased()) == pinned.lowercased()
+            }
+            return true
+        }
+        if allPresent {
+            return uniqueSources.keys.sorted().map { source in
+                let cached = cacheDirectory.appendingPathComponent(source)
+                let hash = (try? fs.sha256Hex(at: cached)).map { String($0.prefix(8)) }
+                return PayloadSyncItem(fileName: source, action: .alreadyUpToDate, sha256Prefix: hash, localPath: cached.path)
+            }
+        }
+        return try await downloadAndExtractArchive(named: archiveName, expectedPayloads: expectedPayloads, from: index)
     }
 
     /// The payload files `manifest` needs that are in neither the local build folder nor the cache.
     public func missingPayloadSources(for manifest: GameManifest) -> [String] {
-        Set(manifest.payloads.map(\.source)).sorted().filter { resolvePayload(named: $0) == nil }
+        Set(manifest.allPayloads.map(\.source)).sorted().filter { resolvePayload(named: $0) == nil }
     }
 
     /// Downloads the payloads `manifest` needs that are not on this Mac yet, and nothing else.
@@ -424,14 +451,33 @@ public struct PayloadRepository: Sendable {
         var updates: [AvailableUpdateItem] = []
 
         // 1. Check installed games' declarative & runner-stack payloads
+        let launchersDir = hookManager.notProtonDirectory.appendingPathComponent("launchers", isDirectory: true)
         for entry in entries {
             guard let installation = entry.installation else { continue }
-            for payload in entry.manifest.payloads {
+            let payloadsToCheck: [FilePayload]
+            if entry.manifest.strategy == .runnerStack, let appId = entry.manifest.steamAppId {
+                let runnerStrategy = RunnerStackStrategy(
+                    runtimeDirectory: localBuildDirectory ?? cacheDirectory,
+                    fallbackRuntimeDirectory: cacheDirectory,
+                    notProtonLaunchersDirectory: launchersDir
+                )
+                let sharedName = runnerStrategy.sharedRunnerName(for: appId)
+                switch entry.manifest.runnerPayloads(forSharedRunnerName: sharedName) {
+                case .supported(_, let resolved):
+                    payloadsToCheck = resolved
+                case .unsupported:
+                    continue
+                }
+            } else {
+                payloadsToCheck = entry.manifest.allPayloads
+            }
+            for payload in payloadsToCheck {
                 guard let artifact = index.artifacts[payload.source] else { continue }
                 guard let dst = RunnerStackStrategy.destinationURL(
                     for: payload,
                     manifest: entry.manifest,
-                    installation: installation
+                    installation: installation,
+                    notProtonLaunchersDirectory: launchersDir
                 ) else { continue }
                 guard fs.fileExists(at: dst),
                       let installedHash = try? fs.sha256Hex(at: dst) else {

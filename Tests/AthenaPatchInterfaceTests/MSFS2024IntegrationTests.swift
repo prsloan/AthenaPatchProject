@@ -492,7 +492,21 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertEqual(msfs.steamAppId, 2537590)
         XCTAssertEqual(msfs.strategy, .runnerStack)
         XCTAssertEqual(msfs.uiExtensionId, "msfs-2024")
-        XCTAssertEqual(msfs.payloads.count, 29)
+        XCTAssertEqual(msfs.payloads.count, 6)
+        XCTAssertEqual(msfs.runnerStack?.runnerVariants?.count, 1)
+        XCTAssertEqual(msfs.allPayloads.count, 29)
+        if case .supported(let variant, let resolved) = msfs.runnerPayloads(forSharedRunnerName: "crossover-27.0.0.41303-fex") {
+            XCTAssertEqual(variant?.label, "CrossOver Preview 41303 (FEX)")
+            XCTAssertEqual(resolved.count, 29)
+        } else {
+            XCTFail("Expected crossover-27.0.0.41303-fex to be supported")
+        }
+        if case .unsupported(let active, let supportedLabels) = msfs.runnerPayloads(forSharedRunnerName: "crossover-27.0.0.41428-fex") {
+            XCTAssertEqual(active, "crossover-27.0.0.41428-fex")
+            XCTAssertEqual(supportedLabels, ["CrossOver Preview 41303 (FEX)"])
+        } else {
+            XCTFail("Expected crossover-27.0.0.41428-fex to be unsupported until a 41428 variant is added")
+        }
         XCTAssertEqual(msfs.payloadArchive, "msfs2024-fex-stack.tar.gz")
         XCTAssertEqual(msfs.runnerStack?.moltenVKCacheFormat, "hb5")
         XCTAssertEqual(msfs.defaultEnv["NOTPROTON_ATHENA_2537590"], "1")
@@ -504,6 +518,7 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertTrue(conf.contains("[NOTPROTON_ATHENA_2537590]"))
         XCTAssertTrue(conf.contains("apps = 2537590"))
         XCTAssertTrue(conf.contains("inject = 1"))
+        XCTAssertTrue(conf.contains("prelaunch = Library/Application Support/notproton/plugins/athena-prelaunch-2537590.sh"))
         XCTAssertTrue(conf.contains("overrides = d3d12,d3d12core,dxgi,d3d11,d3d10core=n,b;gameoverlayrenderer64,gameoverlayrenderer=d"))
         XCTAssertTrue(conf.contains("env = DXVK_RELAX_FEATURES=1"))
         XCTAssertTrue(conf.contains("env = VKD3D_CONFIG=force_native_fp16,no_staggered_submit"))
@@ -886,5 +901,564 @@ final class MSFS2024IntegrationTests: XCTestCase {
             XCTAssertTrue(names.contains("NAudio.Wasapi.dll"))
             XCTAssertTrue(names.contains("Concentus.dll"))
         }
+    }
+
+    // MARK: - Multi-Runner Variants & NotProton Prelaunch Auto-Heal
+
+    func testRunnerStackVariantPatternMatching() {
+        let exact = RunnerStackVariant(runnerPattern: "crossover-27.0.0.41303-fex", label: "41303", payloads: [])
+        XCTAssertTrue(exact.matches(runnerName: "crossover-27.0.0.41303-fex"))
+        XCTAssertTrue(exact.matches(runnerName: "CrossOver-27.0.0.41303-FEX"))
+        XCTAssertFalse(exact.matches(runnerName: "crossover-27.0.0.41428-fex"))
+
+        let wildcard = RunnerStackVariant(runnerPattern: "crossover-27.0.*-fex", label: "27.0 FEX", payloads: [])
+        XCTAssertTrue(wildcard.matches(runnerName: "crossover-27.0.0.41303-fex"))
+        XCTAssertTrue(wildcard.matches(runnerName: "crossover-27.0.1-fex"))
+        XCTAssertFalse(wildcard.matches(runnerName: "crossover-26.3.0-fex"))
+        XCTAssertFalse(wildcard.matches(runnerName: "crossover-27.0.0.41303-rosetta"))
+    }
+
+    func testRunnerStackRefusesUnsupportedRunnerAndSelectsMatchingVariant() async throws {
+        let fm = FileManager.default
+        let appId: UInt32 = 2537590
+        let runtimeDir = tempRoot.appendingPathComponent("runtime", isDirectory: true)
+        let launchersDir = tempRoot.appendingPathComponent("launchers", isDirectory: true)
+        let runnersDir = tempRoot.appendingPathComponent("runners", isDirectory: true)
+        let runnerDir = launchersDir.appendingPathComponent("\(appId)/runner", isDirectory: true)
+
+        func makeSharedRunner(name: String, stockNtdll: Data) throws -> URL {
+            let cx = runnersDir.appendingPathComponent("\(name)/CrossOver", isDirectory: true)
+            try fm.createDirectory(at: cx.appendingPathComponent("bin"), withIntermediateDirectories: true)
+            try fm.createDirectory(at: cx.appendingPathComponent("lib/aarch64"), withIntermediateDirectories: true)
+            try fm.createDirectory(at: cx.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+            try Data("stock-mvk".utf8).write(to: cx.appendingPathComponent("lib/aarch64/libMoltenVK.dylib"))
+            try stockNtdll.write(to: cx.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+            return cx
+        }
+
+        let cx41303 = try makeSharedRunner(name: "crossover-27.0.0.41303-fex", stockNtdll: Data("stock-41303".utf8))
+        let cx41428 = try makeSharedRunner(name: "crossover-27.0.0.41428-fex", stockNtdll: Data("stock-41428".utf8))
+        let cx99999 = try makeSharedRunner(name: "crossover-27.0.0.99999-fex", stockNtdll: Data("stock-99999".utf8))
+
+        // Prepare build-independent MoltenVK + two runner-specific ntdll.so payloads
+        let patchedMvk = Data("patched-mvk-common".utf8)
+        let patched41303 = Data("patched-ntdll-41303".utf8)
+        let patched41428 = Data("patched-ntdll-41428".utf8)
+        try fm.createDirectory(at: runtimeDir.appendingPathComponent("msfs2024"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: runtimeDir.appendingPathComponent("msfs2024-41428"), withIntermediateDirectories: true)
+        try patchedMvk.write(to: runtimeDir.appendingPathComponent("msfs2024/libMoltenVK.dylib"))
+        try patched41303.write(to: runtimeDir.appendingPathComponent("msfs2024/ntdll.so"))
+        try patched41428.write(to: runtimeDir.appendingPathComponent("msfs2024-41428/ntdll.so"))
+
+        let manifest = GameManifest(
+            id: "msfs-2024",
+            title: "Microsoft Flight Simulator 2024",
+            steamAppId: appId,
+            executable: "FlightSimulator2024.exe",
+            supportTier: .playable,
+            graphicsBackend: "vkd3d-proton + MoltenVK",
+            summary: "Multi-runner test",
+            strategy: .runnerStack,
+            payloads: [
+                FilePayload(
+                    source: "msfs2024/libMoltenVK.dylib",
+                    destination: "lib/aarch64/libMoltenVK.dylib",
+                    targetScope: .notProtonRunner,
+                    sha256: sha256(patchedMvk)
+                ),
+            ],
+            runnerStack: RunnerStackConfig(
+                materializePaths: ["lib/aarch64"],
+                runnerVariants: [
+                    RunnerStackVariant(
+                        runnerPattern: "crossover-27.0.0.41303-fex",
+                        label: "CrossOver Preview 41303 (FEX)",
+                        payloads: [
+                            FilePayload(
+                                source: "msfs2024/ntdll.so",
+                                destination: "lib/wine/aarch64-unix/ntdll.so",
+                                targetScope: .notProtonRunner,
+                                sha256: sha256(patched41303)
+                            ),
+                        ]
+                    ),
+                    RunnerStackVariant(
+                        runnerPattern: "crossover-27.0.0.41428-fex",
+                        label: "CrossOver Preview 41428 (FEX)",
+                        payloadArchive: "msfs2024-fex-41428-stack.tar.gz",
+                        payloads: [
+                            FilePayload(
+                                source: "msfs2024-41428/ntdll.so",
+                                destination: "lib/wine/aarch64-unix/ntdll.so",
+                                targetScope: .notProtonRunner,
+                                sha256: sha256(patched41428)
+                            ),
+                        ]
+                    ),
+                ]
+            )
+        )
+
+        let installation = InstalledGame(
+            steamAppId: appId,
+            name: "MSFS 2024",
+            installDirectory: tempRoot.appendingPathComponent("MSFS2024")
+        )
+        let strategy = RunnerStackStrategy(
+            runtimeDirectory: runtimeDir,
+            notProtonLaunchersDirectory: launchersDir,
+            darwinUserCacheDirectory: tempRoot.appendingPathComponent("darwin-cache", isDirectory: true),
+            isProcessRunning: { _ in false }
+        )
+
+        func pointRunner(to cx: URL, stockNtdll: Data) throws {
+            try? fm.removeItem(at: runnerDir)
+            try fm.createDirectory(at: runnerDir.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+            try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("bin"), withDestinationURL: cx.appendingPathComponent("bin"))
+            try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("lib/aarch64"), withDestinationURL: cx.appendingPathComponent("lib/aarch64"))
+            try stockNtdll.write(to: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+        }
+
+        // 1. Unsupported runner (99999) is refused cleanly without modifying files.
+        try pointRunner(to: cx99999, stockNtdll: Data("stock-99999".utf8))
+        let unsupportedInspection = strategy.inspect(manifest: manifest, installation: installation)
+        XCTAssertEqual(unsupportedInspection.activeRunnerName, "crossover-27.0.0.99999-fex")
+        XCTAssertFalse(unsupportedInspection.isRunnerSupported)
+        XCTAssertNil(unsupportedInspection.matchedVariantLabel)
+
+        let unsupportedStatus = await strategy.status(for: manifest, installation: installation)
+        if case .error(let msg) = unsupportedStatus {
+            XCTAssertTrue(msg.contains("crossover-27.0.0.99999-fex"), msg)
+            XCTAssertTrue(msg.contains("CrossOver Preview 41303 (FEX)"), msg)
+        } else {
+            XCTFail("Expected .error for unsupported runner, got \(unsupportedStatus)")
+        }
+        let refuseRes = await strategy.install(manifest: manifest, installation: installation)
+        XCTAssertFalse(refuseRes.succeeded)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so")), Data("stock-99999".utf8))
+
+        // 2. Supported runner 41303 installs 41303 variant + common MoltenVK.
+        try pointRunner(to: cx41303, stockNtdll: Data("stock-41303".utf8))
+        let res41303 = await strategy.install(manifest: manifest, installation: installation)
+        XCTAssertTrue(res41303.succeeded, res41303.message)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so")), patched41303)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/aarch64/libMoltenVK.dylib")), patchedMvk)
+        let status41303 = await strategy.status(for: manifest, installation: installation)
+        XCTAssertEqual(status41303, .installed)
+
+        // 3. Supported runner 41428 installs 41428 variant + common MoltenVK.
+        try pointRunner(to: cx41428, stockNtdll: Data("stock-41428".utf8))
+        let res41428 = await strategy.install(manifest: manifest, installation: installation)
+        XCTAssertTrue(res41428.succeeded, res41428.message)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so")), patched41428)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/aarch64/libMoltenVK.dylib")), patchedMvk)
+        let status41428 = await strategy.status(for: manifest, installation: installation)
+        XCTAssertEqual(status41428, .installed)
+    }
+
+    func testPrelaunchScriptAutoHealsAfterNotProtonRefreshAndSkipsWrongRunner() async throws {
+        let fm = FileManager.default
+        let appId: UInt32 = 2537590
+        let fakeHome = tempRoot.appendingPathComponent("fake-home", isDirectory: true)
+        let runtimeDir = tempRoot.appendingPathComponent("runtime", isDirectory: true)
+        let npDir = fakeHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        let pluginsDir = npDir.appendingPathComponent("plugins", isDirectory: true)
+        let launchersDir = npDir.appendingPathComponent("launchers", isDirectory: true)
+        let runnersDir = npDir.appendingPathComponent("runners", isDirectory: true)
+        let runnerDir = launchersDir.appendingPathComponent("\(appId)/runner", isDirectory: true)
+
+        try fm.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+        try Data("host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
+        try Data("1.3.1\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+
+        // Mock shared 41303 and 41428 CrossOver trees
+        let cx41303 = runnersDir.appendingPathComponent("crossover-27.0.0.41303-fex/CrossOver", isDirectory: true)
+        let cx41428 = runnersDir.appendingPathComponent("crossover-27.0.0.41428-fex/CrossOver", isDirectory: true)
+        for (cx, tag) in [(cx41303, "41303"), (cx41428, "41428")] {
+            try fm.createDirectory(at: cx.appendingPathComponent("bin"), withIntermediateDirectories: true)
+            try fm.createDirectory(at: cx.appendingPathComponent("lib/aarch64"), withIntermediateDirectories: true)
+            try fm.createDirectory(at: cx.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+            try Data("stock-mvk-\(tag)".utf8).write(to: cx.appendingPathComponent("lib/aarch64/libMoltenVK.dylib"))
+            try Data("stock-ntdll-\(tag)".utf8).write(to: cx.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+        }
+
+        // Initial per-game runner clone pointing at 41303
+        try fm.createDirectory(at: runnerDir.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("bin"), withDestinationURL: cx41303.appendingPathComponent("bin"))
+        try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("lib/aarch64"), withDestinationURL: cx41303.appendingPathComponent("lib/aarch64"))
+        try Data("stock-ntdll-41303".utf8).write(to: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+
+        // Stage verified payloads
+        let patchedMvk = Data("athena-patched-mvk".utf8)
+        let patchedNtdll = Data("athena-patched-ntdll-41303".utf8)
+        try fm.createDirectory(at: runtimeDir.appendingPathComponent("msfs2024"), withIntermediateDirectories: true)
+        try patchedMvk.write(to: runtimeDir.appendingPathComponent("msfs2024/libMoltenVK.dylib"))
+        try patchedNtdll.write(to: runtimeDir.appendingPathComponent("msfs2024/ntdll.so"))
+
+        let manifest = GameManifest(
+            id: "msfs-2024",
+            title: "Microsoft Flight Simulator 2024",
+            steamAppId: appId,
+            executable: "FlightSimulator2024.exe",
+            supportTier: .playable,
+            graphicsBackend: "vkd3d-proton + MoltenVK",
+            summary: "Prelaunch auto-heal test",
+            strategy: .runnerStack,
+            payloads: [
+                FilePayload(
+                    source: "msfs2024/libMoltenVK.dylib",
+                    destination: "lib/aarch64/libMoltenVK.dylib",
+                    targetScope: .notProtonRunner,
+                    sha256: sha256(patchedMvk)
+                ),
+            ],
+            runnerStack: RunnerStackConfig(
+                materializePaths: ["lib/aarch64"],
+                runnerVariants: [
+                    RunnerStackVariant(
+                        runnerPattern: "crossover-27.0.0.41303-fex",
+                        label: "CrossOver Preview 41303 (FEX)",
+                        payloads: [
+                            FilePayload(
+                                source: "msfs2024/ntdll.so",
+                                destination: "lib/wine/aarch64-unix/ntdll.so",
+                                targetScope: .notProtonRunner,
+                                sha256: sha256(patchedNtdll)
+                            ),
+                        ]
+                    ),
+                ]
+            )
+        )
+
+        let installation = InstalledGame(steamAppId: appId, name: "MSFS 2024", installDirectory: tempRoot.appendingPathComponent("MSFS2024"))
+        let strategy = RunnerStackStrategy(
+            runtimeDirectory: runtimeDir,
+            notProtonLaunchersDirectory: launchersDir,
+            darwinUserCacheDirectory: tempRoot.appendingPathComponent("darwin-cache", isDirectory: true),
+            isProcessRunning: { _ in false }
+        )
+
+        // 1. Install runner stack + sync NotProton plugin conf & prelaunch script
+        let installRes = await strategy.install(manifest: manifest, installation: installation)
+        XCTAssertTrue(installRes.succeeded, installRes.message)
+        XCTAssertTrue(fm.fileExists(atPath: strategy.prelaunchManifestURL(for: appId).path))
+
+        let hookMgr = AthenaHookManager(runtimeBuildDirectory: runtimeDir, home: fakeHome)
+        try hookMgr.syncGameProfilePluginConf(for: manifest, profile: GameProfile(appId: appId, values: [:]))
+        let prelaunchScript = hookMgr.installedPrelaunchScriptURL(for: appId)
+        XCTAssertTrue(fm.isExecutableFile(atPath: prelaunchScript.path))
+
+        // 2. Simulate NotProton wiping and re-cloning runner/ on an update
+        try fm.removeItem(at: runnerDir)
+        try fm.createDirectory(at: runnerDir.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("bin"), withDestinationURL: cx41303.appendingPathComponent("bin"))
+        try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("lib/aarch64"), withDestinationURL: cx41303.appendingPathComponent("lib/aarch64"))
+        try Data("stock-ntdll-41303".utf8).write(to: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+
+        // 3. Execute the prelaunch hook just as NotProton does before Wine launches
+        let runner = SystemProcessRunner()
+        let healRun = await runner.run(
+            executable: prelaunchScript.path,
+            arguments: ["prelaunch", "FlightSimulator2024.exe"],
+            environment: ["HOME": fakeHome.path, "PATH": "/usr/bin:/bin"]
+        )
+        XCTAssertEqual(healRun.exitCode, 0, healRun.output)
+        XCTAssertTrue(healRun.output.contains("Auto-healed 2537590 runner stack"), healRun.output)
+
+        // Verify lib/aarch64 was re-materialized, patched files restored, and shared runner untouched
+        let matAttrs = try fm.attributesOfItem(atPath: runnerDir.appendingPathComponent("lib/aarch64").path)
+        XCTAssertNotEqual(matAttrs[.type] as? FileAttributeType, .typeSymbolicLink)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/aarch64/libMoltenVK.dylib")), patchedMvk)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so")), patchedNtdll)
+        XCTAssertEqual(try Data(contentsOf: cx41303.appendingPathComponent("lib/aarch64/libMoltenVK.dylib")), Data("stock-mvk-41303".utf8))
+        let healedStatus = await strategy.status(for: manifest, installation: installation)
+        XCTAssertEqual(healedStatus, .installed)
+
+        // 4. Second run when already healed is a clean no-op
+        let noopRun = await runner.run(
+            executable: prelaunchScript.path,
+            arguments: ["prelaunch", "FlightSimulator2024.exe"],
+            environment: ["HOME": fakeHome.path, "PATH": "/usr/bin:/bin"]
+        )
+        XCTAssertEqual(noopRun.exitCode, 0, noopRun.output)
+        XCTAssertFalse(noopRun.output.contains("Auto-healed"), noopRun.output)
+
+        // 5. Switch runner to 41428 -> prelaunch script MUST skip without touching 41428 files!
+        try fm.removeItem(at: runnerDir)
+        try fm.createDirectory(at: runnerDir.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("bin"), withDestinationURL: cx41428.appendingPathComponent("bin"))
+        try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("lib/aarch64"), withDestinationURL: cx41428.appendingPathComponent("lib/aarch64"))
+        try Data("stock-ntdll-41428".utf8).write(to: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+
+        let skipRun = await runner.run(
+            executable: prelaunchScript.path,
+            arguments: ["prelaunch", "FlightSimulator2024.exe"],
+            environment: ["HOME": fakeHome.path, "PATH": "/usr/bin:/bin"]
+        )
+        XCTAssertEqual(skipRun.exitCode, 0, skipRun.output)
+        XCTAssertTrue(skipRun.output.contains("Skipping runner stack auto-heal"), skipRun.output)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so")), Data("stock-ntdll-41428".utf8))
+
+        // 6. Restore removes the prelaunch manifest & hook cleanup removes conf + script
+        let restoreRes = await strategy.restore(manifest: manifest, installation: installation)
+        XCTAssertTrue(restoreRes.succeeded, restoreRes.message)
+        XCTAssertFalse(fm.fileExists(atPath: strategy.prelaunchManifestURL(for: appId).path))
+        try hookMgr.removeGameProfilePluginConf(for: appId)
+        XCTAssertFalse(fm.fileExists(atPath: prelaunchScript.path))
+        XCTAssertFalse(fm.fileExists(atPath: hookMgr.installedProfileConfURL(for: appId).path))
+    }
+
+    func testPrelaunchAbortsAtomicallyWhenAnyCachedPayloadIsMissingOrChanged() async throws {
+        let fm = FileManager.default
+        let appId: UInt32 = 2537590
+        let fakeHome = tempRoot.appendingPathComponent("atomic-home", isDirectory: true)
+        let runtimeDir = tempRoot.appendingPathComponent("atomic-runtime", isDirectory: true)
+        let npDir = fakeHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        let pluginsDir = npDir.appendingPathComponent("plugins", isDirectory: true)
+        let launchersDir = npDir.appendingPathComponent("launchers", isDirectory: true)
+        let cx41303 = npDir.appendingPathComponent("runners/crossover-27.0.0.41303-fex/CrossOver", isDirectory: true)
+        let runnerDir = launchersDir.appendingPathComponent("\(appId)/runner", isDirectory: true)
+
+        try fm.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+        try Data("host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
+        try Data("1.3.1\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+
+        try fm.createDirectory(at: cx41303.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cx41303.appendingPathComponent("lib/aarch64"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cx41303.appendingPathComponent("lib/wine/aarch64-windows"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cx41303.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+
+        let stockMvk = Data("stock-mvk".utf8)
+        let stockNtdllDll = Data("stock-ntdll-dll".utf8)
+        let stockNtdllSo = Data("stock-ntdll-so".utf8)
+        try stockMvk.write(to: cx41303.appendingPathComponent("lib/aarch64/libMoltenVK.dylib"))
+        try stockNtdllDll.write(to: cx41303.appendingPathComponent("lib/wine/aarch64-windows/ntdll.dll"))
+        try stockNtdllSo.write(to: cx41303.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+
+        func simulateRefresh() throws {
+            try? fm.removeItem(at: runnerDir)
+            try fm.createDirectory(at: runnerDir.appendingPathComponent("lib/wine/aarch64-windows"), withIntermediateDirectories: true)
+            try fm.createDirectory(at: runnerDir.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+            try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("bin"), withDestinationURL: cx41303.appendingPathComponent("bin"))
+            try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("lib/aarch64"), withDestinationURL: cx41303.appendingPathComponent("lib/aarch64"))
+            try Data(contentsOf: cx41303.appendingPathComponent("lib/wine/aarch64-windows/ntdll.dll"))
+                .write(to: runnerDir.appendingPathComponent("lib/wine/aarch64-windows/ntdll.dll"))
+            try Data(contentsOf: cx41303.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+                .write(to: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+        }
+
+        try simulateRefresh()
+
+        let patchedMvk = Data("patched-mvk".utf8)
+        let patchedNtdllDll = Data("patched-ntdll-dll".utf8)
+        let patchedNtdllSo = Data("patched-ntdll-so".utf8)
+        try fm.createDirectory(at: runtimeDir.appendingPathComponent("msfs2024"), withIntermediateDirectories: true)
+        try patchedMvk.write(to: runtimeDir.appendingPathComponent("msfs2024/libMoltenVK.dylib"))
+        try patchedNtdllDll.write(to: runtimeDir.appendingPathComponent("msfs2024/ntdll.dll"))
+        try patchedNtdllSo.write(to: runtimeDir.appendingPathComponent("msfs2024/ntdll.so"))
+
+        let manifest = GameManifest(
+            id: "msfs-2024",
+            title: "Microsoft Flight Simulator 2024",
+            steamAppId: appId,
+            executable: "FlightSimulator2024.exe",
+            supportTier: .playable,
+            graphicsBackend: "vkd3d-proton + MoltenVK",
+            summary: "Atomic prelaunch test",
+            strategy: .runnerStack,
+            payloads: [
+                FilePayload(source: "msfs2024/libMoltenVK.dylib", destination: "lib/aarch64/libMoltenVK.dylib", targetScope: .notProtonRunner, sha256: sha256(patchedMvk)),
+            ],
+            runnerStack: RunnerStackConfig(
+                materializePaths: ["lib/aarch64"],
+                runnerVariants: [
+                    RunnerStackVariant(
+                        runnerPattern: "crossover-27.0.0.41303-fex",
+                        label: "CrossOver Preview 41303 (FEX)",
+                        payloads: [
+                            FilePayload(source: "msfs2024/ntdll.dll", destination: "lib/wine/aarch64-windows/ntdll.dll", targetScope: .notProtonRunner, sha256: sha256(patchedNtdllDll)),
+                            FilePayload(source: "msfs2024/ntdll.so", destination: "lib/wine/aarch64-unix/ntdll.so", targetScope: .notProtonRunner, sha256: sha256(patchedNtdllSo)),
+                        ]
+                    ),
+                ]
+            )
+        )
+
+        let installation = InstalledGame(steamAppId: appId, name: "MSFS 2024", installDirectory: tempRoot.appendingPathComponent("MSFS2024"))
+        let strategy = RunnerStackStrategy(
+            runtimeDirectory: runtimeDir,
+            notProtonLaunchersDirectory: launchersDir,
+            darwinUserCacheDirectory: tempRoot.appendingPathComponent("darwin-cache", isDirectory: true),
+            isProcessRunning: { _ in false }
+        )
+        let installRes = await strategy.install(manifest: manifest, installation: installation)
+        XCTAssertTrue(installRes.succeeded, installRes.message)
+
+        let hookMgr = AthenaHookManager(runtimeBuildDirectory: runtimeDir, home: fakeHome)
+        try hookMgr.syncGameProfilePluginConf(for: manifest, profile: GameProfile(appId: appId, values: [:]))
+        let prelaunchScript = hookMgr.installedPrelaunchScriptURL(for: appId)
+        let runner = SystemProcessRunner()
+
+        // Case A: Cached ntdll.so was deleted while ntdll.dll and libMoltenVK remain cached.
+        // Hook must abort completely without half-patching ntdll.dll or materializing lib/aarch64.
+        try simulateRefresh()
+        try fm.removeItem(at: runtimeDir.appendingPathComponent("msfs2024/ntdll.so"))
+
+        let missingRun = await runner.run(
+            executable: prelaunchScript.path,
+            arguments: ["prelaunch", "FlightSimulator2024.exe"],
+            environment: ["HOME": fakeHome.path, "PATH": "/usr/bin:/bin"]
+        )
+        XCTAssertEqual(missingRun.exitCode, 0, missingRun.output)
+        XCTAssertTrue(missingRun.output.contains("Aborting runner stack auto-heal"), missingRun.output)
+        XCTAssertTrue(missingRun.output.contains("missing cached payload"), missingRun.output)
+        XCTAssertFalse(missingRun.output.contains("Auto-healed"), missingRun.output)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-windows/ntdll.dll")), stockNtdllDll)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so")), stockNtdllSo)
+        let linkTypeA = try fm.attributesOfItem(atPath: runnerDir.appendingPathComponent("lib/aarch64").path)[.type] as? FileAttributeType
+        XCTAssertEqual(linkTypeA, .typeSymbolicLink)
+
+        // Case B: Cached ntdll.so was re-downloaded with a different SHA-256 (stale TSV).
+        // Hook must abort completely without restoring ntdll.dll against mismatched ntdll.so.
+        try Data("newer-redownloaded-ntdll-so".utf8).write(to: runtimeDir.appendingPathComponent("msfs2024/ntdll.so"))
+
+        let mismatchRun = await runner.run(
+            executable: prelaunchScript.path,
+            arguments: ["prelaunch", "FlightSimulator2024.exe"],
+            environment: ["HOME": fakeHome.path, "PATH": "/usr/bin:/bin"]
+        )
+        XCTAssertEqual(mismatchRun.exitCode, 0, mismatchRun.output)
+        XCTAssertTrue(mismatchRun.output.contains("Aborting runner stack auto-heal"), mismatchRun.output)
+        XCTAssertTrue(mismatchRun.output.contains("SHA-256 mismatch"), mismatchRun.output)
+        XCTAssertFalse(mismatchRun.output.contains("Auto-healed"), mismatchRun.output)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-windows/ntdll.dll")), stockNtdllDll)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so")), stockNtdllSo)
+        let linkTypeB = try fm.attributesOfItem(atPath: runnerDir.appendingPathComponent("lib/aarch64").path)[.type] as? FileAttributeType
+        XCTAssertEqual(linkTypeB, .typeSymbolicLink)
+    }
+
+    func testPrelaunchAbortsWhenSharedRunnerBinaryChangesInPlaceUnderSameName() async throws {
+        let fm = FileManager.default
+        let appId: UInt32 = 2537590
+        let fakeHome = tempRoot.appendingPathComponent("inplace-home", isDirectory: true)
+        let runtimeDir = tempRoot.appendingPathComponent("inplace-runtime", isDirectory: true)
+        let npDir = fakeHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        let pluginsDir = npDir.appendingPathComponent("plugins", isDirectory: true)
+        let launchersDir = npDir.appendingPathComponent("launchers", isDirectory: true)
+        let cx41303 = npDir.appendingPathComponent("runners/crossover-27.0.0.41303-fex/CrossOver", isDirectory: true)
+        let runnerDir = launchersDir.appendingPathComponent("\(appId)/runner", isDirectory: true)
+
+        try fm.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+        try Data("host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
+        try Data("1.3.1\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+
+        try fm.createDirectory(at: cx41303.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cx41303.appendingPathComponent("lib/aarch64"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cx41303.appendingPathComponent("lib/wine/aarch64-windows"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cx41303.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+
+        try Data("stock-mvk".utf8).write(to: cx41303.appendingPathComponent("lib/aarch64/libMoltenVK.dylib"))
+        try Data("stock-ntdll-dll-v1".utf8).write(to: cx41303.appendingPathComponent("lib/wine/aarch64-windows/ntdll.dll"))
+        try Data("stock-ntdll-so-v1".utf8).write(to: cx41303.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+        try Data("lsteamclient-1.3.0".utf8).write(to: cx41303.appendingPathComponent("lib/wine/aarch64-unix/lsteamclient.so"))
+
+        func simulateRefresh() throws {
+            try? fm.removeItem(at: runnerDir)
+            try fm.createDirectory(at: runnerDir.appendingPathComponent("lib/wine/aarch64-windows"), withIntermediateDirectories: true)
+            try fm.createDirectory(at: runnerDir.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+            try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("bin"), withDestinationURL: cx41303.appendingPathComponent("bin"))
+            try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("lib/aarch64"), withDestinationURL: cx41303.appendingPathComponent("lib/aarch64"))
+            try Data(contentsOf: cx41303.appendingPathComponent("lib/wine/aarch64-windows/ntdll.dll"))
+                .write(to: runnerDir.appendingPathComponent("lib/wine/aarch64-windows/ntdll.dll"))
+            try Data(contentsOf: cx41303.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+                .write(to: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so"))
+        }
+
+        try simulateRefresh()
+
+        let patchedMvk = Data("patched-mvk".utf8)
+        let patchedNtdllDll = Data("patched-ntdll-dll".utf8)
+        let patchedNtdllSo = Data("patched-ntdll-so".utf8)
+        try fm.createDirectory(at: runtimeDir.appendingPathComponent("msfs2024"), withIntermediateDirectories: true)
+        try patchedMvk.write(to: runtimeDir.appendingPathComponent("msfs2024/libMoltenVK.dylib"))
+        try patchedNtdllDll.write(to: runtimeDir.appendingPathComponent("msfs2024/ntdll.dll"))
+        try patchedNtdllSo.write(to: runtimeDir.appendingPathComponent("msfs2024/ntdll.so"))
+
+        let manifest = GameManifest(
+            id: "msfs-2024",
+            title: "Microsoft Flight Simulator 2024",
+            steamAppId: appId,
+            executable: "FlightSimulator2024.exe",
+            supportTier: .playable,
+            graphicsBackend: "vkd3d-proton + MoltenVK",
+            summary: "In-place shared runner change test",
+            strategy: .runnerStack,
+            payloads: [
+                FilePayload(source: "msfs2024/libMoltenVK.dylib", destination: "lib/aarch64/libMoltenVK.dylib", targetScope: .notProtonRunner, sha256: sha256(patchedMvk)),
+            ],
+            runnerStack: RunnerStackConfig(
+                materializePaths: ["lib/aarch64"],
+                runnerVariants: [
+                    RunnerStackVariant(
+                        runnerPattern: "crossover-27.0.0.41303-fex",
+                        label: "CrossOver Preview 41303 (FEX)",
+                        payloads: [
+                            FilePayload(source: "msfs2024/ntdll.dll", destination: "lib/wine/aarch64-windows/ntdll.dll", targetScope: .notProtonRunner, sha256: sha256(patchedNtdllDll)),
+                            FilePayload(source: "msfs2024/ntdll.so", destination: "lib/wine/aarch64-unix/ntdll.so", targetScope: .notProtonRunner, sha256: sha256(patchedNtdllSo)),
+                        ]
+                    ),
+                ]
+            )
+        )
+
+        let installation = InstalledGame(steamAppId: appId, name: "MSFS 2024", installDirectory: tempRoot.appendingPathComponent("MSFS2024"))
+        let strategy = RunnerStackStrategy(
+            runtimeDirectory: runtimeDir,
+            notProtonLaunchersDirectory: launchersDir,
+            darwinUserCacheDirectory: tempRoot.appendingPathComponent("darwin-cache", isDirectory: true),
+            isProcessRunning: { _ in false }
+        )
+        let installRes = await strategy.install(manifest: manifest, installation: installation)
+        XCTAssertTrue(installRes.succeeded, installRes.message)
+
+        let hookMgr = AthenaHookManager(runtimeBuildDirectory: runtimeDir, home: fakeHome)
+        try hookMgr.syncGameProfilePluginConf(for: manifest, profile: GameProfile(appId: appId, values: [:]))
+        let prelaunchScript = hookMgr.installedPrelaunchScriptURL(for: appId)
+        let runner = SystemProcessRunner()
+
+        // 1. Unrelated file (lsteamclient.so) updated in place under the same runner folder triggers refresh:
+        // all replaced stock binaries still match their recorded hashes, so auto-heal succeeds.
+        try Data("lsteamclient-1.3.1".utf8).write(to: cx41303.appendingPathComponent("lib/wine/aarch64-unix/lsteamclient.so"))
+        try simulateRefresh()
+        let okHeal = await runner.run(
+            executable: prelaunchScript.path,
+            arguments: ["prelaunch", "FlightSimulator2024.exe"],
+            environment: ["HOME": fakeHome.path, "PATH": "/usr/bin:/bin"]
+        )
+        XCTAssertEqual(okHeal.exitCode, 0, okHeal.output)
+        XCTAssertTrue(okHeal.output.contains("Auto-healed 2537590 runner stack"), okHeal.output)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-windows/ntdll.dll")), patchedNtdllDll)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so")), patchedNtdllSo)
+
+        // 2. Replaced file (ntdll.dll) updated in place under the SAME folder name (crossover-27.0.0.41303-fex):
+        // stock hash no longer matches -> hook MUST abort cleanly without reinstating old patched build!
+        let updatedStockNtdllDll = Data("stock-ntdll-dll-v2-in-place-update".utf8)
+        try updatedStockNtdllDll.write(to: cx41303.appendingPathComponent("lib/wine/aarch64-windows/ntdll.dll"))
+        try simulateRefresh()
+
+        let blockedHeal = await runner.run(
+            executable: prelaunchScript.path,
+            arguments: ["prelaunch", "FlightSimulator2024.exe"],
+            environment: ["HOME": fakeHome.path, "PATH": "/usr/bin:/bin"]
+        )
+        XCTAssertEqual(blockedHeal.exitCode, 0, blockedHeal.output)
+        XCTAssertTrue(blockedHeal.output.contains("Aborting runner stack auto-heal"), blockedHeal.output)
+        XCTAssertTrue(blockedHeal.output.contains("shared runner file 'lib/wine/aarch64-windows/ntdll.dll' changed since install"), blockedHeal.output)
+        XCTAssertFalse(blockedHeal.output.contains("Auto-healed"), blockedHeal.output)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-windows/ntdll.dll")), updatedStockNtdllDll)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-unix/ntdll.so")), Data("stock-ntdll-so-v1".utf8))
+        let linkType = try fm.attributesOfItem(atPath: runnerDir.appendingPathComponent("lib/aarch64").path)[.type] as? FileAttributeType
+        XCTAssertEqual(linkType, .typeSymbolicLink)
     }
 }

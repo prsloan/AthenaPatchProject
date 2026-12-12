@@ -26,81 +26,155 @@
     ],
     "moltenVKCacheFormat": "hb5",
     "moltenVKCacheSubpath": "highball/FlightSimulator2024.exe",
-    "runningProcessPattern": "[M]SFS2024[/\\\\]FlightSimulator2024[.]exe"
+    "runningProcessPattern": "[M]SFS2024[/\\\\]FlightSimulator2024[.]exe",
+    "runnerVariants": [
+      {
+        "runnerPattern": "crossover-27.0.0.41303-fex",
+        "label": "CrossOver Preview 41303 (FEX)",
+        "payloads": [
+          {
+            "source": "msfs2024/ntdll.dll",
+            "destination": "lib/wine/aarch64-windows/ntdll.dll",
+            "targetScope": "notProtonRunner",
+            "sha256": "4e284faa1ee7d1032a7bd31d72da1477b88f6856e4d1e0c2ab734b5259a22b53"
+          },
+          {
+            "source": "msfs2024/xtajit64.dll",
+            "destination": "lib/wine/aarch64-windows/xtajit64.dll",
+            "targetScope": "notProtonRunner",
+            "sha256": "3d5f4aa8103e4ebd2740d8a6b4aeba7cba40fcce50ea0efde4fb9392d260a18d"
+          },
+          {
+            "source": "msfs2024/xtajit64.dll",
+            "destination": "windows/system32/xtajit64.dll",
+            "targetScope": "winePrefix",
+            "sha256": "3d5f4aa8103e4ebd2740d8a6b4aeba7cba40fcce50ea0efde4fb9392d260a18d"
+          },
+          {
+            "source": "msfs2024/libarm64ecfex.so",
+            "destination": "lib/wine/aarch64-unix/libarm64ecfex.so",
+            "targetScope": "notProtonRunner",
+            "sha256": "9b9877f5a30855e8789a7eb6b9d3dcb2d245b1e4d4f27da000e12de27ad7f302"
+          },
+          {
+            "source": "msfs2024/win32u.so",
+            "destination": "lib/wine/aarch64-unix/win32u.so",
+            "targetScope": "notProtonRunner",
+            "sha256": "2d422fd10bd085c6e93f22edfe61612fa0f7e2afae8f0ad607ea501d5043953b"
+          },
+          {
+            "source": "msfs2024/winemac.so",
+            "destination": "lib/wine/aarch64-unix/winemac.so",
+            "targetScope": "notProtonRunner",
+            "sha256": "5fadeefdf7d3aa8511564bef3a2306e329e19f1495b4c80056263e3901a72073"
+          },
+          {
+            "source": "msfs2024/advapi32.dll",
+            "destination": "lib/wine/aarch64-windows/advapi32.dll",
+            "targetScope": "notProtonRunner",
+            "sha256": "66a342639c5da5b96bfacf536439e12fe1abaf1fd15a8b31a705be91a22924ef"
+          },
+          {
+            "source": "msfs2024/advapi32.dll",
+            "destination": "windows/system32/advapi32.dll",
+            "targetScope": "winePrefix",
+            "sha256": "66a342639c5da5b96bfacf536439e12fe1abaf1fd15a8b31a705be91a22924ef"
+          },
+          {
+            "source": "msfs2024/colorcnv.dll",
+            "destination": "lib/wine/aarch64-windows/colorcnv.dll",
+            "targetScope": "notProtonRunner",
+            "sha256": "70b2d6dfeaaa36825e7b35d490ad0408ea5c1c10255c37924a5388f2c0956f42"
+          },
+          {
+            "source": "msfs2024/colorcnv.dll",
+            "destination": "windows/system32/colorcnv.dll",
+            "targetScope": "winePrefix",
+            "sha256": "70b2d6dfeaaa36825e7b35d490ad0408ea5c1c10255c37924a5388f2c0956f42"
+          },
+          {
+            "source": "msfs2024/msvproc.dll",
+            "destination": "lib/wine/aarch64-windows/msvproc.dll",
+            "targetScope": "notProtonRunner",
+            "sha256": "b4eb2fb9aab015ee1ddc0ae411fa4cfb9d20c06fcd58bd84c08e77e2f9442ece"
+          },
+          {
+            "source": "msfs2024/msvproc.dll",
+            "destination": "windows/system32/msvproc.dll",
+            "targetScope": "winePrefix",
+            "sha256": "b4eb2fb9aab015ee1ddc0ae411fa4cfb9d20c06fcd58bd84c08e77e2f9442ece"
+          },
+          {
+            "source": "msfs2024/ntdll.so",
+            "destination": "lib/wine/aarch64-unix/ntdll.so",
+            "targetScope": "notProtonRunner",
+            "sha256": "0455076f88720c33d01b9159ff9dd520ed91397a17110b8e9cd5358a061d89f3"
+          },
+          {
+            "source": "msfs2024/xinput1_1.dll",
+            "destination": "lib/wine/aarch64-windows/xinput1_1.dll",
+            "targetScope": "notProtonRunner",
+            "sha256": "23457ab5d496d3e14f25734647baa921a962461df15d4637ade4bf11bb9f82a0"
+          },
+          {
+            "source": "msfs2024/xinput1_1.dll",
+            "destination": "windows/system32/xinput1_1.dll",
+            "targetScope": "winePrefix",
+            "sha256": "23457ab5d496d3e14f25734647baa921a962461df15d4637ade4bf11bb9f82a0"
+          },
+          {
+            "source": "msfs2024/xinput1_2.dll",
+            "destination": "lib/wine/aarch64-windows/xinput1_2.dll",
+            "targetScope": "notProtonRunner",
+            "sha256": "7cc4d06afa8f1af58beeaa30dfab1cfd943ee13c45ed4450ec39d5973908be76"
+          },
+          {
+            "source": "msfs2024/xinput1_2.dll",
+            "destination": "windows/system32/xinput1_2.dll",
+            "targetScope": "winePrefix",
+            "sha256": "7cc4d06afa8f1af58beeaa30dfab1cfd943ee13c45ed4450ec39d5973908be76"
+          },
+          {
+            "source": "msfs2024/xinput1_3.dll",
+            "destination": "lib/wine/aarch64-windows/xinput1_3.dll",
+            "targetScope": "notProtonRunner",
+            "sha256": "29a50f635f89b4dd6542de873d1e21024621b3a7fa1c133b81ac95617e7100e4"
+          },
+          {
+            "source": "msfs2024/xinput1_3.dll",
+            "destination": "windows/system32/xinput1_3.dll",
+            "targetScope": "winePrefix",
+            "sha256": "29a50f635f89b4dd6542de873d1e21024621b3a7fa1c133b81ac95617e7100e4"
+          },
+          {
+            "source": "msfs2024/xinput1_4.dll",
+            "destination": "lib/wine/aarch64-windows/xinput1_4.dll",
+            "targetScope": "notProtonRunner",
+            "sha256": "90139ccef776cf2e2eccf428c5776e179e72ef484c12a1bcaa35823874cf6570"
+          },
+          {
+            "source": "msfs2024/xinput1_4.dll",
+            "destination": "windows/system32/xinput1_4.dll",
+            "targetScope": "winePrefix",
+            "sha256": "90139ccef776cf2e2eccf428c5776e179e72ef484c12a1bcaa35823874cf6570"
+          },
+          {
+            "source": "msfs2024/xinputuap.dll",
+            "destination": "lib/wine/aarch64-windows/xinputuap.dll",
+            "targetScope": "notProtonRunner",
+            "sha256": "f7a4ead068295ee35418997d18d725c74d7d4c0f2acc4994df8883f0e462de8a"
+          },
+          {
+            "source": "msfs2024/xinputuap.dll",
+            "destination": "windows/system32/xinputuap.dll",
+            "targetScope": "winePrefix",
+            "sha256": "f7a4ead068295ee35418997d18d725c74d7d4c0f2acc4994df8883f0e462de8a"
+          }
+        ]
+      }
+    ]
   },
   "payloads": [
-    {
-      "source": "msfs2024/ntdll.dll",
-      "destination": "lib/wine/aarch64-windows/ntdll.dll",
-      "targetScope": "notProtonRunner",
-      "sha256": "4e284faa1ee7d1032a7bd31d72da1477b88f6856e4d1e0c2ab734b5259a22b53"
-    },
-    {
-      "source": "msfs2024/xtajit64.dll",
-      "destination": "lib/wine/aarch64-windows/xtajit64.dll",
-      "targetScope": "notProtonRunner",
-      "sha256": "3d5f4aa8103e4ebd2740d8a6b4aeba7cba40fcce50ea0efde4fb9392d260a18d"
-    },
-    {
-      "source": "msfs2024/xtajit64.dll",
-      "destination": "windows/system32/xtajit64.dll",
-      "targetScope": "winePrefix",
-      "sha256": "3d5f4aa8103e4ebd2740d8a6b4aeba7cba40fcce50ea0efde4fb9392d260a18d"
-    },
-    {
-      "source": "msfs2024/libarm64ecfex.so",
-      "destination": "lib/wine/aarch64-unix/libarm64ecfex.so",
-      "targetScope": "notProtonRunner",
-      "sha256": "9b9877f5a30855e8789a7eb6b9d3dcb2d245b1e4d4f27da000e12de27ad7f302"
-    },
-    {
-      "source": "msfs2024/win32u.so",
-      "destination": "lib/wine/aarch64-unix/win32u.so",
-      "targetScope": "notProtonRunner",
-      "sha256": "2d422fd10bd085c6e93f22edfe61612fa0f7e2afae8f0ad607ea501d5043953b"
-    },
-    {
-      "source": "msfs2024/winemac.so",
-      "destination": "lib/wine/aarch64-unix/winemac.so",
-      "targetScope": "notProtonRunner",
-      "sha256": "5fadeefdf7d3aa8511564bef3a2306e329e19f1495b4c80056263e3901a72073"
-    },
-    {
-      "source": "msfs2024/advapi32.dll",
-      "destination": "lib/wine/aarch64-windows/advapi32.dll",
-      "targetScope": "notProtonRunner",
-      "sha256": "66a342639c5da5b96bfacf536439e12fe1abaf1fd15a8b31a705be91a22924ef"
-    },
-    {
-      "source": "msfs2024/advapi32.dll",
-      "destination": "windows/system32/advapi32.dll",
-      "targetScope": "winePrefix",
-      "sha256": "66a342639c5da5b96bfacf536439e12fe1abaf1fd15a8b31a705be91a22924ef"
-    },
-    {
-      "source": "msfs2024/colorcnv.dll",
-      "destination": "lib/wine/aarch64-windows/colorcnv.dll",
-      "targetScope": "notProtonRunner",
-      "sha256": "70b2d6dfeaaa36825e7b35d490ad0408ea5c1c10255c37924a5388f2c0956f42"
-    },
-    {
-      "source": "msfs2024/colorcnv.dll",
-      "destination": "windows/system32/colorcnv.dll",
-      "targetScope": "winePrefix",
-      "sha256": "70b2d6dfeaaa36825e7b35d490ad0408ea5c1c10255c37924a5388f2c0956f42"
-    },
-    {
-      "source": "msfs2024/msvproc.dll",
-      "destination": "lib/wine/aarch64-windows/msvproc.dll",
-      "targetScope": "notProtonRunner",
-      "sha256": "b4eb2fb9aab015ee1ddc0ae411fa4cfb9d20c06fcd58bd84c08e77e2f9442ece"
-    },
-    {
-      "source": "msfs2024/msvproc.dll",
-      "destination": "windows/system32/msvproc.dll",
-      "targetScope": "winePrefix",
-      "sha256": "b4eb2fb9aab015ee1ddc0ae411fa4cfb9d20c06fcd58bd84c08e77e2f9442ece"
-    },
     {
       "source": "msfs2024/dxgi.dll",
       "destination": "lib/wine/aarch64-windows/dxgi.dll",
@@ -120,12 +194,6 @@
       "sha256": "dd377ec0d642e158ac58c42c891b8a958cedd67691b3580460ac65ea5abb0768"
     },
     {
-      "source": "msfs2024/ntdll.so",
-      "destination": "lib/wine/aarch64-unix/ntdll.so",
-      "targetScope": "notProtonRunner",
-      "sha256": "0455076f88720c33d01b9159ff9dd520ed91397a17110b8e9cd5358a061d89f3"
-    },
-    {
       "source": "msfs2024/d3d12.dll",
       "destination": "lib/wine/aarch64-windows/d3d12.dll",
       "targetScope": "notProtonRunner",
@@ -142,66 +210,6 @@
       "destination": "lib/aarch64/libMoltenVK.dylib",
       "targetScope": "notProtonRunner",
       "sha256": "58369854de981c0bb20477c077c2d1957611acc6eec55a16f14d95224437cbbd"
-    },
-    {
-      "source": "msfs2024/xinput1_1.dll",
-      "destination": "lib/wine/aarch64-windows/xinput1_1.dll",
-      "targetScope": "notProtonRunner",
-      "sha256": "23457ab5d496d3e14f25734647baa921a962461df15d4637ade4bf11bb9f82a0"
-    },
-    {
-      "source": "msfs2024/xinput1_1.dll",
-      "destination": "windows/system32/xinput1_1.dll",
-      "targetScope": "winePrefix",
-      "sha256": "23457ab5d496d3e14f25734647baa921a962461df15d4637ade4bf11bb9f82a0"
-    },
-    {
-      "source": "msfs2024/xinput1_2.dll",
-      "destination": "lib/wine/aarch64-windows/xinput1_2.dll",
-      "targetScope": "notProtonRunner",
-      "sha256": "7cc4d06afa8f1af58beeaa30dfab1cfd943ee13c45ed4450ec39d5973908be76"
-    },
-    {
-      "source": "msfs2024/xinput1_2.dll",
-      "destination": "windows/system32/xinput1_2.dll",
-      "targetScope": "winePrefix",
-      "sha256": "7cc4d06afa8f1af58beeaa30dfab1cfd943ee13c45ed4450ec39d5973908be76"
-    },
-    {
-      "source": "msfs2024/xinput1_3.dll",
-      "destination": "lib/wine/aarch64-windows/xinput1_3.dll",
-      "targetScope": "notProtonRunner",
-      "sha256": "29a50f635f89b4dd6542de873d1e21024621b3a7fa1c133b81ac95617e7100e4"
-    },
-    {
-      "source": "msfs2024/xinput1_3.dll",
-      "destination": "windows/system32/xinput1_3.dll",
-      "targetScope": "winePrefix",
-      "sha256": "29a50f635f89b4dd6542de873d1e21024621b3a7fa1c133b81ac95617e7100e4"
-    },
-    {
-      "source": "msfs2024/xinput1_4.dll",
-      "destination": "lib/wine/aarch64-windows/xinput1_4.dll",
-      "targetScope": "notProtonRunner",
-      "sha256": "90139ccef776cf2e2eccf428c5776e179e72ef484c12a1bcaa35823874cf6570"
-    },
-    {
-      "source": "msfs2024/xinput1_4.dll",
-      "destination": "windows/system32/xinput1_4.dll",
-      "targetScope": "winePrefix",
-      "sha256": "90139ccef776cf2e2eccf428c5776e179e72ef484c12a1bcaa35823874cf6570"
-    },
-    {
-      "source": "msfs2024/xinputuap.dll",
-      "destination": "lib/wine/aarch64-windows/xinputuap.dll",
-      "targetScope": "notProtonRunner",
-      "sha256": "f7a4ead068295ee35418997d18d725c74d7d4c0f2acc4994df8883f0e462de8a"
-    },
-    {
-      "source": "msfs2024/xinputuap.dll",
-      "destination": "windows/system32/xinputuap.dll",
-      "targetScope": "winePrefix",
-      "sha256": "f7a4ead068295ee35418997d18d725c74d7d4c0f2acc4994df8883f0e462de8a"
     }
   ],
   "defaultEnv": {
