@@ -44,10 +44,20 @@ struct MSFSRunnerAndDevModeCard: View {
             }
 
             HStack(spacing: 10) {
+                let runnerPillValue: String = {
+                    if !inspection.runnerCloneExists { return "Launch once in Steam" }
+                    if !inspection.isRunnerSupported { return "Unsupported Runner" }
+                    return "Ready"
+                }()
+                let runnerPillTint: Color = {
+                    if !inspection.runnerCloneExists { return AthenaTheme.amber }
+                    if !inspection.isRunnerSupported { return AthenaTheme.amber }
+                    return AthenaTheme.emerald
+                }()
                 AthenaStatusPill(
                     title: "Runner Clone",
-                    value: inspection.runnerCloneExists ? "Ready" : "Launch once in Steam",
-                    tint: inspection.runnerCloneExists ? AthenaTheme.emerald : AthenaTheme.amber
+                    value: runnerPillValue,
+                    tint: runnerPillTint
                 )
 
                 let aarch64Mat = inspection.materializedDirectories["lib/aarch64"] ?? false
@@ -74,6 +84,14 @@ struct MSFSRunnerAndDevModeCard: View {
 
             if inspection.isGameRunning {
                 WarningBanner(text: "FlightSimulator2024.exe is currently running. Quit the simulator before applying or restoring runner stack files.")
+            }
+
+            if inspection.runnerCloneExists && !inspection.isRunnerSupported {
+                let active = inspection.activeRunnerName ?? "unknown"
+                let supported = (entry.manifest.runnerStack?.runnerVariants ?? []).map(\.label).joined(separator: ", ")
+                WarningBanner(
+                    text: "Active NotProton runner (\(active)) is not yet supported for \(entry.manifest.title). Supported: \(supported). Switch Steam Compatibility to a supported runner before applying."
+                )
             }
 
             if devModeEnabled {

@@ -21,6 +21,16 @@ final class MSFS2024DetailViewModel {
     /// so it is loaded off the main thread and never from a view body.
     private(set) var runnerStack: RunnerStackInspection?
     var vPilotProgress: String? = nil
+    /// The latest step of a running FSLTL install. `nil` when none is running.
+    private(set) var fsltlProgress: String? = nil
+    /// Whether an FSLTL install is running. It is tracked here, not through the host's shared busy
+    /// state, so the rest of the app stays usable during a download of several gigabytes.
+    private(set) var isInstallingFSLTL = false
+    @ObservationIgnored private var fsltlInstallTask: Task<Void, Never>?
+    var beyondATCProgress: String? = nil
+    /// Live state of the in-process MSFS 2024 Telemetry & EFB Bridge (Navigraph Simlink + UDP).
+    private(set) var telemetryState = TelemetryBridgeState()
+    @ObservationIgnored private var telemetryTask: Task<Void, Never>?
 
     @ObservationIgnored private weak var host: (any GameExtensionHost)?
     @ObservationIgnored private let service: MSFS2024Service
@@ -35,17 +45,25 @@ final class MSFS2024DetailViewModel {
     var hostMemoryGB: Int { host?.hardware.memoryGB ?? 0 }
 
     var vPilotState: VPilotState { atcStatus.vPilot }
+    var beyondATCState: BeyondATCState { atcStatus.beyondATC }
+    var fsltlState: FSLTLBaseState { atcStatus.fsltl }
     var simConnectState: SimConnectState { atcStatus.simConnect }
     var userCfgState: MSFSUserCfgState { atcStatus.userCfg }
     var simConnectListening: Bool { atcStatus.isSimConnectListening }
 
     private func updateATC(
         vPilot: VPilotState? = nil,
+        beyondATC: BeyondATCState? = nil,
+        fsltl: FSLTLBaseState? = nil,
+        telemetry: TelemetryBridgeState? = nil,
         simConnect: SimConnectState? = nil,
         userCfg: MSFSUserCfgState? = nil
     ) {
         atcStatus = MSFSATCStatus(
             vPilot: vPilot ?? atcStatus.vPilot,
+            beyondATC: beyondATC ?? atcStatus.beyondATC,
+            fsltl: fsltl ?? atcStatus.fsltl,
+            telemetry: telemetry ?? atcStatus.telemetry,
             simConnect: simConnect ?? atcStatus.simConnect,
             userCfg: userCfg ?? atcStatus.userCfg,
             isSimConnectListening: atcStatus.isSimConnectListening
@@ -105,6 +123,9 @@ final class MSFS2024DetailViewModel {
             (service.atcStatus(for: entry), service.runnerStackInspection(for: entry))
         }
         if atcStatus != latestATC { atcStatus = latestATC }
+        if !telemetryState.isRunning || telemetryState.simlinkAppInstalled != latestATC.telemetry.simlinkAppInstalled {
+            telemetryState = latestATC.telemetry
+        }
         if runnerStack != latestRunnerStack { runnerStack = latestRunnerStack }
     }
 
@@ -185,6 +206,167 @@ final class MSFS2024DetailViewModel {
             await service.stopVPilot()
             refreshATCStatus(for: entry)
             return "Stopped vPilot cleanly."
+        }
+    }
+
+    // MARK: - FSLTL Traffic Base Models
+
+    /// Starts the FSLTL install on its own task and returns at once. Whether there is anything to
+    /// download, and what a cancelled or failed install leaves behind, is decided by
+    /// `MSFS2024Service.installFSLTL`; this only shows the steps and the outcome.
+    func installFSLTL(for entry: LibraryEntry) {
+        guard !isInstallingFSLTL else { return }
+        isInstallingFSLTL = true
+        fsltlProgress = "Checking the latest FSLTL Base Models release..."
+        fsltlInstallTask = Task { [weak self, service] in
+            let outcome: Result<FSLTLInstallResult, Error>
+            do {
+                outcome = .success(try await service.installFSLTL(for: entry) { step in
+                    Task { @MainActor in self?.noteFSLTLProgress(step) }
+                })
+            } catch {
+                outcome = .failure(error)
+            }
+            self?.finishFSLTLInstall(outcome, for: entry)
+        }
+    }
+
+    /// Stops a running FSLTL install. The library removes what it downloaded and leaves any installed
+    /// package untouched; `finishFSLTLInstall` reports that once the task has wound down.
+    func cancelFSLTLInstall() {
+        guard isInstallingFSLTL, let task = fsltlInstallTask, !task.isCancelled else { return }
+        task.cancel()
+        fsltlProgress = "Cancelling..."
+    }
+
+    /// Progress steps hop to the main actor one by one, so a late one can arrive after the install
+    /// ended or was cancelled. Those are dropped rather than shown.
+    private func noteFSLTLProgress(_ step: String) {
+        guard isInstallingFSLTL, fsltlInstallTask?.isCancelled == false else { return }
+        fsltlProgress = step
+    }
+
+    private func finishFSLTLInstall(_ outcome: Result<FSLTLInstallResult, Error>, for entry: LibraryEntry) {
+        isInstallingFSLTL = false
+        fsltlProgress = nil
+        fsltlInstallTask = nil
+        switch outcome {
+        case .success(let result):
+            updateATC(fsltl: result.state)
+            refreshATCStatus(for: entry)
+            host?.setError(nil)
+            switch result.outcome {
+            case .installed:
+                let version = result.state.installedVersion ?? result.releaseVersion
+                host?.setStatus("Installed FSLTL Traffic Base Models \(version) into MSFS 2024 Community folder.")
+            case .alreadyUpToDate:
+                host?.setStatus("FSLTL Traffic Base Models \(result.releaseVersion) is installed and is the latest release. Nothing was downloaded.")
+            }
+        case .failure(let error) where error is CancellationError:
+            refreshATCStatus(for: entry)
+            host?.setError(nil)
+            host?.setStatus("Cancelled the FSLTL Base Models install. The MSFS 2024 Community folder was left as it was.")
+        case .failure(let error):
+            refreshATCStatus(for: entry)
+            host?.setError(error.localizedDescription)
+        }
+    }
+
+    func removeFSLTL(for entry: LibraryEntry) async {
+        await host?.perform { [self] in
+            let state = try await runOffMain { [service] in try service.removeFSLTL(for: entry) }
+            updateATC(fsltl: state)
+            refreshATCStatus(for: entry)
+            return "Removed FSLTL Traffic Base Models from MSFS 2024 Community folder."
+        }
+    }
+
+    // MARK: - BeyondATC
+
+    func installBeyondATC(fromInstallerURL installerURL: URL, for entry: LibraryEntry) async {
+        beyondATCProgress = "Preparing BeyondATC installation..."
+        defer { beyondATCProgress = nil }
+        await host?.perform { [self] in
+            let state = try await service.installBeyondATC(fromInstallerURL: installerURL, for: entry) { [weak self] step in
+                Task { @MainActor in self?.beyondATCProgress = step }
+            }
+            updateATC(beyondATC: state)
+            refreshATCStatus(for: entry)
+            return "Installed BeyondATC in an isolated Rosetta 2 Wine prefix with SimConnect TCP wired."
+        }
+    }
+
+    func installBeyondATCToolbar(fromURL sourceURL: URL, for entry: LibraryEntry) async {
+        await host?.perform { [self] in
+            let state = try await service.installBeyondATCToolbar(fromURL: sourceURL, for: entry)
+            updateATC(beyondATC: state)
+            refreshATCStatus(for: entry)
+            let ver = state.toolbarVersion.map { "v\($0) " } ?? ""
+            return "Installed BeyondATC Toolbar \(ver)into MSFS 2024 Community folder."
+        }
+    }
+
+    func launchBeyondATC(for entry: LibraryEntry) async {
+        guard let host else { return }
+        do {
+            try await runOffMain { [service] in try service.launchBeyondATC(for: entry) }
+            host.setStatus("Launched BeyondATC (-force-d3d11). Start a flight in MSFS 2024 and click Fly in BeyondATC.")
+            host.setError(nil)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            refreshATCStatus(for: entry)
+        } catch {
+            host.setError(error.localizedDescription)
+        }
+    }
+
+    func stopBeyondATC(for entry: LibraryEntry) async {
+        await host?.perform { [self] in
+            await service.stopBeyondATC()
+            refreshATCStatus(for: entry)
+            return "Stopped BeyondATC cleanly."
+        }
+    }
+
+    // MARK: - Telemetry & EFB Bridge
+
+    func startTelemetryBridge(for entry: LibraryEntry) {
+        guard !telemetryState.isRunning else { return }
+        host?.setError(nil)
+        telemetryTask = Task { [weak self, service] in
+            do {
+                try await service.runTelemetryBridge(for: entry) { [weak self] snapshot in
+                    Task { @MainActor in
+                        self?.telemetryState = snapshot
+                    }
+                }
+            } catch is CancellationError {
+                // Clean user stop.
+            } catch {
+                self?.host?.setError(error.localizedDescription)
+            }
+            self?.telemetryTask = nil
+            self?.telemetryState = service.telemetryBridge.inspect()
+        }
+        host?.setStatus("Started MSFS 2024 Telemetry & EFB Bridge (native Simlink + LAN EFB UDP).")
+    }
+
+    func stopTelemetryBridge() {
+        guard let task = telemetryTask else { return }
+        task.cancel()
+        telemetryTask = nil
+        host?.setStatus("Stopped MSFS 2024 Telemetry & EFB Bridge.")
+    }
+
+    func updateTelemetryConfig(_ mutate: (inout TelemetryBridgeConfig) -> Void) {
+        var cfg = telemetryState.config
+        mutate(&cfg)
+        do {
+            let saved = try service.saveTelemetryBridgeConfig(cfg)
+            telemetryState.config = saved
+            updateATC(telemetry: telemetryState)
+            host?.setError(nil)
+        } catch {
+            host?.setError(error.localizedDescription)
         }
     }
 

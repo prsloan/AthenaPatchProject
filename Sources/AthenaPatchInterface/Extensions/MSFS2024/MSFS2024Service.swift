@@ -63,9 +63,12 @@ public struct MSFSVATSIMModeChange: Equatable, Sendable {
     public let changedSimConnect: Bool
 }
 
-/// One snapshot of everything the ATC / VATSIM panel shows.
+/// One snapshot of everything the Supported Add-ons panel shows (SimConnect, AI traffic, FSLTL, BeyondATC, vPilot, Telemetry Bridge).
 public struct MSFSATCStatus: Equatable, Sendable {
     public let vPilot: VPilotState
+    public let beyondATC: BeyondATCState
+    public let fsltl: FSLTLBaseState
+    public let telemetry: TelemetryBridgeState
     public let simConnect: SimConnectState
     public let userCfg: MSFSUserCfgState
     /// Whether something is accepting TCP connections on the SimConnect port right now (MSFS is running).
@@ -79,11 +82,17 @@ public struct MSFSATCStatus: Equatable, Sendable {
 
     public init(
         vPilot: VPilotState,
+        beyondATC: BeyondATCState = BeyondATCState(isInstalled: false),
+        fsltl: FSLTLBaseState = FSLTLBaseState(isInstalled: false),
+        telemetry: TelemetryBridgeState = TelemetryBridgeState(),
         simConnect: SimConnectState,
         userCfg: MSFSUserCfgState,
         isSimConnectListening: Bool
     ) {
         self.vPilot = vPilot
+        self.beyondATC = beyondATC
+        self.fsltl = fsltl
+        self.telemetry = telemetry
         self.simConnect = simConnect
         self.userCfg = userCfg
         self.isSimConnectListening = isSimConnectListening
@@ -121,6 +130,9 @@ public struct MSFS2024Service: Sendable {
     public let userCfg: MSFSUserCfgManager
     public let simConnect: SimConnectManager
     public let vPilot: VPilotManager
+    public let beyondATC: BeyondATCManager
+    public let fsltl: FSLTLManager
+    public let telemetryBridge: TelemetryBridgeManager
     /// File holding the `MSFSVATSIMModeRecord` while VATSIM Mode is on.
     public let vatsimRecordURL: URL
 
@@ -139,15 +151,28 @@ public struct MSFS2024Service: Sendable {
         userCfg: MSFSUserCfgManager? = nil,
         simConnect: SimConnectManager? = nil,
         vPilot: VPilotManager? = nil,
+        beyondATC: BeyondATCManager? = nil,
+        fsltl: FSLTLManager? = nil,
+        telemetryBridge: TelemetryBridgeManager? = nil,
         fs: FileSystemProtocol = LocalFileSystem()
     ) {
         self.profileStore = profileStore
         self.hookManager = hookManager
         self.payloadRepository = payloadRepository
         self.runnerStack = runnerStack
-        self.userCfg = userCfg ?? MSFSUserCfgManager(fs: fs)
-        self.simConnect = simConnect ?? SimConnectManager(fs: fs)
-        self.vPilot = vPilot ?? VPilotManager(homeDirectory: home, fs: fs)
+        let resolvedUserCfg = userCfg ?? MSFSUserCfgManager(fs: fs)
+        let resolvedSimConnect = simConnect ?? SimConnectManager(fs: fs)
+        // One resolver, so every add-on agrees on where MSFS keeps its Community folder.
+        let communityPackages = MSFSCommunityPackages(fs: fs, simConnectManager: resolvedSimConnect, userCfg: resolvedUserCfg)
+        let resolvedFSLTL = fsltl ?? FSLTLManager(fs: fs, communityPackages: communityPackages)
+        self.userCfg = resolvedUserCfg
+        self.simConnect = resolvedSimConnect
+        self.vPilot = vPilot ?? VPilotManager(homeDirectory: home, fs: fs, simConnectManager: resolvedSimConnect)
+        self.beyondATC = beyondATC ?? BeyondATCManager(homeDirectory: home, fs: fs, simConnectManager: resolvedSimConnect, communityPackages: communityPackages)
+        self.fsltl = resolvedFSLTL
+        let telemetryConfigURL = AthenaIdentity.stateDirectory(home: home)
+            .appendingPathComponent("msfs2024-telemetry.json")
+        self.telemetryBridge = telemetryBridge ?? TelemetryBridgeManager(fs: fs, configURL: telemetryConfigURL)
         self.vatsimRecordURL = AthenaIdentity.stateDirectory(home: home)
             .appendingPathComponent("msfs2024-vatsim-mode.json")
         self.notProtonLaunchersDirectory = RunnerStackStrategy.defaultNotProtonLaunchersDirectory(home: home)
@@ -259,12 +284,16 @@ public struct MSFS2024Service: Sendable {
 
     // MARK: - ATC status
 
-    /// Inspects vPilot, SimConnect, and `UserCfg.opt`, and probes the SimConnect port.
+    /// Inspects vPilot, BeyondATC, FSLTL, SimConnect, and `UserCfg.opt`, and probes the SimConnect port.
     /// The probe can block for a short timeout, so call this off the main thread.
     public func atcStatus(for entry: LibraryEntry) -> MSFSATCStatus {
+        let msfsPrefix = entry.installation?.compatDataPrefix
         let simConnectState = simConnectState(for: entry)
         return MSFSATCStatus(
             vPilot: vPilot.inspect(),
+            beyondATC: beyondATC.inspect(msfsPrefix: msfsPrefix),
+            fsltl: fsltl.inspect(msfsPrefix: msfsPrefix),
+            telemetry: telemetryBridge.inspect(),
             simConnect: simConnectState,
             userCfg: userCfgState(for: entry),
             isSimConnectListening: SimConnectManager.probeListening(port: simConnectState.port)
@@ -393,6 +422,87 @@ public struct MSFS2024Service: Sendable {
     /// Stops vPilot and its private Wine server. The game's own Wine prefix is not touched.
     public func stopVPilot() async {
         await vPilot.stop()
+    }
+
+    // MARK: - FSLTL Traffic Base Models
+
+    /// Installs the latest FSLTL Traffic Base Models natively into MSFS 2024's Community folder.
+    ///
+    /// Does nothing when the installed package already is the latest release, unless `force` is set;
+    /// the result's `outcome` says which happened. Cancelling the calling task stops the download and
+    /// leaves any installed package as it was.
+    @discardableResult
+    public func installFSLTL(
+        for entry: LibraryEntry,
+        force: Bool = false,
+        progress: (@Sendable (String) -> Void)? = nil
+    ) async throws -> FSLTLInstallResult {
+        try await fsltl.install(msfsPrefix: try prefix(for: entry), force: force, progress: progress)
+    }
+
+    /// Removes `fsltl-traffic-base` from MSFS 2024's Community folder.
+    @discardableResult
+    public func removeFSLTL(for entry: LibraryEntry) throws -> FSLTLBaseState {
+        try fsltl.remove(msfsPrefix: try prefix(for: entry))
+    }
+
+    // MARK: - BeyondATC
+
+    /// Installs or updates BeyondATC from a user-supplied `BeyondATCInstaller.exe`, ensuring SimConnect TCP is enabled.
+    @discardableResult
+    public func installBeyondATC(
+        fromInstallerURL installerURL: URL,
+        for entry: LibraryEntry,
+        progress: (@Sendable (String) -> Void)? = nil
+    ) async throws -> BeyondATCState {
+        ensureLocalSimConnect(for: entry)
+        return try await beyondATC.install(
+            fromInstallerURL: installerURL,
+            msfsPrefix: entry.installation?.compatDataPrefix,
+            progress: progress
+        )
+    }
+
+    /// Installs the BeyondATC in-sim toolbar folder or `.zip` archive into MSFS 2024's Community folder.
+    @discardableResult
+    public func installBeyondATCToolbar(
+        fromURL sourceURL: URL,
+        for entry: LibraryEntry
+    ) async throws -> BeyondATCState {
+        try await beyondATC.installToolbar(fromURL: sourceURL, msfsPrefix: try prefix(for: entry))
+    }
+
+    /// Launches BeyondATC detached in its isolated Rosetta 2 Wine prefix, ensuring SimConnect TCP is on.
+    public func launchBeyondATC(for entry: LibraryEntry) throws {
+        ensureLocalSimConnect(for: entry)
+        try beyondATC.launch(msfsPrefix: entry.installation?.compatDataPrefix)
+    }
+
+    /// Stops BeyondATC and its private Wine server without touching MSFS 2024's prefix.
+    public func stopBeyondATC() async {
+        await beyondATC.stop()
+    }
+
+    // MARK: - Telemetry & EFB Bridge
+
+    public func telemetryBridgeConfig() -> TelemetryBridgeConfig {
+        telemetryBridge.loadConfig()
+    }
+
+    @discardableResult
+    public func saveTelemetryBridgeConfig(_ config: TelemetryBridgeConfig) throws -> TelemetryBridgeConfig {
+        try telemetryBridge.saveConfig(config)
+    }
+
+    /// Runs the native macOS SimConnect → Navigraph Simlink + EFB UDP bridge until cancelled,
+    /// ensuring local SimConnect TCP is enabled for MSFS 2024.
+    public func runTelemetryBridge(
+        for entry: LibraryEntry,
+        onStateChange: (@Sendable (TelemetryBridgeState) -> Void)? = nil
+    ) async throws {
+        ensureLocalSimConnect(for: entry)
+        let port = simConnectState(for: entry).port
+        try await telemetryBridge.run(simConnectPort: port, onStateChange: onStateChange)
     }
 
     // MARK: - Helpers

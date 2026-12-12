@@ -110,6 +110,50 @@ public struct LocalFileSystem: FileSystemProtocol {
     }
 }
 
+// MARK: - Volume free space
+
+/// Free space on the volume that holds a path, for checking a large install will fit before it starts.
+public struct VolumeSpace: Equatable, Sendable {
+    public let availableBytes: Int64
+    /// The same for any two paths on one volume, so a caller can add up what it needs per volume.
+    public let volumeIdentifier: String
+
+    public init(availableBytes: Int64, volumeIdentifier: String) {
+        self.availableBytes = availableBytes
+        self.volumeIdentifier = volumeIdentifier
+    }
+}
+
+extension LocalFileSystem {
+    /// Free space on the volume holding `url`, or `nil` when it cannot be determined.
+    /// `url` need not exist yet: the nearest existing parent is asked instead.
+    public static func volumeSpace(containing url: URL) -> VolumeSpace? {
+        var probe = url.standardizedFileURL
+        while !FileManager.default.fileExists(atPath: probe.path), probe.path != "/" {
+            probe = probe.deletingLastPathComponent()
+        }
+        guard let values = try? probe.resourceValues(forKeys: [
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey,
+            .volumeUUIDStringKey,
+            .volumeURLKey,
+        ]) else {
+            return nil
+        }
+        // "Important usage" counts space macOS can purge on demand. Volumes that are not APFS report 0 for it.
+        let available: Int64
+        if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 {
+            available = important
+        } else if let plain = values.volumeAvailableCapacity {
+            available = Int64(plain)
+        } else {
+            return nil
+        }
+        let identifier = values.volumeUUIDString ?? values.volume?.path ?? probe.path
+        return VolumeSpace(availableBytes: available, volumeIdentifier: identifier)
+    }
+}
+
 // MARK: - Subprocess abstraction
 
 /// What a finished child process returned.
@@ -130,6 +174,10 @@ public protocol ProcessRunning: Sendable {
     ///
     /// - Parameter environment: Variables added on top of the current process environment.
     /// - Returns: Exit code `-1` with the error text as output when the program could not be started.
+    ///
+    /// Cancelling the calling task should stop the program. The result is then whatever a
+    /// terminated program reports, so a caller that supports cancellation checks `Task.isCancelled`
+    /// before reading a non-zero exit code as a failure.
     func run(executable: String, arguments: [String], environment: [String: String]) async -> ProcessResult
 
     /// Starts a long-lived program and returns immediately. Its output is discarded.
@@ -149,30 +197,66 @@ public struct SystemProcessRunner: ProcessRunning {
     public init() {}
 
     public func run(executable: String, arguments: [String], environment: [String: String]) async -> ProcessResult {
-        await withCheckedContinuation { cont in
-            // Waiting on a child blocks its thread. Do that on a Dispatch thread rather than one of
-            // the few threads Swift concurrency shares between every task in the process.
-            DispatchQueue.global(qos: .userInitiated).async {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: executable)
-                proc.arguments = arguments
-                var env = ProcessInfo.processInfo.environment
-                for (k, v) in environment { env[k] = v }
-                proc.environment = env
+        let child = CancellableChild()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                // Waiting on a child blocks its thread. Do that on a Dispatch thread rather than one of
+                // the few threads Swift concurrency shares between every task in the process.
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: executable)
+                    proc.arguments = arguments
+                    var env = ProcessInfo.processInfo.environment
+                    for (k, v) in environment { env[k] = v }
+                    proc.environment = env
 
-                let pipe = Pipe()
-                proc.standardOutput = pipe
-                proc.standardError = pipe
-                do {
-                    try proc.run()
-                    // Drain the pipe before waiting, or a chatty child fills it and never exits.
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    proc.waitUntilExit()
-                    let text = String(decoding: data, as: UTF8.self)
-                    cont.resume(returning: ProcessResult(exitCode: proc.terminationStatus, output: text))
-                } catch {
-                    cont.resume(returning: ProcessResult(exitCode: -1, output: error.localizedDescription))
+                    let pipe = Pipe()
+                    proc.standardOutput = pipe
+                    proc.standardError = pipe
+                    do {
+                        guard try child.launch(proc) else {
+                            cont.resume(returning: ProcessResult(exitCode: -1, output: "Cancelled before the program was started."))
+                            return
+                        }
+                        // Drain the pipe before waiting, or a chatty child fills it and never exits.
+                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                        proc.waitUntilExit()
+                        let text = String(decoding: data, as: UTF8.self)
+                        cont.resume(returning: ProcessResult(exitCode: proc.terminationStatus, output: text))
+                    } catch {
+                        cont.resume(returning: ProcessResult(exitCode: -1, output: error.localizedDescription))
+                    }
                 }
+            }
+        } onCancel: {
+            child.cancel()
+        }
+    }
+
+    /// Ties one child process to the task waiting on it, so cancelling the task terminates the child.
+    /// The lock covers the gap between "cancelled" and "launched": `Process.terminate()` raises an
+    /// Objective-C exception when called before `run()`.
+    private final class CancellableChild: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var isCancelled = false
+
+        /// Starts `proc` unless the task was already cancelled. Returns `false` in that case.
+        func launch(_ proc: Process) throws -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if isCancelled { return false }
+            try proc.run()
+            process = proc
+            return true
+        }
+
+        func cancel() {
+            lock.lock()
+            defer { lock.unlock() }
+            isCancelled = true
+            if let process, process.isRunning {
+                process.terminate()
             }
         }
     }

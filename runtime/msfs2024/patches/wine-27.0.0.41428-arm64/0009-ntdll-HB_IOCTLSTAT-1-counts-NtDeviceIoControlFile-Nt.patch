@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena Patch <6308309+prsloan@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:35:16 -0800
+Subject: [PATCH 09/12] ntdll: HB_IOCTLSTAT=1 counts
+ NtDeviceIoControlFile/NtFsControlFile
+
+---
+ dlls/ntdll/unix/file.c | 129 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 129 insertions(+)
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index 69ed66c..2ba5e77 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -5631,11 +5631,138 @@ static NTSTATUS ioctl_scsi_pass_through_direct( HANDLE handle, HANDLE event,
+ }
+ 
+ /* do an ioctl call through the server */
++/* HB_IOCTLSTAT=1: count NtDeviceIoControlFile / NtFsControlFile calls per control code, the ones that go to
++ * wineserver with the time they take (wait included), and the threads that make them; one summary a second
++ * on stderr. Thread ids are pthread_threadid_np's, the ids macOS `sample` prints as Thread_<id>. */
++#define IS_CODES   48
++#define IS_THREADS 4
++struct ioctlstat_code
++{
++    ULONG code;
++    unsigned int all, srv;
++    unsigned long long srv_ns, srv_max_ns;
++    unsigned long long tid[IS_THREADS];
++    unsigned int tid_n[IS_THREADS];
++};
++static struct ioctlstat_code is_codes[IS_CODES];
++static unsigned int is_all, is_srv, is_lost;
++static unsigned long long is_srv_ns;
++static struct timespec is_last;
++static pthread_mutex_t is_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static BOOL ioctlstat_enabled(void)
++{
++    static int e = -1;
++    if (e < 0) { const char *v = getenv( "HB_IOCTLSTAT" ); e = v && v[0] == '1'; }
++    return e;
++}
++
++static unsigned long long ioctlstat_now_ns(void)
++{
++    struct timespec ts;
++    clock_gettime( CLOCK_MONOTONIC, &ts );
++    return ts.tv_sec * 1000000000ull + ts.tv_nsec;
++}
++
++static void ioctlstat_flush( const struct timespec *now )  /* under is_mutex */
++{
++    char buf[6144];
++    int len, k, i, best, t;
++    double dt = (now->tv_sec - is_last.tv_sec) + (now->tv_nsec - is_last.tv_nsec) / 1e9;
++
++    len = snprintf( buf, sizeof(buf), "hb-ioctlstat: %u calls in %.2fs, %u to wineserver (%.1f ms there), %u codes not tracked\n",
++                    is_all, dt, is_srv, is_srv_ns / 1e6, is_lost );
++    for (k = 0; k < 8; k++)
++    {
++        best = -1;
++        for (i = 0; i < IS_CODES; i++)
++            if (is_codes[i].all && (best < 0 || is_codes[i].srv_ns > is_codes[best].srv_ns ||
++                (is_codes[i].srv_ns == is_codes[best].srv_ns && is_codes[i].all > is_codes[best].all))) best = i;
++        if (best < 0) break;
++        len += snprintf( buf + len, sizeof(buf) - len,
++                         "hb-ioctlstat:   code %08x (dev %x func %x method %u) %6u calls, %6u server, %7.2f ms, max %.2f ms; threads",
++                         is_codes[best].code, is_codes[best].code >> 16, (is_codes[best].code >> 2) & 0xfff,
++                         is_codes[best].code & 3, is_codes[best].all, is_codes[best].srv,
++                         is_codes[best].srv_ns / 1e6, is_codes[best].srv_max_ns / 1e6 );
++        for (t = 0; t < IS_THREADS && len < (int)sizeof(buf); t++)
++            if (is_codes[best].tid_n[t])
++                len += snprintf( buf + len, sizeof(buf) - len, " %llu:%u", is_codes[best].tid[t], is_codes[best].tid_n[t] );
++        if (len < (int)sizeof(buf)) len += snprintf( buf + len, sizeof(buf) - len, "\n" );
++        is_codes[best].all = 0;
++        is_codes[best].srv_ns = 0;
++        if (len >= (int)sizeof(buf)) { len = sizeof(buf) - 1; break; }
++    }
++    write( 2, buf, len );
++    memset( is_codes, 0, sizeof(is_codes) );
++    is_all = is_srv = is_lost = 0;
++    is_srv_ns = 0;
++    is_last = *now;
++}
++
++/* srv: 0 = a call seen at the entry point, 1 = one that went to wineserver, taking ns */
++static void ioctlstat_note( ULONG code, int srv, unsigned long long ns )
++{
++    struct timespec now;
++    unsigned long long tid = 0;
++    unsigned int i, h, t;
++
++    if (srv) pthread_threadid_np( NULL, &tid );
++    pthread_mutex_lock( &is_mutex );
++    if (srv) { is_srv++; is_srv_ns += ns; } else is_all++;
++    h = (code * 2654435761u) % IS_CODES;
++    for (i = 0; i < IS_CODES; i++, h = (h + 1) % IS_CODES)
++        if (!is_codes[h].all && !is_codes[h].srv) break;
++        else if (is_codes[h].code == code) break;
++    if (i == IS_CODES) is_lost++;
++    else
++    {
++        struct ioctlstat_code *c = &is_codes[h];
++        c->code = code;
++        if (!srv) c->all++;
++        else
++        {
++            c->srv++;
++            c->srv_ns += ns;
++            if (ns > c->srv_max_ns) c->srv_max_ns = ns;
++            for (t = 0; t < IS_THREADS; t++)
++                if (!c->tid_n[t] || c->tid[t] == tid) break;
++            if (t < IS_THREADS) { c->tid[t] = tid; c->tid_n[t]++; }
++        }
++    }
++    clock_gettime( CLOCK_MONOTONIC, &now );
++    if (!is_last.tv_sec) is_last = now;
++    if (now.tv_sec - is_last.tv_sec >= 1) ioctlstat_flush( &now );
++    pthread_mutex_unlock( &is_mutex );
++}
++
++static NTSTATUS server_ioctl_file_impl( HANDLE handle, HANDLE event,
++                                        PIO_APC_ROUTINE apc, PVOID apc_context,
++                                        IO_STATUS_BLOCK *io, UINT code,
++                                        const void *in_buffer, UINT in_size,
++                                        PVOID out_buffer, UINT out_size );
++
+ static NTSTATUS server_ioctl_file( HANDLE handle, HANDLE event,
+                                    PIO_APC_ROUTINE apc, PVOID apc_context,
+                                    IO_STATUS_BLOCK *io, UINT code,
+                                    const void *in_buffer, UINT in_size,
+                                    PVOID out_buffer, UINT out_size )
++{
++    unsigned long long start;
++    NTSTATUS status;
++
++    if (!ioctlstat_enabled())
++        return server_ioctl_file_impl( handle, event, apc, apc_context, io, code, in_buffer, in_size, out_buffer, out_size );
++    start = ioctlstat_now_ns();
++    status = server_ioctl_file_impl( handle, event, apc, apc_context, io, code, in_buffer, in_size, out_buffer, out_size );
++    ioctlstat_note( code, 1, ioctlstat_now_ns() - start );
++    return status;
++}
++
++static NTSTATUS server_ioctl_file_impl( HANDLE handle, HANDLE event,
++                                        PIO_APC_ROUTINE apc, PVOID apc_context,
++                                        IO_STATUS_BLOCK *io, UINT code,
++                                        const void *in_buffer, UINT in_size,
++                                        PVOID out_buffer, UINT out_size )
+ {
+     struct async_irp *async;
+     unsigned int status;
+@@ -6548,6 +6675,7 @@ NTSTATUS WINAPI NtDeviceIoControlFile( HANDLE handle, HANDLE event, PIO_APC_ROUT
+ 
+     /* some broken applications call this frequently with INVALID_HANDLE_VALUE,
+      * and run slowly if we make a server call every time */
++    if (ioctlstat_enabled()) ioctlstat_note( code, 0, 0 );
+     if (HandleToLong( handle ) == ~0)
+         return STATUS_INVALID_HANDLE;
+ 
+@@ -6626,6 +6754,7 @@ NTSTATUS WINAPI NtFsControlFile( HANDLE handle, HANDLE event, PIO_APC_ROUTINE ap
+            handle, event, apc, apc_context, io, code,
+            in_buffer, in_size, out_buffer, out_size );
+ 
++    if (ioctlstat_enabled()) ioctlstat_note( code, 0, 0 );
+     if (!io) return STATUS_INVALID_PARAMETER;
+ 
+     status = server_get_unix_fd( handle, 0, &fd, &needs_close, NULL, &options );

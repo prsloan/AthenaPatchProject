@@ -23,7 +23,34 @@
         "materializePaths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "moltenVKCacheFormat": { "type": ["string", "null"] },
         "moltenVKCacheSubpath": { "type": ["string", "null"] },
-        "runningProcessPattern": { "type": ["string", "null"] }
+        "runningProcessPattern": { "type": ["string", "null"] },
+        "runnerVariants": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "required": ["runnerPattern", "label", "payloads"],
+            "properties": {
+              "runnerPattern": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
+              "payloadArchive": { "type": ["string", "null"], "minLength": 1 },
+              "payloads": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["source", "destination"],
+                  "properties": {
+                    "source": { "type": "string", "minLength": 1 },
+                    "destination": { "type": "string", "minLength": 1 },
+                    "targetScope": { "type": ["string", "null"], "enum": ["gameDirectory", "notProtonRunner", "winePrefix", null] },
+                    "forwardOriginalTo": { "type": ["string", "null"], "minLength": 1 },
+                    "backupOriginal": { "type": ["boolean", "null"] },
+                    "sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "notProtonPlugin": {
@@ -62,6 +89,10 @@
     },
     "defaultEnv": {
       "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "builtInEnv": {
+      "type": ["object", "null"],
       "additionalProperties": { "type": "string" }
     },
     "hardwareRules": {

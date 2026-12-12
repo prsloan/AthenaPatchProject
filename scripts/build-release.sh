@@ -11,7 +11,8 @@
 #   dist/mgvf-asf-reader-LICENCES.md         (LGPL/FFmpeg notice; placed by build-mgvf-asf-reader.sh)
 #   dist/mgvf-own-decoder-first.txt          (bridge marker file; placed by build-katana-video-bridge.sh)
 #   dist/resampledmo-x86.dll                 (Windows x86 PE via llvm-mingw)
-#   dist/msfs2024-fex-stack.tar.gz           (MSFS 2024 runner stack; see ATHENA_MSFS2024_STACK)
+#   dist/msfs2024-fex-stack.tar.gz           (MSFS 2024 graphics/FEX + 41303 stack; see ATHENA_MSFS2024_STACK)
+#   dist/msfs2024-fex-41428-stack.tar.gz     (MSFS 2024 CrossOver 41428 Wine overlay; see ATHENA_MSFS2024_STACK)
 #   dist/athena-patch-v<VER>-macos.tar.gz    (headless CLI + games/ manifests)
 #   dist/AthenaPatchClient-v<VER>.zip        (packaged Athena Patch Client.app, CLI embedded)
 #   dist/AthenaPatchClient-v<VER>.dmg        (the same app on a disk image, for drag-and-drop installs)
@@ -164,22 +165,38 @@ bash "$ROOT/scripts/build-katana-video-bridge.sh" "$OUT/amd_ags_x64-katana.dll"
 bash "$ROOT/scripts/build-mgvf-asf-reader.sh" "$OUT/mgvf-asf-reader.dll"
 bash "$ROOT/scripts/build-resampledmo-proxy.sh" "$OUT/resampledmo-x86.dll"
 MSFS_STACK_ARCHIVE="$OUT/msfs2024-fex-stack.tar.gz"
+MSFS_STACK_41428_ARCHIVE="$OUT/msfs2024-fex-41428-stack.tar.gz"
 if [[ "$MSFS_STACK_MODE" == "skip" ]]; then
-    echo "note: ATHENA_MSFS2024_STACK=skip; this build will NOT contain msfs2024-fex-stack.tar.gz." >&2
+    echo "note: ATHENA_MSFS2024_STACK=skip; this build will NOT contain MSFS 2024 stack archives." >&2
 elif [[ "$MSFS_STACK_MODE" == "pinned" ]]; then
-    # A failure here ends the build (set -e): a release must not go out without the stack.
+    # A failure here ends the build (set -e): a release must not go out without the stacks.
     bash "$ROOT/scripts/fetch-msfs2024-stack.sh" "$MSFS_STACK_ARCHIVE"
-elif [[ -d "$ROOT/runtime/build/msfs2024" ]]; then
-    echo "Packaging staged MSFS 2024 runner stack -> $MSFS_STACK_ARCHIVE"
-    (cd "$ROOT/runtime/build/msfs2024" && shasum -a 256 -c --quiet "$ROOT/runtime/msfs2024/stack-checksums.sha256")
-    # Neutral owner and no macOS metadata, so the archive does not carry the builder's account name.
-    COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 --uname root --gname wheel \
-        -czf "$MSFS_STACK_ARCHIVE" -C "$ROOT/runtime/build" msfs2024
-elif ! bash "$ROOT/scripts/fetch-msfs2024-stack.sh" "$MSFS_STACK_ARCHIVE"; then
-    rm -f "$MSFS_STACK_ARCHIVE"
-    echo "note: the pinned MSFS 2024 runner stack could not be downloaded and runtime/build/msfs2024 is" >&2
-    echo "      not staged; this build will NOT contain msfs2024-fex-stack.tar.gz." >&2
-    echo "      Set ATHENA_MSFS2024_STACK=pinned to make this an error." >&2
+    bash "$ROOT/scripts/fetch-msfs2024-stack.sh" --variant 41428 "$MSFS_STACK_41428_ARCHIVE"
+else
+    if [[ -d "$ROOT/runtime/build/msfs2024" ]]; then
+        echo "Packaging staged MSFS 2024 runner stack -> $MSFS_STACK_ARCHIVE"
+        (cd "$ROOT/runtime/build/msfs2024" && shasum -a 256 -c --quiet "$ROOT/runtime/msfs2024/stack-checksums.sha256")
+        # Neutral owner and no macOS metadata, so the archive does not carry the builder's account name.
+        COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 --uname root --gname wheel \
+            -czf "$MSFS_STACK_ARCHIVE" -C "$ROOT/runtime/build" msfs2024
+    elif ! bash "$ROOT/scripts/fetch-msfs2024-stack.sh" "$MSFS_STACK_ARCHIVE"; then
+        rm -f "$MSFS_STACK_ARCHIVE"
+        echo "note: the pinned MSFS 2024 runner stack could not be downloaded and runtime/build/msfs2024 is" >&2
+        echo "      not staged; this build will NOT contain msfs2024-fex-stack.tar.gz." >&2
+        echo "      Set ATHENA_MSFS2024_STACK=pinned to make this an error." >&2
+    fi
+
+    if [[ -d "$ROOT/runtime/build/msfs2024-41428" ]]; then
+        echo "Packaging staged MSFS 2024 41428 overlay -> $MSFS_STACK_41428_ARCHIVE"
+        (cd "$ROOT/runtime/build/msfs2024-41428" && shasum -a 256 -c --quiet "$ROOT/runtime/msfs2024/stack-41428-checksums.sha256")
+        COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 --uname root --gname wheel \
+            -czf "$MSFS_STACK_41428_ARCHIVE" -C "$ROOT/runtime/build" msfs2024-41428
+    elif ! bash "$ROOT/scripts/fetch-msfs2024-stack.sh" --variant 41428 "$MSFS_STACK_41428_ARCHIVE"; then
+        rm -f "$MSFS_STACK_41428_ARCHIVE"
+        echo "note: the pinned MSFS 2024 41428 overlay could not be downloaded and runtime/build/msfs2024-41428 is" >&2
+        echo "      not staged; this build will NOT contain msfs2024-fex-41428-stack.tar.gz." >&2
+        echo "      Set ATHENA_MSFS2024_STACK=pinned to make this an error." >&2
+    fi
 fi
 
 echo "=== [2/5] Building release Swift products (athena-patch + AthenaPatchClient) ==="
@@ -321,6 +338,8 @@ payload_names = [
 ]
 if (out / "msfs2024-fex-stack.tar.gz").is_file():
     payload_names.append("msfs2024-fex-stack.tar.gz")
+if (out / "msfs2024-fex-41428-stack.tar.gz").is_file():
+    payload_names.append("msfs2024-fex-41428-stack.tar.gz")
 
 artifacts = {}
 for name in payload_names:

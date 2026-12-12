@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena Patch <6308309+prsloan@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:35:16 -0800
+Subject: [PATCH 08/12] ntdll arm64 macOS: MAP_JIT with race-safe
+ anon_mmap_tryfixed fallback (Highball 0052 + 0013)
+
+---
+ dlls/ntdll/unix/thread.c  | 10 ++++
+ dlls/ntdll/unix/virtual.c | 99 ++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 107 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/ntdll/unix/thread.c b/dlls/ntdll/unix/thread.c
+index 1da5769..fbf93cb 100644
+--- a/dlls/ntdll/unix/thread.c
++++ b/dlls/ntdll/unix/thread.c
+@@ -2701,6 +2701,16 @@ NTSTATUS WINAPI NtSetInformationThread( HANDLE handle, THREADINFOCLASS class,
+         return status;
+     }
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++    case 0x7fe: /* ThreadHbJitWrite (ported from Highball 0052): the calling thread writes (1) or executes (0) MAP_JIT memory */
++    {
++        if (length != sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
++        if (handle != GetCurrentThread()) return STATUS_INVALID_PARAMETER;
++        pthread_jit_write_protect_np( !*(const ULONG *)data );
++        return STATUS_SUCCESS;
++    }
++#endif
++
+     case ThreadWineNativeThreadName:
+     {
+         const THREAD_NAME_INFORMATION *info = data;
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 66bb8a8..3d158d3 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -1772,6 +1772,60 @@ static NTSTATUS get_vprot_flags( DWORD protect, unsigned int *vprot, BOOL image
+ }
+ 
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++/* Ported from Highball 0052 (HB_FEX_MAPJIT=1): the emulator's own code buffers (allocations carrying
++ * MEM_EXTENDED_PARAMETER_EC_CODE with PAGE_EXECUTE_READWRITE) are mapped MAP_JIT and kept read-write-execute;
++ * the emulator flips its own thread between writing and executing with ThreadHbJitWrite (NtSetInformationThread
++ * class 0x7fe), so these pages never take the W^X write/execute faults below. Everything else is unchanged. */
++#define HB_MAPJIT 1
++#define VPROT_HB_MAPJIT      0x2000  /* an emulator code buffer that wants MAP_JIT */
++#define VPROT_HB_MAPJIT_DONE 0x4000  /* and is mapped so */
++static int hb_mapjit_request;        /* the allocation being mapped wants MAP_JIT (under virtual_mutex) */
++
++static BOOL hb_mapjit_enabled(void)
++{
++    static int enabled = -1;
++    if (enabled < 0)
++    {
++        const char *env = getenv( "HB_FEX_MAPJIT" );
++        enabled = env && env[0] == '1';
++    }
++    return enabled;
++}
++
++/* MAP_JIT refuses MAP_FIXED on macOS and every view lives in a reserved area, so the fresh (still zero) view is
++ * unmapped and mapped again with its address as a hint; the kernel keeps the hint for a range that is free. */
++static int hb_remap_jit( struct file_view *view )
++{
++    void *base = view->base;
++    size_t size = ROUND_SIZE( 0, view->size, host_page_mask );
++    void *ptr;
++
++    munmap( base, size );
++    ptr = mmap( base, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0 );
++    if (ptr == base)
++    {
++        view->protect |= VPROT_HB_MAPJIT_DONE;
++        TRACE( "MAP_JIT view %p-%p\n", base, (char *)base + size );
++        return 0;
++    }
++    WARN( "MAP_JIT remap of %p-%p gave %p\n", base, (char *)base + size, ptr );
++    if (ptr != MAP_FAILED) munmap( ptr, size );
++    view->protect &= ~VPROT_HB_MAPJIT;
++    /* Put the plain mapping back, but never over memory that is not ours: between the munmap above and here
++     * another thread's allocation (malloc, Metal) may have been placed in the hole. anon_mmap_tryfixed fails
++     * instead of replacing an existing mapping. If the hole is taken the view cannot be restored, and going on
++     * would hand the emulator someone else's memory as its code buffer, so stop here with a message. */
++    if (anon_mmap_tryfixed( base, size, PROT_READ | PROT_WRITE, 0 ) == MAP_FAILED)
++    {
++        fprintf( stderr, "hb-mapjit: %p-%p was taken by another mapping while it was remapped (%s); stopping\n",
++                 base, (char *)base + size, strerror(errno) );
++        abort();
++    }
++    return -1;
++}
++#endif
++
+ /***********************************************************************
+  *           mprotect_exec
+  *
+@@ -1779,6 +1833,17 @@ static NTSTATUS get_vprot_flags( DWORD protect, unsigned int *vprot, BOOL image
+  */
+ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
+ {
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (hb_mapjit_enabled() && (unix_prot & PROT_EXEC) && (unix_prot & PROT_WRITE))
++    {
++        struct file_view *view = find_view( base, 0 );
++        if (view && (view->protect & VPROT_HB_MAPJIT))
++        {
++            if (view->protect & VPROT_HB_MAPJIT_DONE) return mprotect( base, size, unix_prot ); /* MAP_JIT: RWX is real */
++            if (!hb_remap_jit( view )) return 0;                                                /* fresh view: now MAP_JIT */
++        }
++    }
++#endif
+     if (write_exec_disallowed && (unix_prot & PROT_WRITE))
+         return mprotect( base, size, unix_prot & ~PROT_EXEC );
+ 
+@@ -4645,6 +4710,21 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+     }
+ #endif
+ 
++#if defined(__APPLE__) && defined(__aarch64__)
++    if (hb_mapjit_enabled())
++    {
++        struct file_view *view = find_view( addr, 0 );
++        if (view && (view->protect & VPROT_HB_MAPJIT_DONE))
++        {
++            /* a write from a thread in execute mode or the other way round: the emulator's fault, not ours */
++            WARN( "fault %lx at %p in a MAP_JIT buffer\n", (unsigned long)err, addr );
++            rec->ExceptionCode = STATUS_ACCESS_VIOLATION;
++            ret = STATUS_ACCESS_VIOLATION;
++            goto done;
++        }
++    }
++#endif
++
+     if (!is_inside_signal_stack( data, stack ) && (vprot & VPROT_GUARD))
+     {
+         struct thread_stack_info stack_info;
+@@ -4692,6 +4772,9 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+             ret = STATUS_SUCCESS;
+         }
+     }
++#if defined(__APPLE__) && defined(__aarch64__)
++done:
++#endif
+     mutex_unlock( &virtual_mutex );
+     rec->ExceptionCode = ret;
+     return ret;
+@@ -5157,8 +5240,20 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
+ 
+             if (vprot & VPROT_WRITECOPY) status = STATUS_INVALID_PAGE_PROTECTION;
+             else if (is_dos_memory) status = allocate_dos_memory( &view, vprot );
+-            else status = map_view( &view, base, size, type, vprot, limit_low, limit_high,
+-                                    align ? align - 1 : granularity_mask );
++            else
++            {
++#ifdef HB_MAPJIT
++                hb_mapjit_request = hb_mapjit_enabled() && (attributes & MEM_EXTENDED_PARAMETER_EC_CODE) &&
++                                    (vprot & VPROT_EXEC) && (vprot & VPROT_WRITE) && (type & MEM_COMMIT);
++#endif
++                status = map_view( &view, base, size, type, vprot, limit_low, limit_high,
++                                   align ? align - 1 : granularity_mask );
++#ifdef HB_MAPJIT
++                /* the view is mapped without execute; mprotect_range below remaps it MAP_JIT (hb_remap_jit) */
++                if (status == STATUS_SUCCESS && hb_mapjit_request) view->protect |= VPROT_HB_MAPJIT;
++                hb_mapjit_request = 0;
++#endif
++            }
+ 
+             if (status == STATUS_SUCCESS)
+             {

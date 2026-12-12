@@ -33,7 +33,70 @@ public enum PayloadTargetScope: String, Codable, Equatable, Sendable {
     case winePrefix
 }
 
-/// Optional configuration for `.runnerStack` titles (APFS materialization, MoltenVK cache preservation, process guard).
+/// A runner-build-specific payload overlay for a `.runnerStack` title (e.g., Wine/FEX binaries
+/// built for CrossOver Preview `41303` vs `41428` vs CrossOver 27 Production), paired with the
+/// build-independent graphics payloads in `GameManifest.payloads`.
+public struct RunnerStackVariant: Codable, Equatable, Sendable {
+    /// Glob/prefix pattern matched against the shared CrossOver runner folder name
+    /// (e.g., `"crossover-27.0.0.41303-fex"` or `"crossover-27.0.*-fex"`).
+    public let runnerPattern: String
+    /// Human-friendly label shown in UI/CLI diagnostics (e.g., `"CrossOver Preview 41303 (FEX)"`).
+    public let label: String
+    /// Optional separate payload archive for this runner's Wine/FEX binaries
+    /// (when `nil`, payloads are expected inside the manifest's primary `payloadArchive`).
+    public let payloadArchive: String?
+    /// Runner-build-specific payloads deployed alongside `GameManifest.payloads`.
+    public let payloads: [FilePayload]
+
+    public init(
+        runnerPattern: String,
+        label: String,
+        payloadArchive: String? = nil,
+        payloads: [FilePayload]
+    ) {
+        self.runnerPattern = runnerPattern
+        self.label = label
+        self.payloadArchive = payloadArchive
+        self.payloads = payloads
+    }
+
+    /// Case-insensitive glob match (`*` wildcard) against a shared NotProton runner folder name.
+    public func matches(runnerName: String) -> Bool {
+        let pattern = runnerPattern.lowercased()
+        let value = runnerName.lowercased()
+        if !pattern.contains("*") {
+            return value == pattern
+        }
+        let parts = pattern.split(separator: "*", omittingEmptySubsequences: false).map(String.init)
+        var searchStart = value.startIndex
+        for (idx, part) in parts.enumerated() {
+            if part.isEmpty { continue }
+            if idx == 0 {
+                guard value.hasPrefix(part) else { return false }
+                searchStart = value.index(value.startIndex, offsetBy: part.count)
+            } else if idx == parts.count - 1 {
+                guard value[searchStart...].hasSuffix(part) else { return false }
+            } else {
+                guard let range = value.range(of: part, range: searchStart..<value.endIndex) else {
+                    return false
+                }
+                searchStart = range.upperBound
+            }
+        }
+        return true
+    }
+}
+
+/// Resolution result for a `.runnerStack` title's active shared CrossOver runner.
+public enum RunnerPayloadResolution: Equatable, Sendable {
+    /// Active runner matches a declared variant (or the manifest uses legacy single-runner payloads).
+    case supported(variant: RunnerStackVariant?, payloads: [FilePayload])
+    /// Active runner does not match any declared `runnerVariants` entry; refuse to mix Wine ABIs.
+    case unsupported(activeRunnerName: String, supportedLabels: [String])
+}
+
+/// Optional configuration for `.runnerStack` titles (APFS materialization, MoltenVK cache preservation,
+/// runner-keyed Wine/FEX variants, process guard).
 public struct RunnerStackConfig: Codable, Equatable, Sendable {
     /// Runner subdirectories that NotProton symlinks to the shared runner and must be materialized
     /// via APFS clone before deploying payloads into them (e.g., `["lib/aarch64"]`).
@@ -44,17 +107,22 @@ public struct RunnerStackConfig: Codable, Equatable, Sendable {
     public let moltenVKCacheSubpath: String?
     /// Optional regex/substring matched via `pgrep -f` to refuse modifying files while the game runs.
     public let runningProcessPattern: String?
+    /// Optional per-runner Wine/FEX payload overlays paired with the build-independent `GameManifest.payloads`.
+    /// When present, `RunnerStackStrategy` requires the active runner to match one variant before installing.
+    public let runnerVariants: [RunnerStackVariant]?
 
     public init(
         materializePaths: [String] = [],
         moltenVKCacheFormat: String? = nil,
         moltenVKCacheSubpath: String? = nil,
-        runningProcessPattern: String? = nil
+        runningProcessPattern: String? = nil,
+        runnerVariants: [RunnerStackVariant]? = nil
     ) {
         self.materializePaths = materializePaths
         self.moltenVKCacheFormat = moltenVKCacheFormat
         self.moltenVKCacheSubpath = moltenVKCacheSubpath
         self.runningProcessPattern = runningProcessPattern
+        self.runnerVariants = runnerVariants
     }
 }
 
@@ -272,6 +340,12 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
     public let payloads: [FilePayload]
     /// Baseline runtime profile environment variables (loaded by `profile_loader.h` without Steam pasting).
     public let defaultEnv: [String: String]
+    /// Settings compiled into this game's patched binaries as their defaults (e.g. the MSFS 2024 runner
+    /// stack's `d3d12core.dll` and `ntdll.so`). They are documentation and migration data, never
+    /// exported: a saved profile value equal to one is redundant, so `applyRecommended` prunes it once
+    /// the binaries that carry the default are installed. A different value in a profile is an override
+    /// and is kept. A key may not also appear in `defaultEnv`.
+    public let builtInEnv: [String: String]?
     /// Hardware-conditional profile additions evaluated at recommendation time.
     public let hardwareRules: [HardwareProfileRule]
     public let tips: [String]
@@ -305,6 +379,7 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         legacyInstaller: String? = nil,
         payloads: [FilePayload] = [],
         defaultEnv: [String: String] = [:],
+        builtInEnv: [String: String]? = nil,
         hardwareRules: [HardwareProfileRule] = [],
         tips: [String] = [],
         credits: [CreditEntry] = [],
@@ -329,6 +404,7 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         self.legacyInstaller = legacyInstaller
         self.payloads = payloads
         self.defaultEnv = defaultEnv
+        self.builtInEnv = builtInEnv
         self.hardwareRules = hardwareRules
         self.tips = tips
         self.credits = credits
@@ -355,6 +431,32 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
 
     /// Enforces core invariants every supported game manifest must satisfy (Swift's value-type
     /// alternative to an abstract Game base class without requiring recompilation to add titles).
+    /// All payloads declared by this manifest: common `payloads` plus every `runnerStack.runnerVariants`
+    /// overlay (in declaration order).
+    public var allPayloads: [FilePayload] {
+        guard let variants = runnerStack?.runnerVariants, !variants.isEmpty else {
+            return payloads
+        }
+        return payloads + variants.flatMap(\.payloads)
+    }
+
+    /// Resolves which payloads apply to `sharedRunnerName` (e.g., `"crossover-27.0.0.41303-fex"`).
+    /// When `runnerStack.runnerVariants` is declared, an unmatched runner returns `.unsupported` so
+    /// Athena Patch never overwrites an incompatible CrossOver build's Wine `ntdll`.
+    public func runnerPayloads(forSharedRunnerName sharedRunnerName: String?) -> RunnerPayloadResolution {
+        guard let variants = runnerStack?.runnerVariants, !variants.isEmpty else {
+            return .supported(variant: nil, payloads: payloads)
+        }
+        guard let sharedRunnerName, !sharedRunnerName.isEmpty else {
+            // Runner clone does not exist yet; report the primary/first variant for preview/readiness.
+            return .supported(variant: variants.first, payloads: payloads + (variants.first?.payloads ?? []))
+        }
+        if let matched = variants.first(where: { $0.matches(runnerName: sharedRunnerName) }) {
+            return .supported(variant: matched, payloads: payloads + matched.payloads)
+        }
+        return .unsupported(activeRunnerName: sharedRunnerName, supportedLabels: variants.map(\.label))
+    }
+
     public func validate() throws {
         var issues: [String] = []
         let idValid = !id.isEmpty && id.unicodeScalars.allSatisfy { s in
@@ -368,8 +470,18 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         case .declarative:
             if payloads.isEmpty { issues.append("declarative strategy requires at least one payload") }
         case .runnerStack:
-            if payloads.isEmpty { issues.append("runnerStack strategy requires at least one payload") }
+            if allPayloads.isEmpty { issues.append("runnerStack strategy requires at least one payload") }
             if steamAppId == nil { issues.append("runnerStack strategy requires a steamAppId") }
+            if let variants = runnerStack?.runnerVariants {
+                for (idx, variant) in variants.enumerated() {
+                    if variant.runnerPattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        issues.append("runnerVariants[\(idx)].runnerPattern must not be empty")
+                    }
+                    if variant.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        issues.append("runnerVariants[\(idx)].label must not be empty")
+                    }
+                }
+            }
         case .legacyScript:
             if (legacyInstaller ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 issues.append("legacyScript strategy requires legacyInstaller")
@@ -402,6 +514,14 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
 
         for key in defaultEnv.keys where !GameProfile.isValidEnvKey(key) {
             issues.append("invalid defaultEnv key '\(key)'")
+        }
+        for key in (builtInEnv ?? [:]).keys.sorted() {
+            if !GameProfile.isValidEnvKey(key) {
+                issues.append("invalid builtInEnv key '\(key)'")
+            }
+            if defaultEnv[key] != nil {
+                issues.append("'\(key)' is in both defaultEnv and builtInEnv")
+            }
         }
         for rule in hardwareRules {
             for key in rule.env.keys where !GameProfile.isValidEnvKey(key) {

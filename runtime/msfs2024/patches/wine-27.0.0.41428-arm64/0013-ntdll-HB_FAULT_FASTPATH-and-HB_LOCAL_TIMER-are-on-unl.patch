@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena Patch <6308309+prsloan@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:45:00 -0800
+Subject: [PATCH 13/13] ntdll: HB_FAULT_FASTPATH and HB_LOCAL_TIMER are on
+ unless set to 0
+
+The MSFS 2024 runner stack is always flown with HB_FAULT_FASTPATH=1 and
+HB_LOCAL_TIMER=1, and this ntdll.so is only ever installed into that game's
+runner clone. Both are read before the launcher's own environment is applied,
+so each cost one of the 16 "env" lines a NotProton plugin section may carry.
+They are now on by default; =0 turns either off again.
+
+HB_FEX_MAPJIT stays opt-in (=1): FEX reads the same variable for its half of
+the MAP_JIT write toggle, and the two halves must agree.
+
+---
+ dlls/ntdll/unix/sync.c    |    4 +++-
+ dlls/ntdll/unix/virtual.c |    6 +++++-
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2258,8 +2258,10 @@
+     static int enabled = -1;
+     if (enabled < 0)
+     {
++        /* On unless HB_LOCAL_TIMER=0: the MSFS 2024 runner stack is always flown with it, so the launcher
++         * does not have to pass it. */
+         const char *env = getenv( "HB_LOCAL_TIMER" );
+-        enabled = (env && env[0] == '1') ? 1 : 0;
++        enabled = (!env || env[0] != '0') ? 1 : 0;
+     }
+     return enabled != 0;
+ }
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -1787,6 +1787,8 @@
+     static int enabled = -1;
+     if (enabled < 0)
+     {
++        /* Stays opt-in (=1): FEX reads the same variable for its side of this (the thread's write
++         * toggle), and the two must agree. */
+         const char *env = getenv( "HB_FEX_MAPJIT" );
+         enabled = env && env[0] == '1';
+     }
+@@ -4733,8 +4735,10 @@
+     static int enabled = -1;
+     if (enabled < 0)
+     {
++        /* On unless HB_FAULT_FASTPATH=0: the MSFS 2024 runner stack is always flown with it, so the launcher
++         * does not have to pass it. */
+         const char *env = getenv( "HB_FAULT_FASTPATH" );
+-        enabled = env && env[0] == '1';
++        enabled = !env || env[0] != '0';
+     }
+     return enabled;
+ }
