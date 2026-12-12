@@ -27,6 +27,11 @@ private struct MSFSStatusPayload: Codable {
     let beyondATCRunning: Bool
     let beyondATCToolbarInstalled: Bool
     let beyondATCToolbarVersion: String?
+    let navigraphSimlinkInstalled: Bool
+    let telemetrySimlinkEnabled: Bool
+    let telemetryEFBUDPEnabled: Bool
+    let telemetryGDL90Enabled: Bool
+    let telemetryTargetHost: String
 }
 
 enum MSFSCommand {
@@ -40,6 +45,7 @@ enum MSFSCommand {
       \(AthenaIdentity.cliName) msfs log [--json]
       \(AthenaIdentity.cliName) msfs fsltl <install [--force]|remove>
       \(AthenaIdentity.cliName) msfs beyondatc <install <installer.exe>|toolbar <path>|launch|stop>
+      \(AthenaIdentity.cliName) msfs telemetry <run|status|config [--simlink on|off] [--efb on|off] [--gdl90 on|off] [--target <ipv4|broadcast>]>
       \(AthenaIdentity.cliName) msfs vpilot <install|launch|stop>
     """
 
@@ -82,7 +88,12 @@ enum MSFSCommand {
                     beyondATCInstalled: status.beyondATC.isInstalled,
                     beyondATCRunning: status.beyondATC.isRunning,
                     beyondATCToolbarInstalled: status.beyondATC.hasToolbarInstalled,
-                    beyondATCToolbarVersion: status.beyondATC.toolbarVersion
+                    beyondATCToolbarVersion: status.beyondATC.toolbarVersion,
+                    navigraphSimlinkInstalled: status.telemetry.simlinkAppInstalled,
+                    telemetrySimlinkEnabled: status.telemetry.config.simlinkEnabled,
+                    telemetryEFBUDPEnabled: status.telemetry.config.efbUDPEnabled,
+                    telemetryGDL90Enabled: status.telemetry.config.gdl90Enabled,
+                    telemetryTargetHost: status.telemetry.config.targetHost
                 ))
             } else {
                 print("\(entry.manifest.title): \(entry.isOwnedAndInstalled ? "installed" : "not installed")")
@@ -93,6 +104,7 @@ enum MSFSCommand {
                 print("  Graphics preset:    \(status.userCfg.currentPreset ?? "unknown")\(status.userCfg.hasBackup ? " (original backed up)" : "")")
                 print("  FSLTL Base Models:  \(describe(status.fsltl))")
                 print("  BeyondATC:          \(describe(status.beyondATC))")
+                print("  Telemetry Bridge:   \(describe(status.telemetry))")
                 print("  vPilot:             \(describe(status.vPilot))")
             }
 
@@ -219,6 +231,89 @@ enum MSFSCommand {
                 failUsage()
             }
 
+        case "telemetry":
+            switch argument {
+            case "status":
+                let state = msfs.telemetryBridge.inspect()
+                if wantsJSON {
+                    try printJSON(state.config)
+                } else {
+                    print("MSFS 2024 Telemetry & EFB Bridge:")
+                    print("  Navigraph Simlink.app: \(state.simlinkAppInstalled ? "installed" : "not found in /Applications")")
+                    print("  Simlink output:        \(state.config.simlinkEnabled ? "on (localhost:5917)" : "off")")
+                    print("  EFB XGPS/XATT output:  \(state.config.efbUDPEnabled ? "on (UDP 49002)" : "off")")
+                    print("  FAA GDL90 output:      \(state.config.gdl90Enabled ? "on (UDP 4000)" : "off")")
+                    print("  UDP target:            \(state.config.targetHost.isEmpty ? "LAN broadcast" : state.config.targetHost)")
+                }
+
+            case "config":
+                var cfg = msfs.telemetryBridgeConfig()
+                var changed = false
+                if let val = flagValue("--simlink", in: args) {
+                    cfg.simlinkEnabled = parseSwitch(val)
+                    changed = true
+                }
+                if let val = flagValue("--efb", in: args) {
+                    cfg.efbUDPEnabled = parseSwitch(val)
+                    changed = true
+                }
+                if let val = flagValue("--gdl90", in: args) {
+                    cfg.gdl90Enabled = parseSwitch(val)
+                    changed = true
+                }
+                if let val = flagValue("--target", in: args) {
+                    cfg.targetHost = val.lowercased() == "broadcast" ? "" : val
+                    changed = true
+                }
+                if !changed {
+                    failUsage()
+                }
+                let saved = try msfs.saveTelemetryBridgeConfig(cfg)
+                print("Saved telemetry bridge config: \(describe(TelemetryBridgeState(simlinkAppInstalled: NavigraphSimlinkClient.isSimlinkAppInstalled(), config: saved))).")
+
+            case "run":
+                let cfg = msfs.telemetryBridgeConfig()
+                let simPort = msfs.simConnectState(for: entry).port
+                print("Starting MSFS 2024 Telemetry & EFB Bridge (SimConnect 127.0.0.1:\(simPort))...")
+                print("  Outputs: \(describe(TelemetryBridgeState(simlinkAppInstalled: NavigraphSimlinkClient.isSimlinkAppInstalled(), config: cfg)))")
+                print("  Press Ctrl-C to stop.")
+                fflush(stdout)
+                final class PrintTracker: @unchecked Sendable {
+                    let lock = NSLock()
+                    var simConnected = false
+                    var simlinkConnected = false
+                    var lastPrint = Date.distantPast
+                }
+                let tracker = PrintTracker()
+                try await msfs.runTelemetryBridge(for: entry) { state in
+                    tracker.lock.lock()
+                    defer { tracker.lock.unlock() }
+                    if state.simConnectConnected != tracker.simConnected {
+                        tracker.simConnected = state.simConnectConnected
+                        print(state.simConnectConnected
+                            ? "  [SimConnect] Connected to \(state.simConnectAppName ?? "MSFS 2024")"
+                            : "  [SimConnect] Waiting for MSFS 2024 on 127.0.0.1:\(simPort)...")
+                        fflush(stdout)
+                    }
+                    if state.simlinkConnected != tracker.simlinkConnected {
+                        tracker.simlinkConnected = state.simlinkConnected
+                        print(state.simlinkConnected
+                            ? "  [Simlink] Connected to native Navigraph Simlink (localhost:5917)"
+                            : "  [Simlink] Disconnected (waiting for Navigraph Simlink.app)")
+                        fflush(stdout)
+                    }
+                    let now = Date()
+                    if let summary = state.lastTelemetrySummary, now.timeIntervalSince(tracker.lastPrint) >= 5.0 {
+                        tracker.lastPrint = now
+                        print("  [Live] \(summary) (simlink=\(state.simlinkPacketsSent), efb=\(state.efbPacketsSent))")
+                        fflush(stdout)
+                    }
+                }
+
+            default:
+                failUsage()
+            }
+
         case "vpilot":
             switch argument {
             case "install":
@@ -269,6 +364,27 @@ enum MSFSCommand {
         guard state.isInstalled else { return "not installed" }
         let ver = state.installedVersion.map { "v\($0)" } ?? "installed"
         return state.hasVMRRules ? "\(ver) (with vPilot .vmr rules)" : ver
+    }
+
+    private static func flagValue(_ flag: String, in args: [String]) -> String? {
+        guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
+        return args[idx + 1]
+    }
+
+    private static func describe(_ state: TelemetryBridgeState) -> String {
+        var outputs: [String] = []
+        if state.config.simlinkEnabled {
+            outputs.append(state.simlinkAppInstalled ? "Navigraph Simlink" : "Navigraph Simlink (app not installed)")
+        }
+        if state.config.efbUDPEnabled {
+            outputs.append("XGPS/XATT :49002")
+        }
+        if state.config.gdl90Enabled {
+            outputs.append("GDL90 :4000")
+        }
+        let target = state.config.targetHost.isEmpty ? "LAN broadcast" : state.config.targetHost
+        if outputs.isEmpty { return "all outputs disabled" }
+        return "\(outputs.joined(separator: ", ")) -> \(target)"
     }
 
     private static func describe(_ state: BeyondATCState) -> String {
