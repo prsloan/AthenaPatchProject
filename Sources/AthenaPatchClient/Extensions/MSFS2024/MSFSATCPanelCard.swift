@@ -252,20 +252,27 @@ struct MSFSATCPanelCard: View {
                     )
                 }
 
-                if let progress = viewModel.fsltlProgress {
+                if viewModel.isInstallingFSLTL {
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
-                        Text(progress)
+                        Text(viewModel.fsltlProgress ?? "")
                             .font(.caption)
                             .foregroundStyle(AthenaTheme.gold)
+                        Spacer()
+                        Button("Cancel") {
+                            viewModel.cancelFSLTLInstall()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Stops the download. Anything already installed is left as it is.")
                     }
                 }
 
                 HStack(spacing: 10) {
                     if !fsltl.isInstalled {
                         Button {
-                            Task { await viewModel.installFSLTL(for: entry) }
+                            viewModel.installFSLTL(for: entry)
                         } label: {
                             Label("Install FSLTL Base Models", systemImage: "arrow.down.circle.fill")
                                 .font(.callout.weight(.semibold))
@@ -273,16 +280,17 @@ struct MSFSATCPanelCard: View {
                         .buttonStyle(.borderedProminent)
                         .tint(AthenaTheme.gold)
                         .foregroundStyle(.black)
-                        .disabled(viewModel.isBusy || entry.installation?.compatDataPrefix == nil)
+                        .disabled(viewModel.isBusy || viewModel.isInstallingFSLTL || entry.installation?.compatDataPrefix == nil)
                     } else {
                         Button {
-                            Task { await viewModel.installFSLTL(for: entry) }
+                            viewModel.installFSLTL(for: entry)
                         } label: {
-                            Label("Update / Reinstall", systemImage: "arrow.triangle.2.circlepath")
+                            Label("Check for Update", systemImage: "arrow.triangle.2.circlepath")
                                 .font(.caption)
                         }
                         .buttonStyle(.bordered)
-                        .disabled(viewModel.isBusy)
+                        .disabled(viewModel.isBusy || viewModel.isInstallingFSLTL)
+                        .help("Downloads the latest release only if it is newer than the installed one. To repair an install, remove it and install again.")
 
                         Button {
                             Finder.reveal(path: fsltl.packageDirectoryPath)
@@ -300,7 +308,7 @@ struct MSFSATCPanelCard: View {
                         }
                         .buttonStyle(.bordered)
                         .tint(.red)
-                        .disabled(viewModel.isBusy)
+                        .disabled(viewModel.isBusy || viewModel.isInstallingFSLTL)
                     }
 
                     Spacer()

@@ -12,6 +12,8 @@ public enum BeyondATC {
     public static let websiteURL = URL(string: "https://www.beyondatc.net")!
     public static let downloadURL = URL(string: "https://www.beyondatc.net/download")!
     public static let toolbarFolderName = "beyondatc-toolbar"
+    /// What a folder must contain to be accepted as the toolbar package.
+    public static let toolbarRequiredFiles = ["manifest.json"]
     public static let toolbarWebSocketPort: UInt16 = 41716
 }
 
@@ -99,7 +101,7 @@ public struct BeyondATCManager: Sendable {
     private let fs: FileSystemProtocol
     private let processRunner: ProcessRunning
     private let simConnectManager: SimConnectManager
-    private let fsltlManager: FSLTLManager
+    private let communityPackages: MSFSCommunityPackages
     private let runningCheck: @Sendable () -> Bool
 
     public init(
@@ -108,7 +110,7 @@ public struct BeyondATCManager: Sendable {
         fs: FileSystemProtocol = LocalFileSystem(),
         processRunner: ProcessRunning = SystemProcessRunner(),
         simConnectManager: SimConnectManager? = nil,
-        fsltlManager: FSLTLManager? = nil,
+        communityPackages: MSFSCommunityPackages? = nil,
         isBeyondATCRunning: @escaping @Sendable () -> Bool = { BeyondATCManager.isBeyondATCRunning() }
     ) {
         self.homeDirectory = homeDirectory
@@ -117,7 +119,7 @@ public struct BeyondATCManager: Sendable {
         self.processRunner = processRunner
         let sc = simConnectManager ?? SimConnectManager(fs: fs)
         self.simConnectManager = sc
-        self.fsltlManager = fsltlManager ?? FSLTLManager(fs: fs, processRunner: processRunner, simConnectManager: sc)
+        self.communityPackages = communityPackages ?? MSFSCommunityPackages(fs: fs, simConnectManager: sc)
         self.runningCheck = isBeyondATCRunning
     }
 
@@ -154,13 +156,12 @@ public struct BeyondATCManager: Sendable {
         var toolbarInstalled = false
         var toolbarVersion: String?
         var toolbarDirPath = ""
-        if let msfsPrefix, let community = fsltlManager.communityDirectory(inPrefix: msfsPrefix) {
-            let toolbarDir = community.appendingPathComponent(BeyondATC.toolbarFolderName, isDirectory: true)
+        if let msfsPrefix, let community = communityPackages.communityDirectory(inPrefix: msfsPrefix) {
+            let toolbarDir = communityPackages.packageDirectory(named: BeyondATC.toolbarFolderName, in: community)
             toolbarDirPath = toolbarDir.path
-            let manifestURL = toolbarDir.appendingPathComponent("manifest.json")
-            toolbarInstalled = fs.fileExists(at: manifestURL)
+            toolbarInstalled = communityPackages.isPackage(at: toolbarDir, requiring: BeyondATC.toolbarRequiredFiles)
             if toolbarInstalled {
-                toolbarVersion = FSLTLManager.readPackageVersion(from: manifestURL, fs: fs)
+                toolbarVersion = communityPackages.packageVersion(at: toolbarDir)
             }
         }
 
@@ -254,12 +255,11 @@ public struct BeyondATCManager: Sendable {
         fromURL sourceURL: URL,
         msfsPrefix: URL
     ) async throws -> BeyondATCState {
-        guard let community = fsltlManager.communityDirectory(inPrefix: msfsPrefix) else {
+        guard let community = communityPackages.communityDirectory(inPrefix: msfsPrefix) else {
             throw BeyondATCError.communityDirectoryNotFound
         }
         try fs.createDirectory(at: community)
 
-        let targetDir = community.appendingPathComponent(BeyondATC.toolbarFolderName, isDirectory: true)
         var tempExtractDir: URL?
         defer {
             if let tempExtractDir { try? fs.removeItem(at: tempExtractDir) }
@@ -267,16 +267,10 @@ public struct BeyondATCManager: Sendable {
 
         let resolvedSourceDir: URL
         if fs.directoryExists(at: sourceURL) {
-            if fs.fileExists(at: sourceURL.appendingPathComponent("manifest.json")) {
-                resolvedSourceDir = sourceURL
-            } else {
-                let nested = sourceURL.appendingPathComponent(BeyondATC.toolbarFolderName, isDirectory: true)
-                if fs.fileExists(at: nested.appendingPathComponent("manifest.json")) {
-                    resolvedSourceDir = nested
-                } else {
-                    throw BeyondATCError.invalidToolbarSource("Selected folder does not contain manifest.json.")
-                }
+            guard let root = communityPackages.packageRoot(in: sourceURL, requiring: BeyondATC.toolbarRequiredFiles) else {
+                throw BeyondATCError.invalidToolbarSource("Selected folder does not contain manifest.json.")
             }
+            resolvedSourceDir = root
         } else if fs.fileExists(at: sourceURL), sourceURL.pathExtension.lowercased() == "zip" {
             let tmp = FileManager.default.temporaryDirectory
                 .appendingPathComponent("athena-batc-toolbar-\(UUID().uuidString)", isDirectory: true)
@@ -291,25 +285,25 @@ public struct BeyondATCManager: Sendable {
             if res.exitCode != 0 {
                 throw BeyondATCError.invalidToolbarSource("Failed to unpack zip archive (exit \(res.exitCode)): \(res.output)")
             }
-            if fs.fileExists(at: tmp.appendingPathComponent("manifest.json")) {
-                resolvedSourceDir = tmp
-            } else if let children = try? fs.contentsOfDirectory(at: tmp),
-                      let match = children.first(where: { fs.fileExists(at: $0.appendingPathComponent("manifest.json")) }) {
-                resolvedSourceDir = match
-            } else {
+            guard let root = communityPackages.packageRoot(in: tmp, requiring: BeyondATC.toolbarRequiredFiles) else {
                 throw BeyondATCError.invalidToolbarSource("Archive does not contain a MSFS toolbar package (manifest.json missing).")
             }
+            resolvedSourceDir = root
         } else {
             throw BeyondATCError.invalidToolbarSource("Select either the beyondatc-toolbar folder or its .zip archive.")
         }
 
-        let stageDir = community.appendingPathComponent(".\(BeyondATC.toolbarFolderName).athena-staging", isDirectory: true)
-        try? fs.removeItem(at: stageDir)
+        // Copy beside the installed toolbar, which is only replaced once the copy is complete and checked.
+        let stageDir = communityPackages.stagingDirectory(forPackageNamed: BeyondATC.toolbarFolderName, in: community)
+        try fs.removeItem(at: stageDir)
+        defer { try? fs.removeItem(at: stageDir) }
         try fs.copyItem(from: resolvedSourceDir, to: stageDir)
-        if fs.directoryExists(at: targetDir) {
-            try fs.removeItem(at: targetDir)
-        }
-        try fs.moveItem(from: stageDir, to: targetDir)
+        try communityPackages.replacePackage(
+            named: BeyondATC.toolbarFolderName,
+            withStagedPackageAt: stageDir,
+            in: community,
+            requiring: BeyondATC.toolbarRequiredFiles
+        )
 
         return inspect(msfsPrefix: msfsPrefix)
     }

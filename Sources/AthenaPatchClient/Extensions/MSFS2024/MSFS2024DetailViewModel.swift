@@ -21,7 +21,12 @@ final class MSFS2024DetailViewModel {
     /// so it is loaded off the main thread and never from a view body.
     private(set) var runnerStack: RunnerStackInspection?
     var vPilotProgress: String? = nil
-    var fsltlProgress: String? = nil
+    /// The latest step of a running FSLTL install. `nil` when none is running.
+    private(set) var fsltlProgress: String? = nil
+    /// Whether an FSLTL install is running. It is tracked here, not through the host's shared busy
+    /// state, so the rest of the app stays usable during a download of several gigabytes.
+    private(set) var isInstallingFSLTL = false
+    @ObservationIgnored private var fsltlInstallTask: Task<Void, Never>?
     var beyondATCProgress: String? = nil
 
     @ObservationIgnored private weak var host: (any GameExtensionHost)?
@@ -198,17 +203,64 @@ final class MSFS2024DetailViewModel {
 
     // MARK: - FSLTL Traffic Base Models
 
-    func installFSLTL(for entry: LibraryEntry) async {
-        fsltlProgress = "Preparing FSLTL Base Models download..."
-        defer { fsltlProgress = nil }
-        await host?.perform { [self] in
-            let state = try await service.installFSLTL(for: entry) { [weak self] step in
-                Task { @MainActor in self?.fsltlProgress = step }
+    /// Starts the FSLTL install on its own task and returns at once. Whether there is anything to
+    /// download, and what a cancelled or failed install leaves behind, is decided by
+    /// `MSFS2024Service.installFSLTL`; this only shows the steps and the outcome.
+    func installFSLTL(for entry: LibraryEntry) {
+        guard !isInstallingFSLTL else { return }
+        isInstallingFSLTL = true
+        fsltlProgress = "Checking the latest FSLTL Base Models release..."
+        fsltlInstallTask = Task { [weak self, service] in
+            let outcome: Result<FSLTLInstallResult, Error>
+            do {
+                outcome = .success(try await service.installFSLTL(for: entry) { step in
+                    Task { @MainActor in self?.noteFSLTLProgress(step) }
+                })
+            } catch {
+                outcome = .failure(error)
             }
-            updateATC(fsltl: state)
+            self?.finishFSLTLInstall(outcome, for: entry)
+        }
+    }
+
+    /// Stops a running FSLTL install. The library removes what it downloaded and leaves any installed
+    /// package untouched; `finishFSLTLInstall` reports that once the task has wound down.
+    func cancelFSLTLInstall() {
+        guard isInstallingFSLTL, let task = fsltlInstallTask, !task.isCancelled else { return }
+        task.cancel()
+        fsltlProgress = "Cancelling..."
+    }
+
+    /// Progress steps hop to the main actor one by one, so a late one can arrive after the install
+    /// ended or was cancelled. Those are dropped rather than shown.
+    private func noteFSLTLProgress(_ step: String) {
+        guard isInstallingFSLTL, fsltlInstallTask?.isCancelled == false else { return }
+        fsltlProgress = step
+    }
+
+    private func finishFSLTLInstall(_ outcome: Result<FSLTLInstallResult, Error>, for entry: LibraryEntry) {
+        isInstallingFSLTL = false
+        fsltlProgress = nil
+        fsltlInstallTask = nil
+        switch outcome {
+        case .success(let result):
+            updateATC(fsltl: result.state)
             refreshATCStatus(for: entry)
-            let ver = state.installedVersion.map { "v\($0)" } ?? ""
-            return "Installed FSLTL Traffic Base Models \(ver) into MSFS 2024 Community folder."
+            host?.setError(nil)
+            switch result.outcome {
+            case .installed:
+                let version = result.state.installedVersion ?? result.releaseVersion
+                host?.setStatus("Installed FSLTL Traffic Base Models \(version) into MSFS 2024 Community folder.")
+            case .alreadyUpToDate:
+                host?.setStatus("FSLTL Traffic Base Models \(result.releaseVersion) is installed and is the latest release. Nothing was downloaded.")
+            }
+        case .failure(let error) where error is CancellationError:
+            refreshATCStatus(for: entry)
+            host?.setError(nil)
+            host?.setStatus("Cancelled the FSLTL Base Models install. The MSFS 2024 Community folder was left as it was.")
+        case .failure(let error):
+            refreshATCStatus(for: entry)
+            host?.setError(error.localizedDescription)
         }
     }
 

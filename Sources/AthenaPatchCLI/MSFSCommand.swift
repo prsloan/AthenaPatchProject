@@ -38,7 +38,7 @@ enum MSFSCommand {
       \(AthenaIdentity.cliName) msfs preset <low|medium|high|restore>
       \(AthenaIdentity.cliName) msfs mode <clean|diagnostic>
       \(AthenaIdentity.cliName) msfs log [--json]
-      \(AthenaIdentity.cliName) msfs fsltl <install|remove>
+      \(AthenaIdentity.cliName) msfs fsltl <install [--force]|remove>
       \(AthenaIdentity.cliName) msfs beyondatc <install <installer.exe>|toolbar <path>|launch|stop>
       \(AthenaIdentity.cliName) msfs vpilot <install|launch|stop>
     """
@@ -166,10 +166,15 @@ enum MSFSCommand {
         case "fsltl":
             switch argument {
             case "install":
-                let state = try await msfs.installFSLTL(for: entry) { step in
+                let result = try await msfs.installFSLTL(for: entry, force: args.contains("--force")) { step in
                     print("  \(step)")
                 }
-                print("Installed FSLTL Traffic Base Models \(state.installedVersion ?? "").")
+                switch result.outcome {
+                case .alreadyUpToDate:
+                    print("FSLTL Traffic Base Models \(result.releaseVersion) is already installed and is the latest release. Pass --force to download and reinstall it.")
+                case .installed:
+                    print("Installed FSLTL Traffic Base Models \(result.state.installedVersion ?? result.releaseVersion).")
+                }
             case "remove":
                 _ = try msfs.removeFSLTL(for: entry)
                 print("Removed FSLTL Traffic Base Models from MSFS 2024 Community.")

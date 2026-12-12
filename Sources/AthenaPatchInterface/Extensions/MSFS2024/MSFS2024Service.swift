@@ -157,11 +157,13 @@ public struct MSFS2024Service: Sendable {
         self.runnerStack = runnerStack
         let resolvedUserCfg = userCfg ?? MSFSUserCfgManager(fs: fs)
         let resolvedSimConnect = simConnect ?? SimConnectManager(fs: fs)
-        let resolvedFSLTL = fsltl ?? FSLTLManager(fs: fs, simConnectManager: resolvedSimConnect)
+        // One resolver, so every add-on agrees on where MSFS keeps its Community folder.
+        let communityPackages = MSFSCommunityPackages(fs: fs, simConnectManager: resolvedSimConnect, userCfg: resolvedUserCfg)
+        let resolvedFSLTL = fsltl ?? FSLTLManager(fs: fs, communityPackages: communityPackages)
         self.userCfg = resolvedUserCfg
         self.simConnect = resolvedSimConnect
         self.vPilot = vPilot ?? VPilotManager(homeDirectory: home, fs: fs, simConnectManager: resolvedSimConnect)
-        self.beyondATC = beyondATC ?? BeyondATCManager(homeDirectory: home, fs: fs, simConnectManager: resolvedSimConnect, fsltlManager: resolvedFSLTL)
+        self.beyondATC = beyondATC ?? BeyondATCManager(homeDirectory: home, fs: fs, simConnectManager: resolvedSimConnect, communityPackages: communityPackages)
         self.fsltl = resolvedFSLTL
         self.vatsimRecordURL = AthenaIdentity.stateDirectory(home: home)
             .appendingPathComponent("msfs2024-vatsim-mode.json")
@@ -415,13 +417,18 @@ public struct MSFS2024Service: Sendable {
 
     // MARK: - FSLTL Traffic Base Models
 
-    /// Downloads and unpacks the latest FSLTL Traffic Base Models natively into MSFS 2024's Community folder.
+    /// Installs the latest FSLTL Traffic Base Models natively into MSFS 2024's Community folder.
+    ///
+    /// Does nothing when the installed package already is the latest release, unless `force` is set;
+    /// the result's `outcome` says which happened. Cancelling the calling task stops the download and
+    /// leaves any installed package as it was.
     @discardableResult
     public func installFSLTL(
         for entry: LibraryEntry,
+        force: Bool = false,
         progress: (@Sendable (String) -> Void)? = nil
-    ) async throws -> FSLTLBaseState {
-        try await fsltl.install(msfsPrefix: try prefix(for: entry), progress: progress)
+    ) async throws -> FSLTLInstallResult {
+        try await fsltl.install(msfsPrefix: try prefix(for: entry), force: force, progress: progress)
     }
 
     /// Removes `fsltl-traffic-base` from MSFS 2024's Community folder.
