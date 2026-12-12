@@ -466,11 +466,13 @@ public struct RunnerStackStrategy: FixStrategy {
         // 4. Restore matching MoltenVK pipeline cache files if absent.
         let restoredCache = await restoreMoltenVKCache(manifest: manifest, appId: appId)
 
-        // 5. Record runner-scoped payloads for NotProton's prelaunch auto-heal hook so a NotProton
-        // update that refreshes `launchers/<appId>/runner/` restores our verified stack automatically.
+        // 5. Record runner-scoped payloads + stock shared-runner hashes for NotProton's prelaunch
+        // auto-heal hook so a NotProton update that refreshes `launchers/<appId>/runner/` restores
+        // our verified stack automatically only while the underlying stock binaries still match.
         try? writePrelaunchManifest(
             appId: appId,
             activeRunnerName: activeName,
+            sharedRunner: shared,
             materializePaths: manifest.runnerStack?.materializePaths ?? [],
             resolvedSources: resolvedSources
         )
@@ -780,6 +782,7 @@ public struct RunnerStackStrategy: FixStrategy {
     private func writePrelaunchManifest(
         appId: UInt32,
         activeRunnerName: String,
+        sharedRunner: URL,
         materializePaths: [String],
         resolvedSources: [(payload: FilePayload, src: URL, srcHash: String)]
     ) throws {
@@ -791,7 +794,15 @@ public struct RunnerStackStrategy: FixStrategy {
             lines.append("MAT\t\(rel)")
         }
         for item in resolvedSources where item.payload.resolvedTargetScope == .notProtonRunner {
-            lines.append("FILE\t\(item.payload.destination)\t\(item.src.path)\t\(item.srcHash)")
+            let stockHash: String
+            if let stockURL = stockPath(for: item.payload, sharedRunner: sharedRunner),
+               fs.fileExists(at: stockURL),
+               let hash = try? fs.sha256Hex(at: stockURL).lowercased() {
+                stockHash = hash
+            } else {
+                stockHash = "-"
+            }
+            lines.append("FILE\t\(item.payload.destination)\t\(item.src.path)\t\(item.srcHash)\t\(stockHash)")
         }
         let data = Data((lines.joined(separator: "\n") + "\n").utf8)
         try fs.writeDataAtomically(data, to: prelaunchManifestURL(for: appId))

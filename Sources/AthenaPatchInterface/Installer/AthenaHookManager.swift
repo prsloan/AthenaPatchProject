@@ -313,8 +313,10 @@ public struct AthenaHookManager: Sendable {
 
     /// Generates the executable NotProton `prelaunch` script that auto-heals a `.runnerStack` title's
     /// per-game runner clone after a NotProton update or compatibility-tool refresh wipes `runner/`.
-    /// Refuses to modify any runner whose shared CrossOver directory name does not match the
-    /// `RUNNER` entry recorded in `launchers/<appId>/athena-runner-stack.tsv`.
+    /// Performs an all-or-nothing read-only preflight before modifying any file: verifies the active
+    /// shared runner name, every cached payload's existence and SHA-256, every replaced file's stock
+    /// shared-runner SHA-256 (aborting if a NotProton update replaced Wine binaries in place under the
+    /// same folder name), and runner boundary constraints.
     public static func renderRunnerPrelaunchScript(appId: UInt32) -> String {
         """
         #!/bin/sh
@@ -365,82 +367,207 @@ public struct AthenaHookManager: Sendable {
         RESOLVED_RUNNER=$(cd -P "$RUNNER_DIR" 2>/dev/null && pwd -P)
         [ -n "$RESOLVED_RUNNER" ] || exit 0
 
-        MATERIALIZED=0
-        HEALED=0
-
-        while IFS="$TAB" read -r kind col1 col2 col3; do
+        # Phase 0: Fast path — exit immediately if every MAT dir and FILE is already intact.
+        NEEDS_HEAL=0
+        while IFS="$TAB" read -r kind col1 col2 _rest; do
           case "$kind" in
-            ""|\\#*|RUNNER)
-              continue
-              ;;
             MAT)
-              rel="$col1"
-              case "$rel" in
-                ""|/*|..|../*|*/..|*/../*) continue ;;
-              esac
-              MAT_PATH="$RUNNER_DIR/$rel"
-              if [ -L "$MAT_PATH" ]; then
-                MAT_LINK=$(/usr/bin/readlink "$MAT_PATH" 2>/dev/null || true)
-                [ -n "$MAT_LINK" ] || continue
-                case "$MAT_LINK" in
-                  /*) MAT_SRC="$MAT_LINK" ;;
-                  *)  MAT_SRC="$(/usr/bin/dirname "$MAT_PATH")/$MAT_LINK" ;;
-                esac
-                BACKUP_LINK="${MAT_PATH}.shared-link"
-                /bin/rm -f "$BACKUP_LINK"
-                if /bin/mv "$MAT_PATH" "$BACKUP_LINK"; then
-                  if /bin/cp -c -R "$MAT_SRC" "$MAT_PATH" 2>/dev/null || /bin/cp -R "$MAT_SRC" "$MAT_PATH"; then
-                    MATERIALIZED=$((MATERIALIZED + 1))
-                  else
-                    /bin/mv "$BACKUP_LINK" "$MAT_PATH" 2>/dev/null || true
-                    echo "[athena-prelaunch] Failed to materialize $rel for \(appId)"
-                  fi
-                fi
+              rel=${col1%/}
+              if [ -n "$rel" ] && [ -L "$RUNNER_DIR/$rel" ]; then
+                NEEDS_HEAL=1
+                break
               fi
               ;;
             FILE)
               dest="$col1"
               src="$col2"
-              want_sha="$col3"
-              case "$dest" in
-                ""|/*|..|../*|*/..|*/../*) continue ;;
-              esac
-              if [ ! -f "$src" ]; then
-                echo "[athena-prelaunch] Missing cached payload for $dest: $src"
-                continue
-              fi
               DST="$RUNNER_DIR/$dest"
-              DST_DIR=$(/usr/bin/dirname "$DST")
-              [ -d "$DST_DIR" ] || continue
-              RESOLVED_PARENT=$(cd -P "$DST_DIR" 2>/dev/null && pwd -P)
-              case "$RESOLVED_PARENT" in
-                "$RESOLVED_RUNNER"|"$RESOLVED_RUNNER"/*) ;;
-                *)
-                  echo "[athena-prelaunch] Refusing to write outside runner boundary: $dest"
-                  continue
-                  ;;
-              esac
-              if [ ! -L "$DST" ] && [ -f "$DST" ] && /usr/bin/cmp -s "$src" "$DST"; then
-                continue
-              fi
-              if [ -n "$want_sha" ]; then
-                ACTUAL_SHA=$(/usr/bin/shasum -a 256 "$src" | /usr/bin/awk '{print tolower($1)}')
-                WANT_LOWER=$(printf '%s' "$want_sha" | /usr/bin/tr '[:upper:]' '[:lower:]')
-                if [ "$ACTUAL_SHA" != "$WANT_LOWER" ]; then
-                  echo "[athena-prelaunch] Skipping $dest: source SHA-256 mismatch"
-                  continue
-                fi
-              fi
-              TMP="${DST}.athena-prelaunch.$$"
-              if /bin/cp -c "$src" "$TMP" 2>/dev/null || /bin/cp "$src" "$TMP"; then
-                /bin/mv -f "$TMP" "$DST"
-                HEALED=$((HEALED + 1))
-              else
-                /bin/rm -f "$TMP" 2>/dev/null || true
-                echo "[athena-prelaunch] Failed to copy $dest"
+              if [ ! -f "$src" ] || [ -L "$DST" ] || [ ! -f "$DST" ] || ! /usr/bin/cmp -s "$src" "$DST"; then
+                NEEDS_HEAL=1
+                break
               fi
               ;;
           esac
+        done < "$MANIFEST"
+
+        [ "$NEEDS_HEAL" -eq 1 ] || exit 0
+
+        # Phase 1: All-or-nothing read-only preflight before touching disk.
+        MAT_SYMLINKS=""
+        while IFS="$TAB" read -r kind col1 _rest; do
+          [ "$kind" = "MAT" ] || continue
+          rel=${col1%/}
+          case "$rel" in
+            ""|/*|..|../*|*/..|*/../*)
+              echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): invalid materialize path '$col1'"
+              exit 0
+              ;;
+          esac
+          MAT_PATH="$RUNNER_DIR/$rel"
+          if [ -L "$MAT_PATH" ]; then
+            MAT_LINK=$(/usr/bin/readlink "$MAT_PATH" 2>/dev/null || true)
+            case "$MAT_LINK" in
+              "")
+                echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): unreadable symlink '$rel'"
+                exit 0
+                ;;
+              /*) MAT_SRC="$MAT_LINK" ;;
+              *)  MAT_SRC="$(/usr/bin/dirname "$MAT_PATH")/$MAT_LINK" ;;
+            esac
+            if [ ! -d "$MAT_SRC" ]; then
+              echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): missing materialize source for '$rel'"
+              exit 0
+            fi
+            MAT_SYMLINKS="${MAT_SYMLINKS:+$MAT_SYMLINKS
+        }$rel"
+          fi
+        done < "$MANIFEST"
+
+        under_symlinked_mat() {
+          check_dest="$1"
+          [ -n "$MAT_SYMLINKS" ] || return 1
+          printf '%s\\n' "$MAT_SYMLINKS" | {
+            while IFS= read -r mat_rel; do
+              [ -n "$mat_rel" ] || continue
+              case "$check_dest" in
+                "$mat_rel"/*) exit 0 ;;
+              esac
+            done
+            exit 1
+          }
+        }
+
+        FILE_COUNT=0
+        while IFS="$TAB" read -r kind dest src want_sha stock_sha _extra; do
+          [ "$kind" = "FILE" ] || continue
+          FILE_COUNT=$((FILE_COUNT + 1))
+          case "$dest" in
+            ""|/*|..|../*|*/..|*/../*)
+              echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): invalid destination '$dest'"
+              exit 0
+              ;;
+          esac
+          if [ -z "$src" ] || [ ! -f "$src" ]; then
+            echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): missing cached payload for '$dest'"
+            exit 0
+          fi
+          if [ -z "$want_sha" ]; then
+            echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): missing pinned SHA-256 for '$dest'"
+            exit 0
+          fi
+          ACTUAL_SHA=$(/usr/bin/shasum -a 256 "$src" | /usr/bin/awk '{print tolower($1)}')
+          WANT_LOWER=$(printf '%s' "$want_sha" | /usr/bin/tr '[:upper:]' '[:lower:]')
+          if [ "$ACTUAL_SHA" != "$WANT_LOWER" ]; then
+            echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): cached payload SHA-256 mismatch for '$dest'"
+            exit 0
+          fi
+          if [ -z "$stock_sha" ]; then
+            echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): missing recorded stock SHA-256 for '$dest'"
+            exit 0
+          fi
+          if [ "$stock_sha" != "-" ]; then
+            SHARED_FILE="$SHARED_ROOT/$dest"
+            if [ ! -f "$SHARED_FILE" ]; then
+              echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): shared runner file missing ('$dest')"
+              exit 0
+            fi
+            SHARED_SHA=$(/usr/bin/shasum -a 256 "$SHARED_FILE" | /usr/bin/awk '{print tolower($1)}')
+            STOCK_LOWER=$(printf '%s' "$stock_sha" | /usr/bin/tr '[:upper:]' '[:lower:]')
+            if [ "$SHARED_SHA" != "$STOCK_LOWER" ]; then
+              echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): shared runner file '$dest' changed since install"
+              exit 0
+            fi
+          fi
+          DST_DIR=$(/usr/bin/dirname "$RUNNER_DIR/$dest")
+          if [ ! -d "$DST_DIR" ]; then
+            echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): missing target directory for '$dest'"
+            exit 0
+          fi
+          if ! under_symlinked_mat "$dest"; then
+            RESOLVED_PARENT=$(cd -P "$DST_DIR" 2>/dev/null && pwd -P)
+            case "$RESOLVED_PARENT" in
+              "$RESOLVED_RUNNER"|"$RESOLVED_RUNNER"/*) ;;
+              *)
+                echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): '$dest' resolves outside runner boundary"
+                exit 0
+                ;;
+            esac
+          fi
+        done < "$MANIFEST"
+
+        [ "$FILE_COUNT" -gt 0 ] || exit 0
+
+        # Phase 2a: Materialize any symlinked MAT directories before staging files.
+        MATERIALIZED=0
+        while IFS="$TAB" read -r kind col1 _rest; do
+          [ "$kind" = "MAT" ] || continue
+          rel=${col1%/}
+          MAT_PATH="$RUNNER_DIR/$rel"
+          if [ -L "$MAT_PATH" ]; then
+            MAT_LINK=$(/usr/bin/readlink "$MAT_PATH" 2>/dev/null || true)
+            case "$MAT_LINK" in
+              /*) MAT_SRC="$MAT_LINK" ;;
+              *)  MAT_SRC="$(/usr/bin/dirname "$MAT_PATH")/$MAT_LINK" ;;
+            esac
+            BACKUP_LINK="${MAT_PATH}.shared-link"
+            /bin/rm -f "$BACKUP_LINK"
+            if ! /bin/mv "$MAT_PATH" "$BACKUP_LINK"; then
+              echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): failed to move symlink '$rel'"
+              exit 0
+            fi
+            if /bin/cp -c -R "$MAT_SRC" "$MAT_PATH" 2>/dev/null || /bin/cp -R "$MAT_SRC" "$MAT_PATH"; then
+              MATERIALIZED=$((MATERIALIZED + 1))
+            else
+              /bin/mv "$BACKUP_LINK" "$MAT_PATH" 2>/dev/null || true
+              echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): failed to materialize '$rel'"
+              exit 0
+            fi
+          fi
+        done < "$MANIFEST"
+
+        # Phase 2b: Stage all changed files to temp siblings; abort & clean up if any copy fails.
+        cleanup_staged() {
+          while IFS="$TAB" read -r c_kind c_dest _c_rest; do
+            if [ "$c_kind" = "FILE" ] && [ -n "$c_dest" ]; then
+              /bin/rm -f "$RUNNER_DIR/$c_dest.athena-prelaunch.$$" 2>/dev/null || true
+            fi
+          done < "$MANIFEST"
+        }
+
+        while IFS="$TAB" read -r kind dest src _rest; do
+          [ "$kind" = "FILE" ] || continue
+          DST="$RUNNER_DIR/$dest"
+          DST_DIR=$(/usr/bin/dirname "$DST")
+          RESOLVED_PARENT=$(cd -P "$DST_DIR" 2>/dev/null && pwd -P)
+          case "$RESOLVED_PARENT" in
+            "$RESOLVED_RUNNER"|"$RESOLVED_RUNNER"/*) ;;
+            *)
+              cleanup_staged
+              echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): '$dest' resolves outside runner boundary after materialization"
+              exit 0
+              ;;
+          esac
+          if [ ! -L "$DST" ] && [ -f "$DST" ] && /usr/bin/cmp -s "$src" "$DST"; then
+            continue
+          fi
+          TMP="${DST}.athena-prelaunch.$$"
+          if ! /bin/cp -c "$src" "$TMP" 2>/dev/null && ! /bin/cp "$src" "$TMP"; then
+            cleanup_staged
+            echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): failed to stage '$dest'"
+            exit 0
+          fi
+        done < "$MANIFEST"
+
+        # Phase 2c: Atomically commit all staged files.
+        HEALED=0
+        while IFS="$TAB" read -r kind dest _rest; do
+          [ "$kind" = "FILE" ] || continue
+          DST="$RUNNER_DIR/$dest"
+          TMP="${DST}.athena-prelaunch.$$"
+          if [ -f "$TMP" ]; then
+            /bin/mv -f "$TMP" "$DST"
+            HEALED=$((HEALED + 1))
+          fi
         done < "$MANIFEST"
 
         if [ "$MATERIALIZED" -gt 0 ] || [ "$HEALED" -gt 0 ]; then
