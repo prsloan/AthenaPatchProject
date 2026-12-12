@@ -115,7 +115,8 @@ public enum FSLTLError: Error, LocalizedError, Equatable, Sendable {
         case .releaseMetadataFailed(let detail):
             return "Failed to fetch FSLTL Base Models release metadata from GitHub: \(detail)"
         case .downloadFailed(let part, let code, let detail):
-            return "Failed to download FSLTL part '\(part)' (exit \(code)): \(detail)"
+            return "Failed to download FSLTL part '\(part)' (exit \(code)): \(detail) "
+                + "Already-verified parts were kept in cache, so retrying will resume where it left off."
         case .sizeMismatch(let part, let expected, let actual):
             return "Downloaded FSLTL part '\(part)' is the wrong size (expected \(expected) bytes, got \(actual) bytes)."
         case .checksumMismatch(let part, let expected, let actual):
@@ -195,6 +196,20 @@ public struct FSLTLManager: Sendable {
         let data: Data
         do {
             data = try await http.fetchData(from: releaseAPIURL)
+        } catch let error as PayloadRepositoryError {
+            if case .httpStatus(let code, _) = error {
+                if code == 403 || code == 429 {
+                    throw FSLTLError.releaseMetadataFailed(
+                        "GitHub API rate limit exceeded (HTTP \(code)). Wait a few minutes and try again."
+                    )
+                }
+                if (500...599).contains(code) {
+                    throw FSLTLError.releaseMetadataFailed(
+                        "GitHub appears to be temporarily unavailable (HTTP \(code)). Try again shortly."
+                    )
+                }
+            }
+            throw FSLTLError.releaseMetadataFailed(error.localizedDescription)
         } catch {
             throw FSLTLError.releaseMetadataFailed(error.localizedDescription)
         }
@@ -208,12 +223,14 @@ public struct FSLTLManager: Sendable {
     /// SHA-256 GitHub publishes, the archive is unpacked beside the installed package with
     /// `/usr/bin/tar` (ZIP64-safe), and only a complete package replaces the installed one.
     ///
-    /// Cancelling the calling task stops the download or the unpacking and throws `CancellationError`.
-    /// The installed package is untouched in that case, as it is after any other failure.
+    /// If a download fails mid-way (for example, Wi-Fi drops), verified parts are kept in the staging
+    /// cache so retrying skips already-verified parts and resumes the incomplete part with `curl -C -`.
+    /// Cancelling the calling task stops the download or unpacking, removes cached staging files, and
+    /// throws `CancellationError`. The installed package is untouched after any failure or cancellation.
     ///
     /// - Parameters:
     ///   - force: Download and reinstall even when the installed version equals the latest release.
-    ///   - stagingRoot: Where the parts are downloaded and joined. Defaults to the system temporary directory.
+    ///   - stagingRoot: Where the parts are cached and joined. Defaults to `~/Library/Caches/AthenaPatch/fsltl`.
     @discardableResult
     public func install(
         msfsPrefix: URL,
@@ -234,8 +251,10 @@ public struct FSLTLManager: Sendable {
             return FSLTLInstallResult(outcome: .alreadyUpToDate, releaseVersion: release.tagName, state: current)
         }
 
-        let stagingParent = stagingRoot ?? FileManager.default.temporaryDirectory
-        try checkFreeSpace(for: release, stagingParent: stagingParent, community: community)
+        let stagingParent = stagingRoot ?? Self.defaultStagingRoot()
+        let workDir = stagingParent.appendingPathComponent("athena-fsltl-\(Self.sanitizedTag(release.tagName))", isDirectory: true)
+        let cachedBytes = existingCachedBytes(in: workDir, for: release)
+        try checkFreeSpace(for: release, stagingParent: stagingParent, community: community, cachedBytes: cachedBytes)
         try fs.createDirectory(at: community)
 
         let totalGiB = Self.gibibytes(release.expectedTotalBytes)
@@ -244,25 +263,49 @@ public struct FSLTLManager: Sendable {
             release.tagName, totalGiB, Self.gibibytes(release.estimatedInstalledBytes)
         ))
 
-        let workDir = stagingParent.appendingPathComponent("athena-fsltl-\(UUID().uuidString)", isDirectory: true)
+        // Remove stale caches for older releases so abandoned tags do not accumulate on disk.
+        pruneStaleStagingCaches(in: stagingParent, keeping: workDir.lastPathComponent)
         try fs.createDirectory(at: workDir)
-        defer { try? fs.removeItem(at: workDir) }
+        var keepWorkDirOnExit = false
+        defer {
+            if !keepWorkDirOnExit {
+                try? fs.removeItem(at: workDir)
+            }
+        }
 
         // Download parts one at a time with curl, which streams to disk and resumes on its own retries,
-        // so memory stays flat. Each part is verified before the next starts.
+        // so memory stays flat. Already-verified cached parts from an interrupted run are reused.
         var downloadedParts: [URL] = []
         var totalDownloaded: Int64 = 0
         for (idx, part) in release.parts.enumerated() {
             try Task.checkCancellation()
+            let partFile = workDir.appendingPathComponent(part.name)
+
+            if let cachedSize = verifiedCachedPartSize(at: partFile, for: part) {
+                totalDownloaded += cachedSize
+                downloadedParts.append(partFile)
+                progress?(String(
+                    format: "Reusing verified FSLTL %@ part %d/%d (%.2f / %.2f GiB)...",
+                    release.tagName, idx + 1, release.parts.count, Self.gibibytes(totalDownloaded), totalGiB
+                ))
+                continue
+            }
+
+            // If an oversized leftover file is on disk, delete it so curl -C - does not hit HTTP 416.
+            if part.sizeBytes > 0, let existingSize = fileSizeBytes(at: partFile), existingSize >= part.sizeBytes {
+                try? fs.removeItem(at: partFile)
+            }
+
             progress?(String(
                 format: "Downloading FSLTL %@ part %d/%d (%.2f / %.2f GiB)...",
                 release.tagName, idx + 1, release.parts.count, Self.gibibytes(totalDownloaded), totalGiB
             ))
-            let partFile = workDir.appendingPathComponent(part.name)
             let res = await processRunner.run(
                 executable: "/usr/bin/curl",
                 arguments: [
                     "--fail", "--location", "--silent", "--show-error",
+                    "--connect-timeout", "15",
+                    "--speed-limit", "1024", "--speed-time", "30",
                     "--retry", "4", "--retry-delay", "2",
                     "-C", "-",
                     "-o", partFile.path,
@@ -272,15 +315,20 @@ public struct FSLTLManager: Sendable {
             )
             try Task.checkCancellation()
             if res.exitCode != 0 {
+                keepWorkDirOnExit = true
                 throw FSLTLError.downloadFailed(part: part.name, exitCode: res.exitCode, detail: res.output)
             }
-            let fileSize = (try? FileManager.default.attributesOfItem(atPath: partFile.path)[.size] as? NSNumber)?.int64Value ?? 0
+            let fileSize = fileSizeBytes(at: partFile) ?? 0
             if part.sizeBytes > 0, fileSize != part.sizeBytes {
+                try? fs.removeItem(at: partFile)
+                keepWorkDirOnExit = true
                 throw FSLTLError.sizeMismatch(part: part.name, expected: part.sizeBytes, actual: fileSize)
             }
             if let expected = part.sha256 {
                 let actual = try fs.sha256Hex(at: partFile).lowercased()
                 if actual != expected {
+                    try? fs.removeItem(at: partFile)
+                    keepWorkDirOnExit = true
                     throw FSLTLError.checksumMismatch(part: part.name, expected: expected, actual: actual)
                 }
             }
@@ -356,13 +404,20 @@ public struct FSLTLManager: Sendable {
 
     /// Throws `insufficientDiskSpace` when the download or the unpacked package will not fit.
     ///
-    /// The staging volume has to hold every part plus the archive being joined from them, which peaks
-    /// at the download size plus one part because parts are deleted as they are appended. The volume
-    /// holding `Community` has to hold the unpacked package beside any installed copy. When both are
-    /// the same volume the two are added together. A volume whose free space cannot be read is not checked.
-    private func checkFreeSpace(for release: FSLTLReleaseInfo, stagingParent: URL, community: URL) throws {
+    /// The staging volume has to hold every remaining part plus the archive being joined from them, which
+    /// peaks at the remaining download size plus one part because parts are deleted as they are appended.
+    /// The volume holding `Community` has to hold the unpacked package beside any installed copy. When
+    /// both are the same volume the two are added together. A volume whose free space cannot be read is
+    /// not checked.
+    private func checkFreeSpace(
+        for release: FSLTLReleaseInfo,
+        stagingParent: URL,
+        community: URL,
+        cachedBytes: Int64 = 0
+    ) throws {
         let largestPart = release.parts.map(\.sizeBytes).max() ?? 0
-        let stagingNeed = release.expectedTotalBytes + largestPart
+        let remainingDownload = max(0, release.expectedTotalBytes - cachedBytes)
+        let stagingNeed = remainingDownload + largestPart
         let communityNeed = release.estimatedInstalledBytes
 
         let stagingSpace = volumeSpace(stagingParent)
@@ -387,6 +442,63 @@ public struct FSLTLManager: Sendable {
                 path: community.path, requiredBytes: communityNeed, availableBytes: communitySpace.availableBytes
             )
         }
+    }
+
+    private func fileSizeBytes(at url: URL) -> Int64? {
+        guard fs.fileExists(at: url),
+              let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value else {
+            return nil
+        }
+        return size
+    }
+
+    /// Returns the file's byte count if `partFile` is already on disk and passes size + SHA-256 checks.
+    private func verifiedCachedPartSize(at partFile: URL, for part: FSLTLReleasePart) -> Int64? {
+        guard part.sizeBytes > 0, let fileSize = fileSizeBytes(at: partFile), fileSize == part.sizeBytes else {
+            return nil
+        }
+        if let expected = part.sha256 {
+            guard let actual = try? fs.sha256Hex(at: partFile).lowercased(), actual == expected else {
+                return nil
+            }
+        }
+        return fileSize
+    }
+
+    /// Bytes already present in `workDir` for parts of `release`, capped at each part's expected size.
+    private func existingCachedBytes(in workDir: URL, for release: FSLTLReleaseInfo) -> Int64 {
+        guard fs.directoryExists(at: workDir) else { return 0 }
+        var total: Int64 = 0
+        for part in release.parts {
+            let partFile = workDir.appendingPathComponent(part.name)
+            if let size = fileSizeBytes(at: partFile), size > 0 {
+                total += part.sizeBytes > 0 ? min(size, part.sizeBytes) : size
+            }
+        }
+        return total
+    }
+
+    private func pruneStaleStagingCaches(in stagingParent: URL, keeping currentName: String) {
+        guard let children = try? fs.contentsOfDirectory(at: stagingParent) else { return }
+        for child in children {
+            let name = child.lastPathComponent
+            if name.hasPrefix("athena-fsltl-"), name != currentName, fs.directoryExists(at: child) {
+                try? fs.removeItem(at: child)
+            }
+        }
+    }
+
+    private static func defaultStagingRoot() -> URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("AthenaPatch/fsltl", isDirectory: true)
+    }
+
+    private static func sanitizedTag(_ tag: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
+        let cleaned = tag.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
+        let value = String(cleaned).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return value.isEmpty ? "latest" : value
     }
 
     /// Whether an installed `package_version` and a release tag name the same version.

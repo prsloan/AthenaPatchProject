@@ -15,6 +15,8 @@ struct MSFSATCPanelCard: View {
     @State private var fsltlExpanded: Bool = true
     @State private var beyondATCExpanded: Bool = true
     @State private var vatsimExpanded: Bool = false
+    @State private var confirmFSLTLInstall: Bool = false
+    @State private var confirmFSLTLRemove: Bool = false
 
     var body: some View {
         let simConnect = viewModel.simConnectState
@@ -247,7 +249,7 @@ struct MSFSATCPanelCard: View {
                     )
                     AthenaStatusPill(
                         title: "Size",
-                        value: "~9.1 GB DL · ~52 GB",
+                        value: "~9.7 GB DL · ~56 GB",
                         tint: AthenaTheme.muted
                     )
                 }
@@ -272,7 +274,7 @@ struct MSFSATCPanelCard: View {
                 HStack(spacing: 10) {
                     if !fsltl.isInstalled {
                         Button {
-                            viewModel.installFSLTL(for: entry)
+                            confirmFSLTLInstall = true
                         } label: {
                             Label("Install FSLTL Base Models", systemImage: "arrow.down.circle.fill")
                                 .font(.callout.weight(.semibold))
@@ -281,6 +283,14 @@ struct MSFSATCPanelCard: View {
                         .tint(AthenaTheme.gold)
                         .foregroundStyle(.black)
                         .disabled(viewModel.isBusy || viewModel.isInstallingFSLTL || entry.installation?.compatDataPrefix == nil)
+                        .alert("Install FSLTL Traffic Base Models?", isPresented: $confirmFSLTLInstall) {
+                            Button("Download & Install") {
+                                viewModel.installFSLTL(for: entry)
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("This downloads ~9.7 GB from official FSLTL GitHub Releases and unpacks to ~56 GB in MSFS 2024's Community folder (about 66 GB of temporary free space is needed during installation). Verified parts are cached if your connection drops so retrying resumes where it left off.")
+                        }
                     } else {
                         Button {
                             viewModel.installFSLTL(for: entry)
@@ -301,7 +311,7 @@ struct MSFSATCPanelCard: View {
                         .buttonStyle(.bordered)
 
                         Button {
-                            Task { await viewModel.removeFSLTL(for: entry) }
+                            confirmFSLTLRemove = true
                         } label: {
                             Label("Remove", systemImage: "trash")
                                 .font(.caption)
@@ -309,6 +319,14 @@ struct MSFSATCPanelCard: View {
                         .buttonStyle(.bordered)
                         .tint(.red)
                         .disabled(viewModel.isBusy || viewModel.isInstallingFSLTL)
+                        .alert("Remove FSLTL Traffic Base Models?", isPresented: $confirmFSLTLRemove) {
+                            Button("Remove", role: .destructive) {
+                                Task { await viewModel.removeFSLTL(for: entry) }
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("This permanently deletes the ~56 GB fsltl-traffic-base folder from MSFS 2024's Community directory. You can reinstall it later from GitHub Releases.")
+                        }
                     }
 
                     Spacer()

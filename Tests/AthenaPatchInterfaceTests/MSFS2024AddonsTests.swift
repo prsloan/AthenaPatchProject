@@ -7,7 +7,11 @@ import XCTest
 
 private final class AddonsStubHTTP: HTTPFetching, @unchecked Sendable {
     var responses: [URL: Data] = [:]
+    var errors: [URL: Error] = [:]
     func fetchData(from url: URL) async throws -> Data {
+        if let error = errors[url] {
+            throw error
+        }
         guard let data = responses[url] else {
             throw URLError(.fileDoesNotExist)
         }
@@ -447,6 +451,108 @@ final class MSFS2024AddonsTests: XCTestCase {
         """.utf8)
         let info = try FSLTLManager.parseReleaseJSON(json)
         XCTAssertEqual(info.parts.map(\.sha256), [hex, nil, nil, nil])
+    }
+
+    func testFSLTLInstallResumesVerifiedCachedPartsAfterNetworkFailure() async throws {
+        let (prefix, _) = try makeMSFSPrefix()
+        let stagingRoot = tempRoot.appendingPathComponent("resume-cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+
+        let digests = (
+            PayloadRepository.sha256Hex(of: Data("HELLO".utf8)),
+            PayloadRepository.sha256Hex(of: Data("1234".utf8))
+        )
+        let http = makeFSLTLHTTP(tag: "1.7.0", digests: digests)
+
+        // First attempt: part01 succeeds and verifies, part02 drops offline.
+        let failingRunner = AddonsStubRunner()
+        failingRunner.handler = { executable, args, _ in
+            guard executable == "/usr/bin/curl", let outIdx = args.firstIndex(of: "-o"), outIdx + 1 < args.count else {
+                return ProcessResult(exitCode: 0, output: "")
+            }
+            let outPath = args[outIdx + 1]
+            if outPath.hasSuffix("part01") {
+                try? Data("HELLO".utf8).write(to: URL(fileURLWithPath: outPath))
+                return ProcessResult(exitCode: 0, output: "")
+            }
+            return ProcessResult(exitCode: 28, output: "curl: (28) Operation too slow")
+        }
+        let mgr1 = FSLTLManager(http: http, processRunner: failingRunner, releaseAPIURL: Self.fsltlAPIURL)
+        do {
+            _ = try await mgr1.install(msfsPrefix: prefix, stagingRoot: stagingRoot)
+            XCTFail("Expected downloadFailed")
+        } catch let error as FSLTLError {
+            guard case .downloadFailed(let part, let code, _) = error else {
+                return XCTFail("Unexpected error \(error)")
+            }
+            XCTAssertEqual(part, "full.zip.sf-part02")
+            XCTAssertEqual(code, 28)
+            XCTAssertTrue(error.localizedDescription.contains("resume"))
+        }
+
+        // Verify curl stall-protection flags were passed.
+        let curlArgs = try XCTUnwrap(failingRunner.commands.first { $0.first == "/usr/bin/curl" })
+        XCTAssertTrue(curlArgs.contains("--connect-timeout"))
+        XCTAssertTrue(curlArgs.contains("--speed-limit"))
+        XCTAssertTrue(curlArgs.contains("--speed-time"))
+
+        // Second attempt: part01 is already verified on disk, so only part02 is downloaded,
+        // and free-space check subtracts the 5 already-cached bytes (remaining 4 + largest 5 = 9).
+        let retryRunner = makeFSLTLRunner { [self] stage in
+            writePackage(at: stage, version: "1.7.0")
+        }
+        let remainingStagingNeed: Int64 = 4 + 5
+        let communityNeed = Int64(9 * FSLTLBaseModels.estimatedUnpackRatio)
+        let mgr2 = FSLTLManager(
+            http: http,
+            processRunner: retryRunner,
+            releaseAPIURL: Self.fsltlAPIURL,
+            volumeSpace: { _ in VolumeSpace(availableBytes: remainingStagingNeed + communityNeed, volumeIdentifier: "disk1") }
+        )
+        let resumed = try await mgr2.install(msfsPrefix: prefix, stagingRoot: stagingRoot)
+        XCTAssertEqual(resumed.outcome, .installed)
+        XCTAssertEqual(curlCount(retryRunner), 1, "Verified part01 must be reused without re-downloading")
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: stagingRoot.path),
+            [],
+            "Cache directory must be removed after a successful install"
+        )
+    }
+
+    func testFSLTLFetchLatestReleaseExplainsRateLimitAndOutage() async {
+        let http = AddonsStubHTTP()
+        http.errors[Self.fsltlAPIURL] = PayloadRepositoryError.httpStatus(
+            statusCode: 403,
+            url: Self.fsltlAPIURL.absoluteString
+        )
+        let mgr = FSLTLManager(http: http, releaseAPIURL: Self.fsltlAPIURL)
+        do {
+            _ = try await mgr.fetchLatestRelease()
+            XCTFail("Expected releaseMetadataFailed")
+        } catch let error as FSLTLError {
+            guard case .releaseMetadataFailed(let detail) = error else {
+                return XCTFail("Unexpected error \(error)")
+            }
+            XCTAssertTrue(detail.contains("rate limit"), "Got: \(detail)")
+        } catch {
+            XCTFail("Unexpected error \(error)")
+        }
+
+        http.errors[Self.fsltlAPIURL] = PayloadRepositoryError.httpStatus(
+            statusCode: 503,
+            url: Self.fsltlAPIURL.absoluteString
+        )
+        do {
+            _ = try await mgr.fetchLatestRelease()
+            XCTFail("Expected releaseMetadataFailed")
+        } catch let error as FSLTLError {
+            guard case .releaseMetadataFailed(let detail) = error else {
+                return XCTFail("Unexpected error \(error)")
+            }
+            XCTAssertTrue(detail.contains("temporarily unavailable"), "Got: \(detail)")
+        } catch {
+            XCTFail("Unexpected error \(error)")
+        }
     }
 
     // MARK: - MSFSCommunityPackages
