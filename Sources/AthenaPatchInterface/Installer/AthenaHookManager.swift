@@ -95,6 +95,7 @@ public struct AthenaHookManager: Sendable {
     /// Exported directly via NotProton's per-game `plugins/athena-<appId>.conf` (`env =` lines, max 16)
     /// while `WINEDLLOVERRIDES` goes into `overrides =`.
     public static let earlyFEXEnvKeys: [String] = [
+        "CX_GRAPHICS_BACKEND",
         "DXVK_RELAX_FEATURES",
         "VKD3D_CONFIG",
         "VKD3D_DISABLE_EXTENSIONS",

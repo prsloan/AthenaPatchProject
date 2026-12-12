@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena Patch <6308309+prsloan@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:09:09 -0800
+Subject: [PATCH 12/12] win32u: pass fd_desc to d3dkmt_create_resource on Wine
+ 11.23 (41428)
+
+---
+ dlls/win32u/vulkan.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/vulkan.c b/dlls/win32u/vulkan.c
+index 3dd62f3..fd01178 100644
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -1152,6 +1152,7 @@ static VkResult win32u_vkAllocateMemory( VkDevice client_device, const VkMemoryA
+         if (!memory->local && metal)
+         {
+             VkMemoryGetMetalHandleInfoEXT get_info = {.sType = VK_STRUCTURE_TYPE_MEMORY_GET_METAL_HANDLE_INFO_EXT};
++            struct fd_desc desc = { .type = FD_OPAQUE };
+             void *handle = NULL;
+             int fd;
+ 
+@@ -1164,7 +1165,7 @@ static VkResult win32u_vkAllocateMemory( VkDevice client_device, const VkMemoryA
+                 goto failed;
+             }
+             memory->metal_shared = TRUE;
+-            memory->local = d3dkmt_create_resource( fd, nt_shared ? NULL : &memory->global );
++            memory->local = d3dkmt_create_resource( fd, desc, nt_shared ? NULL : &memory->global );
+             close( fd );
+             if (!memory->local) goto failed;
+         }

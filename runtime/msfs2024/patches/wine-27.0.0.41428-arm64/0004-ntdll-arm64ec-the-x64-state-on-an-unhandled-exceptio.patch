@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Athena Patch <6308309+prsloan@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:34:08 -0800
+Subject: [PATCH 04/12] ntdll arm64ec: the x64 state on an unhandled exception
+ (Highball 0041, ported)
+
+---
+ dlls/ntdll/signal_arm64ec.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index eb530bb..326d0b2 100644
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -911,6 +911,24 @@ NTSTATUS SYSCALL_API NtRaiseException( EXCEPTION_RECORD *rec, CONTEXT *context,
+     ARM64_NT_CONTEXT arm_ctx;
+     NTSTATUS status;
+ 
++    /* Highball: on the second chance the process is about to die of this exception unless a debugger takes it; the
++     * Unix side prints one line without the state. Print the x64 state here, where it still is an x64 context, so a
++     * crash log says where the thread stood (the TEB stack bounds tell a coroutine stack from a thread's). */
++    if (!first_chance && (context->ContextFlags & CONTEXT_AMD64) == CONTEXT_AMD64)
++    {
++        NT_TIB *tib = &NtCurrentTeb()->Tib;
++
++        ERR( "unhandled x64 exception %08lx flags %lx addr %p info0=%016I64x info1=%016I64x\n",
++             rec->ExceptionCode, rec->ExceptionFlags, rec->ExceptionAddress,
++             (ULONG64)rec->ExceptionInformation[0], (ULONG64)rec->ExceptionInformation[1] );
++        ERR( " rip=%016I64x rsp=%016I64x rbp=%016I64x eflags=%08lx stack=%p-%p%s\n",
++             context->Rip, context->Rsp, context->Rbp, context->EFlags, tib->StackLimit, tib->StackBase,
++             (context->Rsp < (ULONG64)tib->StackLimit || context->Rsp > (ULONG64)tib->StackBase) ? " (rsp outside the TEB stack)" : "" );
++        ERR( " rax=%016I64x rbx=%016I64x rcx=%016I64x rdx=%016I64x\n", context->Rax, context->Rbx, context->Rcx, context->Rdx );
++        ERR( " rsi=%016I64x rdi=%016I64x  r8=%016I64x  r9=%016I64x\n", context->Rsi, context->Rdi, context->R8, context->R9 );
++        ERR( " r10=%016I64x r11=%016I64x r12=%016I64x r13=%016I64x\n", context->R10, context->R11, context->R12, context->R13 );
++        ERR( " r14=%016I64x r15=%016I64x mxcsr=%08lx\n", context->R14, context->R15, context->MxCsr );
++    }
+     if ((status = context_x64_to_arm( &arm_ctx, (ARM64EC_NT_CONTEXT *)context ))) return status;
+     /* a debugger reads and sets the thread's debug registers at the event through the context the server keeps for
+      * it, which only brings back what it carries; one captured by native code (RtlRaiseException) has none yet */

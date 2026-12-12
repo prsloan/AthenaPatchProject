@@ -492,24 +492,32 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertEqual(msfs.steamAppId, 2537590)
         XCTAssertEqual(msfs.strategy, .runnerStack)
         XCTAssertEqual(msfs.uiExtensionId, "msfs-2024")
-        XCTAssertEqual(msfs.payloads.count, 6)
-        XCTAssertEqual(msfs.runnerStack?.runnerVariants?.count, 1)
-        XCTAssertEqual(msfs.allPayloads.count, 29)
+        XCTAssertEqual(msfs.payloads.count, 9)
+        XCTAssertEqual(msfs.runnerStack?.runnerVariants?.count, 2)
+        XCTAssertEqual(msfs.allPayloads.count, 49)
         if case .supported(let variant, let resolved) = msfs.runnerPayloads(forSharedRunnerName: "crossover-27.0.0.41303-fex") {
             XCTAssertEqual(variant?.label, "CrossOver Preview 41303 (FEX)")
             XCTAssertEqual(resolved.count, 29)
         } else {
             XCTFail("Expected crossover-27.0.0.41303-fex to be supported")
         }
-        if case .unsupported(let active, let supportedLabels) = msfs.runnerPayloads(forSharedRunnerName: "crossover-27.0.0.41428-fex") {
-            XCTAssertEqual(active, "crossover-27.0.0.41428-fex")
-            XCTAssertEqual(supportedLabels, ["CrossOver Preview 41303 (FEX)"])
+        if case .supported(let variant, let resolved) = msfs.runnerPayloads(forSharedRunnerName: "crossover-27.0.0.41428-fex") {
+            XCTAssertEqual(variant?.label, "CrossOver Preview 41428 (FEX)")
+            XCTAssertEqual(variant?.payloadArchive, "msfs2024-fex-41428-stack.tar.gz")
+            XCTAssertEqual(resolved.count, 29)
         } else {
-            XCTFail("Expected crossover-27.0.0.41428-fex to be unsupported until a 41428 variant is added")
+            XCTFail("Expected crossover-27.0.0.41428-fex to be supported")
+        }
+        if case .unsupported(let active, let supportedLabels) = msfs.runnerPayloads(forSharedRunnerName: "crossover-27.0.0.99999-fex") {
+            XCTAssertEqual(active, "crossover-27.0.0.99999-fex")
+            XCTAssertEqual(supportedLabels, ["CrossOver Preview 41303 (FEX)", "CrossOver Preview 41428 (FEX)"])
+        } else {
+            XCTFail("Expected unknown runner crossover-27.0.0.99999-fex to be unsupported")
         }
         XCTAssertEqual(msfs.payloadArchive, "msfs2024-fex-stack.tar.gz")
         XCTAssertEqual(msfs.runnerStack?.moltenVKCacheFormat, "hb5")
         XCTAssertEqual(msfs.defaultEnv["NOTPROTON_ATHENA_2537590"], "1")
+        XCTAssertEqual(msfs.defaultEnv["CX_GRAPHICS_BACKEND"], "wined3d")
         try msfs.validate()
 
         // Verify NotProton FEX per-game plugin conf rendering stays within NotProton's 16-env limit
@@ -520,6 +528,7 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertTrue(conf.contains("inject = 1"))
         XCTAssertTrue(conf.contains("prelaunch = Library/Application Support/notproton/plugins/athena-prelaunch-2537590.sh"))
         XCTAssertTrue(conf.contains("overrides = d3d12,d3d12core,dxgi,d3d11,d3d10core=n,b;gameoverlayrenderer64,gameoverlayrenderer=d"))
+        XCTAssertTrue(conf.contains("env = CX_GRAPHICS_BACKEND=wined3d"))
         XCTAssertTrue(conf.contains("env = DXVK_RELAX_FEATURES=1"))
         XCTAssertTrue(conf.contains("env = VKD3D_CONFIG=force_native_fp16,no_staggered_submit"))
         XCTAssertTrue(conf.contains("env = VKD3D_DISABLE_EXTENSIONS=VK_KHR_maintenance7"))
@@ -529,7 +538,7 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertTrue(conf.contains("env = HB_FEX_MAPJIT=1"))
         XCTAssertTrue(conf.contains("env = HB_LOCAL_TIMER=1"))
         let envLineCount = conf.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("env = ") }.count
-        XCTAssertEqual(envLineCount, 15)
+        XCTAssertEqual(envLineCount, 16)
         XCTAssertLessThanOrEqual(envLineCount, 16)
 
         // Verify MoltenVK default-ON flags were condensed out of defaultEnv and memory rules are wired
