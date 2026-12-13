@@ -24,6 +24,33 @@ public struct TelemetryBridgeAgentStatus: Equatable, Sendable, Codable {
     }
 }
 
+/// What the background daemon is doing, as far as a frontend can tell from outside its process.
+public enum TelemetryBridgeDaemonPhase: Equatable, Sendable {
+    /// No LaunchAgent is installed.
+    case disabled
+    /// The LaunchAgent is installed but no daemon process exists, for example because the
+    /// executable it points at has moved. Nothing is being bridged.
+    case notRunning
+    /// The daemon is waiting for MSFS to open SimConnect.
+    case standby
+    /// MSFS is live, but every output is switched off, so the daemon has nothing to send.
+    case noOutputs
+    /// MSFS is live and the daemon is bridging telemetry.
+    case active
+
+    public init(daemon: TelemetryBridgeAgentStatus, isSimConnectListening: Bool, hasAnyOutputEnabled: Bool) {
+        if !daemon.isEnabled {
+            self = .disabled
+        } else if !daemon.isRunning {
+            self = .notRunning
+        } else if !isSimConnectListening {
+            self = .standby
+        } else {
+            self = hasAnyOutputEnabled ? .active : .noOutputs
+        }
+    }
+}
+
 public struct TelemetryBridgeAgentManager: Sendable {
     public static let label = "com.prsloan.athena-patch.telemetry-bridge"
     public static let processMatchPattern = "msfs telemetry run --watch"
@@ -37,6 +64,7 @@ public struct TelemetryBridgeAgentManager: Sendable {
         fs: FileSystemProtocol = LocalFileSystem(),
         runner: ProcessRunning = SystemProcessRunner(),
         userID: uid_t = getuid(),
+        registersWithLaunchd: Bool? = nil,
         isDaemonRunning: @escaping @Sendable () -> Bool = { TelemetryBridgeAgentManager.isDaemonProcessRunning() }
     ) {
         self.home = home
@@ -45,7 +73,10 @@ public struct TelemetryBridgeAgentManager: Sendable {
             home: home,
             fs: fs,
             runner: runner,
-            userID: userID
+            userID: userID,
+            // Under the `ATHENA_PATCH_HOME` scratch override the plist is still written, so the
+            // UI and CLI behave the same, but the user's real launchd job is left alone.
+            registersWithLaunchd: registersWithLaunchd ?? !LaunchAgentController.isScratchHome()
         )
         self.runningCheck = isDaemonRunning
     }
@@ -61,6 +92,9 @@ public struct TelemetryBridgeAgentManager: Sendable {
     public var errorLogURL: URL {
         AthenaIdentity.logsDirectory(home: home).appendingPathComponent("telemetry-bridge.err.log")
     }
+
+    /// Whether the LaunchAgent plist is installed. Cheaper than `status()`, which also runs `pgrep`.
+    public var isEnabled: Bool { agent.isInstalled }
 
     public func status() -> TelemetryBridgeAgentStatus {
         let installed = agent.isInstalled

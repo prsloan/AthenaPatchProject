@@ -15,6 +15,7 @@ struct MSFSTelemetryBridgeSection: View {
     var body: some View {
         let telemetry = viewModel.telemetryState
         let daemon = viewModel.telemetryDaemonStatus
+        let daemonPhase = viewModel.telemetryDaemonPhase
         let simConnect = viewModel.simConnectState
 
         MSFSCollapsibleAddOnSection(
@@ -23,9 +24,11 @@ struct MSFSTelemetryBridgeSection: View {
             isExpanded: $isExpanded
         ) {
             if daemon.isEnabled {
-                Text(viewModel.simConnectListening ? "Daemon Active" : "Daemon Standby")
+                Text(daemonBadge(daemonPhase))
                     .font(.caption.monospaced().weight(.semibold))
-                    .foregroundStyle(AthenaTheme.emerald)
+                    .foregroundStyle(
+                        (daemonPhase == .active || daemonPhase == .standby) ? AthenaTheme.emerald : AthenaTheme.gold
+                    )
             } else if telemetry.isRunning {
                 Text(telemetry.simConnectConnected ? "Streaming" : "Waiting for Sim")
                     .font(.caption.monospaced().weight(.semibold))
@@ -74,11 +77,7 @@ struct MSFSTelemetryBridgeSection: View {
                             Image(systemName: daemon.isRunning ? "checkmark.circle.fill" : "clock.fill")
                                 .font(.caption2)
                                 .foregroundStyle(daemon.isRunning ? AthenaTheme.emerald : AthenaTheme.gold)
-                            Text(daemon.isRunning
-                                ? (viewModel.simConnectListening
-                                    ? "Daemon running — SimConnect live, telemetry bridging automatically."
-                                    : "Daemon running in standby — waiting for MSFS 2024 SimConnect on :\(String(simConnect.port)).")
-                                : "LaunchAgent registered — launchd will keep it running in the background.")
+                            Text(daemonDetail(daemonPhase, port: simConnect.port))
                                 .font(.caption2)
                                 .foregroundStyle(AthenaTheme.muted)
                             Spacer()
@@ -237,6 +236,28 @@ struct MSFSTelemetryBridgeSection: View {
                         .font(.caption2)
                         .foregroundStyle(AthenaTheme.gold)
                 }
+        }
+    }
+
+    private func daemonBadge(_ phase: TelemetryBridgeDaemonPhase) -> String {
+        switch phase {
+        case .active: return "Daemon Active"
+        case .standby: return "Daemon Standby"
+        case .noOutputs: return "Daemon Idle"
+        case .notRunning, .disabled: return "Daemon Not Running"
+        }
+    }
+
+    private func daemonDetail(_ phase: TelemetryBridgeDaemonPhase, port: UInt16) -> String {
+        switch phase {
+        case .active:
+            return "Daemon running — SimConnect live, telemetry bridging automatically."
+        case .standby:
+            return "Daemon running in standby — waiting for MSFS 2024 SimConnect on :\(String(port))."
+        case .noOutputs:
+            return "Daemon running and SimConnect is live, but every output below is off, so nothing is being sent."
+        case .notRunning, .disabled:
+            return "LaunchAgent is registered but the daemon process is not running, so nothing is being bridged. Check the log, or switch the daemon off and on again."
         }
     }
 }

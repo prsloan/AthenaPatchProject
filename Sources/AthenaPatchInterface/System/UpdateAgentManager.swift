@@ -38,7 +38,8 @@ public struct UpdateAgentManager: Sendable {
         home: URL = AthenaIdentity.homeDirectory(),
         fs: FileSystemProtocol = LocalFileSystem(),
         runner: ProcessRunning = SystemProcessRunner(),
-        userID: uid_t = getuid()
+        userID: uid_t = getuid(),
+        registersWithLaunchd: Bool? = nil
     ) {
         self.home = home
         self.fs = fs
@@ -47,7 +48,10 @@ public struct UpdateAgentManager: Sendable {
             home: home,
             fs: fs,
             runner: runner,
-            userID: userID
+            userID: userID,
+            // Under the `ATHENA_PATCH_HOME` scratch override the plist is still written, so the
+            // UI and CLI behave the same, but the user's real launchd job is left alone.
+            registersWithLaunchd: registersWithLaunchd ?? !LaunchAgentController.isScratchHome()
         )
     }
 

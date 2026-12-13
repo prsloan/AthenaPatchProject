@@ -66,6 +66,14 @@ final class MSFS2024DetailViewModel {
     var beyondATCState: BeyondATCState { atcStatus.beyondATC }
     var fsltlState: FSLTLBaseState { atcStatus.fsltl }
     var telemetryDaemonStatus: TelemetryBridgeAgentStatus { atcStatus.telemetryDaemon }
+    /// The daemon's state as shown in the Flight Tools tile and the Telemetry section.
+    var telemetryDaemonPhase: TelemetryBridgeDaemonPhase {
+        TelemetryBridgeDaemonPhase(
+            daemon: atcStatus.telemetryDaemon,
+            isSimConnectListening: atcStatus.isSimConnectListening,
+            hasAnyOutputEnabled: telemetryState.config.hasAnyOutputEnabled
+        )
+    }
     var simConnectState: SimConnectState { atcStatus.simConnect }
     var userCfgState: MSFSUserCfgState { atcStatus.userCfg }
     var simConnectListening: Bool { atcStatus.isSimConnectListening }
@@ -174,16 +182,31 @@ final class MSFS2024DetailViewModel {
         }
         if runnerStack != latestRunnerStack { runnerStack = latestRunnerStack }
         if simBriefPaths != latestSimBrief { simBriefPaths = latestSimBrief }
+        yieldTelemetryToDaemonIfEnabled()
     }
 
     /// Lightweight off-main poll for volatile live states (BeyondATC/vPilot running, daemon liveness,
     /// SimConnect TCP reachability) without re-parsing `UserCfg.opt` or scanning FSLTL/runner directories.
+    ///
+    /// Only the live fields are merged, and into whatever `atcStatus` holds once the poll returns:
+    /// an action or a full reload can finish while `pgrep` is still running, and writing the
+    /// snapshot taken before it back would undo what that action just showed.
     func pollLiveATCStatus() async {
-        let current = atcStatus
-        let latestATC = await runOffMain(priority: .utility) { [service] in
-            service.pollLiveATCStatus(updating: current)
+        let snapshot = atcStatus
+        let live = await runOffMain(priority: .utility) { [service] in
+            service.liveATCState(for: snapshot)
         }
-        if atcStatus != latestATC { atcStatus = latestATC }
+        let merged = atcStatus.applying(live)
+        if atcStatus != merged { atcStatus = merged }
+        yieldTelemetryToDaemonIfEnabled()
+    }
+
+    /// The daemon can be enabled outside this app (`athena-patch msfs telemetry daemon enable`).
+    /// Once it is, an in-app bridge would send every packet a second time, so it steps aside.
+    private func yieldTelemetryToDaemonIfEnabled() {
+        guard telemetryDaemonStatus.isEnabled, telemetryTask != nil else { return }
+        stopTelemetryBridge()
+        host?.setStatus("Stopped the in-app Telemetry Bridge: the background daemon is enabled and bridges telemetry itself.")
     }
 
     /// Fire-and-forget `reload`, for button actions and for use after an operation completes.

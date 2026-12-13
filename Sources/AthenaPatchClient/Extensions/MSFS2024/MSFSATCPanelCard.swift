@@ -120,7 +120,9 @@ struct MSFSATCPanelCard: View {
     ) -> some View {
         let running = [
             batc.isRunning ? "BeyondATC" : nil,
-            daemon.isEnabled ? "Telemetry Daemon" : (telemetry.isRunning ? "Telemetry" : nil),
+            daemon.isEnabled
+                ? (daemon.isRunning ? "Telemetry Daemon" : nil)
+                : (telemetry.isRunning ? "Telemetry" : nil),
             vp.isRunning ? "vPilot" : nil,
         ].compactMap { $0 }
         let installedCount = [fsltl.isInstalled, batc.isInstalled, vp.isInstalled].filter { $0 }.count

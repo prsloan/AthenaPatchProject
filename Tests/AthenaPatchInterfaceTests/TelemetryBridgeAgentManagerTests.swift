@@ -168,6 +168,50 @@ final class TelemetryBridgeAgentManagerTests: XCTestCase {
         XCTAssertNil(states.last?.lastError)
     }
 
+    func testWatchModeRunsTheStandbyHookWhileSimConnectIsDown() async throws {
+        let manager = TelemetryBridgeManager(configURL: tmpDir.appendingPathComponent("telemetry.json"))
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() { lock.lock(); value += 1; lock.unlock() }
+            var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let standbyPolls = Counter()
+
+        let task = Task {
+            try await manager.run(
+                simConnectPort: 50500,
+                waitForSimConnect: true,
+                simConnectPollIntervalNanoseconds: 25_000_000,
+                simConnectProbe: { _ in false },
+                onStandbyPoll: { standbyPolls.increment() }
+            )
+        }
+        try await Task.sleep(nanoseconds: 120_000_000)
+        task.cancel()
+        _ = try? await task.value
+
+        XCTAssertGreaterThanOrEqual(
+            standbyPolls.count, 2,
+            "the daemon must keep re-checking SimConnect setup, or it never wakes once SimConnect.xml is missing"
+        )
+    }
+
+    func testDaemonPhaseOnlyReadsActiveWhenTheProcessRunsAndHasSomethingToSend() {
+        let off = TelemetryBridgeAgentStatus(isEnabled: false, isRunning: false)
+        let dead = TelemetryBridgeAgentStatus(isEnabled: true, isRunning: false)
+        let alive = TelemetryBridgeAgentStatus(isEnabled: true, isRunning: true)
+
+        XCTAssertEqual(TelemetryBridgeDaemonPhase(daemon: off, isSimConnectListening: true, hasAnyOutputEnabled: true), .disabled)
+        XCTAssertEqual(
+            TelemetryBridgeDaemonPhase(daemon: dead, isSimConnectListening: true, hasAnyOutputEnabled: true), .notRunning,
+            "an installed plist with no process must not read as active just because MSFS is live"
+        )
+        XCTAssertEqual(TelemetryBridgeDaemonPhase(daemon: alive, isSimConnectListening: false, hasAnyOutputEnabled: true), .standby)
+        XCTAssertEqual(TelemetryBridgeDaemonPhase(daemon: alive, isSimConnectListening: true, hasAnyOutputEnabled: false), .noOutputs)
+        XCTAssertEqual(TelemetryBridgeDaemonPhase(daemon: alive, isSimConnectListening: true, hasAnyOutputEnabled: true), .active)
+    }
+
     func testEnableCleansUpPlistWhenLaunchctlFails() async throws {
         let allFail = RecordingRunner { $0.first == "bootout" ? 0 : 5 }
         let mgr = TelemetryBridgeAgentManager(home: tmpDir, runner: allFail, userID: 501, isDaemonRunning: { false })
@@ -183,6 +227,20 @@ final class TelemetryBridgeAgentManagerTests: XCTestCase {
             "failed launchctl enable must remove the plist so status() does not falsely report enabled"
         )
         XCTAssertFalse(FileManager.default.fileExists(atPath: mgr.plistURL.path))
+    }
+
+    func testScratchHomeWritesThePlistButNeverCallsLaunchctl() async throws {
+        let runner = RecordingRunner()
+        let mgr = TelemetryBridgeAgentManager(
+            home: tmpDir, runner: runner, userID: 501, registersWithLaunchd: false, isDaemonRunning: { false }
+        )
+
+        let enabled = try await mgr.enable(cliExecutablePath: "/opt/homebrew/bin/athena-patch")
+        XCTAssertTrue(enabled.succeeded, enabled.message)
+        XCTAssertTrue(mgr.isEnabled)
+        _ = try await mgr.disable()
+        XCTAssertFalse(mgr.isEnabled)
+        XCTAssertTrue(runner.calls.isEmpty, "a scratch home must leave the user's real launchd job alone")
     }
 
     func testTelemetryWatchModeStaysInStandbyWhenAllOutputsDisabled() async throws {

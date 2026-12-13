@@ -173,6 +173,7 @@ public final class TelemetryBridgeManager: @unchecked Sendable {
         waitForSimConnect: Bool = false,
         simConnectPollIntervalNanoseconds: UInt64 = 3_000_000_000,
         simConnectProbe: (@Sendable (UInt16) -> Bool)? = nil,
+        onStandbyPoll: (@Sendable () -> Void)? = nil,
         onStateChange: (@Sendable (TelemetryBridgeState) -> Void)? = nil
     ) async throws {
         let initialConfig = loadConfig()
@@ -183,6 +184,7 @@ public final class TelemetryBridgeManager: @unchecked Sendable {
                 simConnectPort: simConnectPort,
                 pollIntervalNanoseconds: simConnectPollIntervalNanoseconds,
                 simConnectProbe: simConnectProbe ?? { SimConnectManager.probeListening(port: $0) },
+                onStandbyPoll: onStandbyPoll,
                 onStateChange: onStateChange
             )
             return
@@ -227,6 +229,7 @@ public final class TelemetryBridgeManager: @unchecked Sendable {
         simConnectPort: UInt16,
         pollIntervalNanoseconds: UInt64,
         simConnectProbe: @escaping @Sendable (UInt16) -> Bool,
+        onStandbyPoll: (@Sendable () -> Void)?,
         onStateChange: (@Sendable (TelemetryBridgeState) -> Void)?
     ) async throws {
         updateState(onStateChange) { state in
@@ -246,6 +249,7 @@ public final class TelemetryBridgeManager: @unchecked Sendable {
 
         while !Task.isCancelled {
             guard simConnectProbe(simConnectPort) else {
+                onStandbyPoll?()
                 try? await Task.sleep(nanoseconds: pollIntervalNanoseconds)
                 continue
             }

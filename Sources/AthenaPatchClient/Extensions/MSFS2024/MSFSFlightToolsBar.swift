@@ -159,11 +159,17 @@ struct MSFSFlightToolsBar: View {
 
     private func telemetryTile(telemetry: TelemetryBridgeState, daemon: TelemetryBridgeAgentStatus) -> some View {
         let isDaemon = daemon.isEnabled
-        let isHighlighted = isDaemon || telemetry.isRunning
+        let daemonPhase = viewModel.telemetryDaemonPhase
+        // A daemon that is installed but has no process, or has nothing to send, is not "on".
+        let isHighlighted = isDaemon
+            ? (daemonPhase == .active || daemonPhase == .standby)
+            : telemetry.isRunning
         return FlightToolTile(
             title: "Telemetry Bridge",
-            subtitle: telemetrySubtitle(telemetry: telemetry, daemon: daemon),
-            icon: isDaemon ? "bolt.badge.automatic.fill" : (telemetry.isRunning ? "stop.circle.fill" : "location.north.line.fill"),
+            subtitle: telemetrySubtitle(telemetry: telemetry, daemonPhase: daemonPhase),
+            icon: isDaemon
+                ? (isHighlighted ? "bolt.badge.automatic.fill" : "exclamationmark.triangle.fill")
+                : (telemetry.isRunning ? "stop.circle.fill" : "location.north.line.fill"),
             iconColor: isHighlighted ? AthenaTheme.emerald : AthenaTheme.gold,
             isHighlighted: isHighlighted,
             isDisabled: viewModel.isBusy
@@ -179,13 +185,19 @@ struct MSFSFlightToolsBar: View {
             }
         }
         .help(isDaemon
-            ? "Background daemon is installed and auto-activates when MSFS SimConnect goes live. Click to configure."
+            ? (daemonPhase == .notRunning
+                ? "Background daemon is installed but its process is not running, so nothing is being bridged. Click to check its log or re-enable it."
+                : "Background daemon is installed and auto-activates when MSFS SimConnect goes live. Click to configure.")
             : "Start or stop the native Simlink + LAN EFB telemetry bridge (or enable the opt-in background daemon in Add-ons Setup).")
     }
 
-    private func telemetrySubtitle(telemetry: TelemetryBridgeState, daemon: TelemetryBridgeAgentStatus) -> String {
-        if daemon.isEnabled {
-            return viewModel.simConnectListening ? "Daemon Active" : "Daemon Standby · Configure"
+    private func telemetrySubtitle(telemetry: TelemetryBridgeState, daemonPhase: TelemetryBridgeDaemonPhase) -> String {
+        switch daemonPhase {
+        case .active: return "Daemon Active"
+        case .standby: return "Daemon Standby · Configure"
+        case .noOutputs: return "Daemon Idle · No outputs on"
+        case .notRunning: return "Daemon Not Running · Check"
+        case .disabled: break
         }
         if telemetry.isRunning {
             return telemetry.simConnectConnected ? "Streaming · Click to stop" : "Waiting for Sim · Stop"
