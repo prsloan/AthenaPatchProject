@@ -103,6 +103,7 @@ public final class TelemetryBridgeManager: @unchecked Sendable {
     private var configSnapshot: TelemetryBridgeConfig
     private var activeSimlinkClient: NavigraphSimlinkClient?
     private var lastPublishedSummaryAt: Date = .distantPast
+    private var lastConfigReloadAt: Date = .distantPast
 
     public init(
         fs: FileSystemProtocol = LocalFileSystem(),
@@ -162,25 +163,36 @@ public final class TelemetryBridgeManager: @unchecked Sendable {
 
     /// Runs the telemetry bridge until the calling task is cancelled. Automatically reconnects to both
     /// MSFS 2024 SimConnect TCP and native macOS Navigraph Simlink if either starts or restarts.
+    ///
+    /// When `waitForSimConnect` is `true` (used by the opt-in background daemon `--watch`), the bridge
+    /// stays dormant with no active Simlink WebSocket or UDP sockets until MSFS starts listening on
+    /// `simConnectPort`, then bridges telemetry for the duration of the flight and returns to standby
+    /// when MSFS exits.
     public func run(
         simConnectPort: UInt16 = SimConnectManager.defaultPort,
+        waitForSimConnect: Bool = false,
+        simConnectPollIntervalNanoseconds: UInt64 = 3_000_000_000,
+        simConnectProbe: (@Sendable (UInt16) -> Bool)? = nil,
         onStateChange: (@Sendable (TelemetryBridgeState) -> Void)? = nil
     ) async throws {
         let initialConfig = loadConfig()
+        if waitForSimConnect {
+            // In watch/daemon mode, stay quietly in standby if outputs are temporarily disabled
+            // rather than throwing and causing launchd (KeepAlive=true) to crash-loop.
+            try await runWatchingSimConnect(
+                simConnectPort: simConnectPort,
+                pollIntervalNanoseconds: simConnectPollIntervalNanoseconds,
+                simConnectProbe: simConnectProbe ?? { SimConnectManager.probeListening(port: $0) },
+                onStateChange: onStateChange
+            )
+            return
+        }
+
         guard initialConfig.hasAnyOutputEnabled else {
             throw TelemetryBridgeError.noOutputsEnabled
         }
         guard TelemetryBridgeConfig.isValidTargetHost(initialConfig.targetHost) else {
             throw TelemetryBridgeError.invalidTargetHost(initialConfig.targetHost)
-        }
-
-        let simlinkClient = NavigraphSimlinkClient()
-        let udpBroadcaster = EFBUDPBroadcaster()
-        setActiveSimlinkClient(simlinkClient)
-        defer {
-            setActiveSimlinkClient(nil)
-            simlinkClient.disconnect()
-            udpBroadcaster.closeSocket()
         }
 
         updateState(onStateChange) { state in
@@ -195,7 +207,6 @@ public final class TelemetryBridgeManager: @unchecked Sendable {
             state.simlinkAppInstalled = NavigraphSimlinkClient.isSimlinkAppInstalled(fs: self.fs)
             state.config = initialConfig
         }
-
         defer {
             updateState(onStateChange) { state in
                 state.isRunning = false
@@ -204,16 +215,101 @@ public final class TelemetryBridgeManager: @unchecked Sendable {
             }
         }
 
+        await runBridgeSession(
+            simConnectPort: simConnectPort,
+            reconnectOnDisconnect: true,
+            reloadConfigFromDisk: false,
+            onStateChange: onStateChange
+        )
+    }
+
+    private func runWatchingSimConnect(
+        simConnectPort: UInt16,
+        pollIntervalNanoseconds: UInt64,
+        simConnectProbe: @escaping @Sendable (UInt16) -> Bool,
+        onStateChange: (@Sendable (TelemetryBridgeState) -> Void)?
+    ) async throws {
+        updateState(onStateChange) { state in
+            state.isRunning = true
+            state.simConnectConnected = false
+            state.simlinkConnected = false
+            state.lastError = nil
+            state.simlinkAppInstalled = NavigraphSimlinkClient.isSimlinkAppInstalled(fs: self.fs)
+        }
+        defer {
+            updateState(onStateChange) { state in
+                state.isRunning = false
+                state.simConnectConnected = false
+                state.simlinkConnected = false
+            }
+        }
+
+        while !Task.isCancelled {
+            guard simConnectProbe(simConnectPort) else {
+                try? await Task.sleep(nanoseconds: pollIntervalNanoseconds)
+                continue
+            }
+
+            let freshConfig = loadConfig()
+            guard freshConfig.hasAnyOutputEnabled, TelemetryBridgeConfig.isValidTargetHost(freshConfig.targetHost) else {
+                try? await Task.sleep(nanoseconds: pollIntervalNanoseconds)
+                continue
+            }
+
+            // SimConnect is live: open Simlink + UDP only for this flight session and close cleanly on disconnect.
+            await runBridgeSession(
+                simConnectPort: simConnectPort,
+                reconnectOnDisconnect: false,
+                reloadConfigFromDisk: true,
+                onStateChange: onStateChange
+            )
+
+            if !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: pollIntervalNanoseconds)
+            }
+        }
+    }
+
+    /// Runs one structured SimConnect + Navigraph Simlink + EFB UDP session.
+    ///
+    /// When `reconnectOnDisconnect` is `false` (daemon watch mode), the session exits cleanly once
+    /// MSFS disconnects so sockets close and the daemon returns to low-overhead standby.
+    /// When `reloadConfigFromDisk` is `true`, `msfs2024-telemetry.json` is re-checked periodically
+    /// so GUI config toggles take effect mid-flight inside the standalone background daemon.
+    private func runBridgeSession(
+        simConnectPort: UInt16,
+        reconnectOnDisconnect: Bool,
+        reloadConfigFromDisk: Bool,
+        onStateChange: (@Sendable (TelemetryBridgeState) -> Void)?
+    ) async {
+        let simlinkClient = NavigraphSimlinkClient()
+        let udpBroadcaster = EFBUDPBroadcaster()
+        setActiveSimlinkClient(simlinkClient)
+        defer {
+            setActiveSimlinkClient(nil)
+            simlinkClient.disconnect()
+            udpBroadcaster.closeSocket()
+            updateState(onStateChange) { state in
+                state.simConnectConnected = false
+                state.simlinkConnected = false
+            }
+        }
+
         await withTaskGroup(of: Void.self) { group in
-            // Task 1: Navigraph Simlink v2 WebSocket client (reconnects whenever Simlink.app is open).
+            // Task 1: Navigraph Simlink v2 WebSocket client.
             group.addTask {
                 while !Task.isCancelled {
-                    if !self.currentConfig().simlinkEnabled {
+                    let cfg = reloadConfigFromDisk ? self.reloadConfigIfStale() : self.currentConfig()
+                    if !cfg.simlinkEnabled {
+                        simlinkClient.disconnect()
                         self.updateState(onStateChange) { $0.simlinkConnected = false }
                         try? await Task.sleep(nanoseconds: 1_000_000_000)
                         continue
                     }
-                    await simlinkClient.runLoop(isEnabled: { self.currentConfig().simlinkEnabled }) { connected, errorMessage in
+                    await simlinkClient.runLoop(isEnabled: {
+                        let latest = reloadConfigFromDisk ? self.reloadConfigIfStale() : self.currentConfig()
+                        return latest.simlinkEnabled
+                    }) { connected, errorMessage in
                         self.updateState(onStateChange) { state in
                             state.simlinkConnected = connected && state.config.simlinkEnabled
                             if let errorMessage, !errorMessage.isEmpty, state.config.simlinkEnabled {
@@ -224,7 +320,7 @@ public final class TelemetryBridgeManager: @unchecked Sendable {
                 }
             }
 
-            // Task 2: MSFS 2024 SimConnect TCP client (reconnects automatically when MSFS starts/restarts).
+            // Task 2: MSFS 2024 SimConnect TCP client.
             group.addTask {
                 let tcpClient = SimConnectTCPClient(host: "127.0.0.1", port: simConnectPort)
 
@@ -238,17 +334,23 @@ public final class TelemetryBridgeManager: @unchecked Sendable {
                                 state.lastError = nil
                             }
                         case .telemetry(let telemetry):
-                            let cfg = self.currentConfig()
+                            let cfg = reloadConfigFromDisk ? self.reloadConfigIfStale() : self.currentConfig()
                             var simlinkInc = 0
-                            if cfg.simlinkEnabled, simlinkClient.sendOwnship(telemetry) {
-                                simlinkInc = 1
+                            if cfg.simlinkEnabled {
+                                if simlinkClient.sendOwnship(telemetry) {
+                                    simlinkInc = 1
+                                }
+                            } else {
+                                simlinkClient.disconnect()
                             }
-                            let efbInc = udpBroadcaster.send(
-                                telemetry,
-                                enableXGPSXATT: cfg.efbUDPEnabled,
-                                enableGDL90: cfg.gdl90Enabled,
-                                targetHost: cfg.targetHost
-                            )
+                            let efbInc = TelemetryBridgeConfig.isValidTargetHost(cfg.targetHost)
+                                ? udpBroadcaster.send(
+                                    telemetry,
+                                    enableXGPSXATT: cfg.efbUDPEnabled,
+                                    enableGDL90: cfg.gdl90Enabled,
+                                    targetHost: cfg.targetHost
+                                )
+                                : 0
                             self.recordTelemetryTick(
                                 summary: telemetry.summaryText,
                                 simlinkIncrement: simlinkInc,
@@ -262,14 +364,37 @@ public final class TelemetryBridgeManager: @unchecked Sendable {
                         }
                     }
 
+                    if !reconnectOnDisconnect {
+                        break
+                    }
                     if !Task.isCancelled {
                         try? await Task.sleep(nanoseconds: 2_000_000_000)
                     }
                 }
             }
 
+            // Wait for the first task to exit (in single-session watch mode, SimConnect closing),
+            // then cancel & drain the remaining sibling task before tearing down sockets.
+            _ = await group.next()
+            group.cancelAll()
+            simlinkClient.disconnect()
             await group.waitForAll()
         }
+    }
+
+    /// Re-reads `msfs2024-telemetry.json` at most once every 2 seconds so the standalone daemon picks
+    /// up GUI config edits mid-flight without hitting disk on every 5 Hz telemetry packet.
+    private func reloadConfigIfStale(minInterval: TimeInterval = 2.0) -> TelemetryBridgeConfig {
+        let now = Date()
+        lock.lock()
+        let shouldReload = now.timeIntervalSince(lastConfigReloadAt) >= minInterval
+        if shouldReload {
+            lastConfigReloadAt = now
+        }
+        let cached = configSnapshot
+        lock.unlock()
+        guard shouldReload else { return cached }
+        return loadConfig()
     }
 
     private func recordTelemetryTick(

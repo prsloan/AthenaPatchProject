@@ -99,10 +99,11 @@ final class UpdateAgentManagerTests: XCTestCase {
         XCTAssertEqual(bootstrapFails.calls.last?.prefix(3), ["/bin/launchctl", "load", "-w"])
 
         let allFail = RecordingRunner { $0.first == "bootout" ? 0 : 5 }
-        let failed = try await UpdateAgentManager(home: tmpDir, runner: allFail, userID: 501)
-            .enable(cliExecutablePath: "/opt/homebrew/bin/athena-patch")
+        let failedMgr = UpdateAgentManager(home: tmpDir, runner: allFail, userID: 501)
+        let failed = try await failedMgr.enable(cliExecutablePath: "/opt/homebrew/bin/athena-patch")
         XCTAssertFalse(failed.succeeded)
         XCTAssertTrue(failed.message.contains("bootstrap exit 5"), failed.message)
+        XCTAssertFalse(failedMgr.status().isEnabled, "failed enable must clean up plist")
     }
 
     func testLastReportRoundTripsAndIsKeptApartFromTheJobsStdout() throws {

@@ -145,6 +145,20 @@ final class MSFS2024ServiceTests: XCTestCase {
         XCTAssertEqual(off.userCfg.airTrafficQuantity, 3)
     }
 
+    func testVATSIMModeDefaultsOffWhenUserCfgDoesNotExistYet() throws {
+        let msfs = services.msfs2024
+        try FileManager.default.removeItem(at: userCfgURL)
+        try msfs.setSimConnect(enabled: true, allowLAN: false, for: entry())
+
+        let status = msfs.atcStatus(for: entry())
+        XCTAssertTrue(status.simConnect.localEnabled)
+        XCTAssertFalse(status.userCfg.exists)
+        XCTAssertFalse(
+            status.isVATSIMModeActive,
+            "SimConnect enabled alone before MSFS creates UserCfg.opt must not report External ATC Mode as active"
+        )
+    }
+
     func testOperationsThatNeedThePrefixFailClearlyBeforeFirstLaunch() {
         let msfs = services.msfs2024
         let notInstalled = entry(installed: false)
@@ -203,5 +217,60 @@ final class MSFS2024ServiceTests: XCTestCase {
         try FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("nothing of note\n".utf8).write(to: logURL)
         XCTAssertEqual(msfs.analyzeWineLog(for: entry())?.sourcePath, logURL.path)
+    }
+
+    func testSimBriefExportPathsResolveWindowsAndMacOSPaths() throws {
+        let msfs = services.msfs2024
+        XCTAssertNil(msfs.simBriefExportPaths(for: entry(installed: false)))
+
+        // Default test setup creates drive_c/users/steamuser/AppData/Roaming/Microsoft Flight Simulator 2024.
+        let steamUserPaths = try XCTUnwrap(msfs.simBriefExportPaths(for: entry()))
+        XCTAssertTrue(steamUserPaths.exists)
+        XCTAssertEqual(
+            steamUserPaths.windowsPath,
+            "C:\\users\\steamuser\\AppData\\Roaming\\Microsoft Flight Simulator 2024"
+        )
+        XCTAssertTrue(steamUserPaths.macOSPath.hasSuffix("drive_c/users/steamuser/AppData/Roaming/Microsoft Flight Simulator 2024"))
+
+        // When only crossover exists (legacy CrossOver bottle without steamuser), fall back cleanly to crossover.
+        let steamUsersDir = prefix.appendingPathComponent("drive_c/users/steamuser", isDirectory: true)
+        try FileManager.default.removeItem(at: steamUsersDir)
+        let crossoverDir = prefix.appendingPathComponent(
+            "drive_c/users/crossover/AppData/Roaming/Microsoft Flight Simulator 2024",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: crossoverDir, withIntermediateDirectories: true)
+        let crossoverPaths = try XCTUnwrap(msfs.simBriefExportPaths(for: entry()))
+        XCTAssertTrue(crossoverPaths.exists)
+        XCTAssertEqual(
+            crossoverPaths.windowsPath,
+            "C:\\users\\crossover\\AppData\\Roaming\\Microsoft Flight Simulator 2024"
+        )
+        XCTAssertEqual(crossoverPaths.macOSPath, crossoverDir.path)
+    }
+
+    func testSimBriefAndSimConnectAgreeOnActiveUserFolderWithUserCfg() throws {
+        let msfs = services.msfs2024
+        // Create an empty crossover folder alongside steamuser (which holds UserCfg.opt from setUp).
+        let crossoverDir = prefix.appendingPathComponent(
+            "drive_c/users/crossover/AppData/Roaming/Microsoft Flight Simulator 2024",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: crossoverDir, withIntermediateDirectories: true)
+
+        let simConnectDir = try XCTUnwrap(msfs.simConnect.msfsAppDataDirectory(inPrefix: prefix))
+        let simBrief = try XCTUnwrap(msfs.simBriefExportPaths(for: entry()))
+        XCTAssertEqual(simBrief.macOSPath, simConnectDir.path)
+        XCTAssertTrue(simBrief.macOSPath.contains("/steamuser/"), "folder containing UserCfg.opt must win")
+    }
+
+    func testGameManifestDecodesOptionalTechnicalSummary() throws {
+        let msfsURL = AthenaLocations.resolve().gamesDirectory.appendingPathComponent("msfs-2024.json")
+        let msfsData = try Data(contentsOf: msfsURL)
+        let decoded = try JSONDecoder().decode(GameManifest.self, from: msfsData)
+        XCTAssertNotNil(decoded.technicalSummary)
+        XCTAssertFalse(decoded.technicalSummary?.isEmpty ?? true)
+        XCTAssertNotEqual(decoded.summary, decoded.technicalSummary)
+        XCTAssertNil(game.technicalSummary)
     }
 }
