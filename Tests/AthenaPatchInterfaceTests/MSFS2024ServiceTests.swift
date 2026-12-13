@@ -264,6 +264,29 @@ final class MSFS2024ServiceTests: XCTestCase {
         XCTAssertTrue(simBrief.macOSPath.contains("/steamuser/"), "folder containing UserCfg.opt must win")
     }
 
+    func testSimConnectRefusesBeforeMSFSCreatesRoamingDirectory() throws {
+        let msfs = services.msfs2024
+        // Remove MSFS's Roaming folder while leaving drive_c/users/steamuser intact (booted prefix, sim never launched).
+        let roamingDir = prefix.appendingPathComponent(
+            "drive_c/users/steamuser/AppData/Roaming/Microsoft Flight Simulator 2024",
+            isDirectory: true
+        )
+        try FileManager.default.removeItem(at: roamingDir)
+
+        XCTAssertNil(msfs.simConnect.msfsAppDataDirectory(inPrefix: prefix))
+        XCTAssertThrowsError(try msfs.setSimConnect(enabled: true, allowLAN: false, for: entry())) { error in
+            guard case SimConnectError.appDataDirectoryNotFound = error else {
+                XCTFail("Expected appDataDirectoryNotFound, got \(error)")
+                return
+            }
+        }
+        // SimBrief preview still resolves the expected path with exists == false.
+        let preview = try XCTUnwrap(msfs.simBriefExportPaths(for: entry()))
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(preview.macOSPath, roamingDir.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: roamingDir.path))
+    }
+
     func testGameManifestDecodesOptionalTechnicalSummary() throws {
         let msfsURL = AthenaLocations.resolve().gamesDirectory.appendingPathComponent("msfs-2024.json")
         let msfsData = try Data(contentsOf: msfsURL)

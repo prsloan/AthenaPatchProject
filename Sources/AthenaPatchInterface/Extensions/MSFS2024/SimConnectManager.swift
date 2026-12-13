@@ -56,13 +56,13 @@ public struct SimConnectManager: Sendable {
         self.fs = fs
     }
 
-    /// Resolves MSFS 2024's Roaming AppData directory inside a NotProton / CrossOver Wine prefix.
     /// Resolves the MSFS 2024 Roaming AppData folder and Windows username inside a Wine prefix.
     ///
     /// Precedence:
     /// 1. Whichever user folder (`steamuser` or `crossover`) actually contains `UserCfg.opt`.
     /// 2. An existing `AppData/Roaming/Microsoft Flight Simulator 2024` directory (`steamuser`, then `crossover`).
-    /// 3. Pre-first-launch target under `crossover` if `drive_c/users/crossover` exists, else `steamuser`.
+    /// 3. Pre-first-launch display preview (`exists: false`): prefers `steamuser` if `drive_c/users/steamuser`
+    ///    exists (NotProton's default), else `crossover` if `drive_c/users/crossover` exists, else `steamuser`.
     public func resolveMSFSAppData(inPrefix prefix: URL) -> (username: String, url: URL, exists: Bool) {
         let roamingRelative = "AppData/Roaming/Microsoft Flight Simulator 2024"
         let candidates: [(username: String, url: URL)] = [
@@ -77,20 +77,21 @@ public struct SimConnectManager: Sendable {
         for candidate in candidates where fs.directoryExists(at: candidate.url) {
             return (candidate.username, candidate.url, true)
         }
-        // 3. Fallback before first launch: prefer crossover if that user folder exists, else steamuser.
-        if fs.directoryExists(at: prefix.appendingPathComponent("drive_c/users/crossover", isDirectory: true)) {
+        // 3. Fallback preview before first launch (exists == false): prefer steamuser (NotProton default),
+        //    falling back to crossover only when users/crossover exists without users/steamuser.
+        let hasSteamUser = fs.directoryExists(at: prefix.appendingPathComponent("drive_c/users/steamuser", isDirectory: true))
+        let hasCrossover = fs.directoryExists(at: prefix.appendingPathComponent("drive_c/users/crossover", isDirectory: true))
+        if !hasSteamUser && hasCrossover {
             return ("crossover", candidates[1].url, false)
         }
         return ("steamuser", candidates[0].url, false)
     }
 
+    /// Returns MSFS 2024's Roaming AppData directory only once MSFS has actually created it,
+    /// so SimConnect / Community setup never guesses a Wine user folder before first launch.
     public func msfsAppDataDirectory(inPrefix prefix: URL) -> URL? {
         let resolved = resolveMSFSAppData(inPrefix: prefix)
-        if resolved.exists {
-            return resolved.url
-        }
-        let userRoot = prefix.appendingPathComponent("drive_c/users/\(resolved.username)", isDirectory: true)
-        return fs.directoryExists(at: userRoot) ? resolved.url : nil
+        return resolved.exists ? resolved.url : nil
     }
 
     public func simConnectXMLURL(inPrefix prefix: URL) -> URL? {
