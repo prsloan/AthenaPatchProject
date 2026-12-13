@@ -32,6 +32,9 @@ enum UpdateCheckDialogState: Equatable {
 /// Facts about one game that cost disk or process work to compute (Steam config parsing, hashing
 /// every deployed payload). Loaded off the main thread and cached, so a view body never triggers I/O.
 struct GameDetailSnapshot: Equatable, Sendable {
+    /// `false` until `loadDetailSnapshot(for:)` has finished reading Steam configs and payload hashes,
+    /// so views do not flash a false-positive "Setup Healthy" state on the first frame.
+    var isLoaded: Bool = false
     var compatTool: CompatToolStatus = .notApplicable
     var launchOptions: LaunchOptionsInspection?
     /// `nil` until Steam's config has been read, so nothing is reported missing before then.
@@ -126,6 +129,8 @@ final class AthenaClientViewModel: GameExtensionHost {
     /// Tracks whether the user dismissed the top app-update banner for a specific release tag.
     var dismissedAppUpdateTag: String?
     var crashResultsByGame: [String: GameCrashResult] = [:]
+    /// Incrementing scroll request targeting a `.id(...)` anchor inside `GameDetailView`'s `ScrollView`.
+    private(set) var scrollRequest: (id: Int, targetId: String)?
     private var detailSnapshots: [String: GameDetailSnapshot] = [:]
     @ObservationIgnored private var lastFocusRefreshAt: Date?
     /// When the latest release was last asked about, by the user or automatically.
@@ -155,6 +160,8 @@ final class AthenaClientViewModel: GameExtensionHost {
 
     /// Every service the client talks to, wired once by `AthenaPatchInterface`.
     @ObservationIgnored let services: AthenaServices
+    /// Suppresses automatic GitHub release checks at launch/focus (used by debug Dev Scenarios).
+    @ObservationIgnored private let skipAutomaticRemoteUpdateCheck: Bool
     /// Not observed: built once, and `lazy` is not allowed on an observed property.
     @ObservationIgnored private(set) lazy var detailExtensions: GameDetailExtensionRegistry = {
         GameDetailExtensionRegistry.default(host: self, services: services)
@@ -174,8 +181,14 @@ final class AthenaClientViewModel: GameExtensionHost {
     /// - Parameters:
     ///   - services: The wired services to present. Inject a scratch-directory instance in tests and previews.
     ///   - startupIssue: A problem found while loading manifests, shown in the error banner on launch.
-    init(services: AthenaServices, startupIssue: String? = nil) {
+    ///   - skipAutomaticRemoteUpdateCheck: Skip quiet background GitHub checks (for isolated dev scenarios).
+    init(
+        services: AthenaServices,
+        startupIssue: String? = nil,
+        skipAutomaticRemoteUpdateCheck: Bool = false
+    ) {
         self.services = services
+        self.skipAutomaticRemoteUpdateCheck = skipAutomaticRemoteUpdateCheck
         self.lastError = startupIssue
     }
 
@@ -260,7 +273,9 @@ final class AthenaClientViewModel: GameExtensionHost {
         }
         await ensureHookInstalledOnLaunch()
         await reportLastUpdateOutcome()
-        await checkForUpdatesQuietly()
+        if !skipAutomaticRemoteUpdateCheck {
+            await checkForUpdatesQuietly()
+        }
     }
 
     /// Says once, at the first launch after an in-app update, whether it took. A failure replaces
@@ -352,6 +367,7 @@ final class AthenaClientViewModel: GameExtensionHost {
         let snapshot = await runOffMain { [services] in
             let report = services.launchOptionsReport(for: entry.manifest)
             return GameDetailSnapshot(
+                isLoaded: true,
                 compatTool: services.steamConfig.compatToolStatus(for: entry.manifest),
                 launchOptions: entry.manifest.steamAppId.flatMap { services.steamConfig.inspectLaunchOptions(for: $0) },
                 launchOptionsReport: report,
@@ -408,7 +424,8 @@ final class AthenaClientViewModel: GameExtensionHost {
         }
         // An app left open for days still learns about a release. `bootstrap()` makes the first
         // check, so nothing happens here until that one has been started.
-        if let lastCheck = lastUpdateCheckAt,
+        if !skipAutomaticRemoteUpdateCheck,
+           let lastCheck = lastUpdateCheckAt,
            now.timeIntervalSince(lastCheck) >= Self.automaticUpdateCheckInterval {
             await checkForUpdatesQuietly()
         }
@@ -774,6 +791,11 @@ final class AthenaClientViewModel: GameExtensionHost {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         statusBanner = "Copied \(label) to clipboard."
+    }
+
+    func scrollToSection(_ sectionId: String) {
+        let nextId = (scrollRequest?.id ?? 0) + 1
+        scrollRequest = (id: nextId, targetId: sectionId)
     }
 
     func openURL(_ url: URL) {

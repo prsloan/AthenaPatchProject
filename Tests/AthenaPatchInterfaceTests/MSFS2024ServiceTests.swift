@@ -145,6 +145,85 @@ final class MSFS2024ServiceTests: XCTestCase {
         XCTAssertEqual(off.userCfg.airTrafficQuantity, 3)
     }
 
+    func testVATSIMModeDefaultsOffWhenUserCfgDoesNotExistYet() throws {
+        let msfs = services.msfs2024
+        try FileManager.default.removeItem(at: userCfgURL)
+        try msfs.setSimConnect(enabled: true, allowLAN: false, for: entry())
+
+        let status = msfs.atcStatus(for: entry())
+        XCTAssertTrue(status.simConnect.localEnabled)
+        XCTAssertFalse(status.userCfg.exists)
+        XCTAssertFalse(
+            status.isVATSIMModeActive,
+            "SimConnect enabled alone before MSFS creates UserCfg.opt must not report External ATC Mode as active"
+        )
+    }
+
+    func testVATSIMModeRefusesToSwitchOnBeforeUserCfgExists() throws {
+        let msfs = services.msfs2024
+        try FileManager.default.removeItem(at: userCfgURL)
+
+        XCTAssertThrowsError(try msfs.setVATSIMMode(enabled: true, for: entry())) { error in
+            XCTAssertEqual(
+                error as? MSFS2024Error,
+                .userCfgNotFound(gameTitle: "Microsoft Flight Simulator 2024")
+            )
+        }
+        // Nothing may be half-applied: the mode would read as off with no way to undo it in the app.
+        XCTAssertNil(msfs.vatsimModeRecord())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: simConnectXMLURL.path))
+    }
+
+    func testSimConnectStaysOnWhileTheTelemetryDaemonIsEnabled() async throws {
+        let msfs = services.msfs2024
+        // VATSIM Mode is what switches SimConnect on here, so switching it off would normally undo that.
+        let on = try msfs.setVATSIMMode(enabled: true, for: entry())
+        XCTAssertTrue(on.changedSimConnect)
+        _ = try await msfs.telemetryAgent.enable(
+            cliExecutablePath: "/opt/homebrew/bin/athena-patch",
+            loadWithLaunchctl: false
+        )
+
+        let off = try msfs.setVATSIMMode(enabled: false, for: entry())
+        XCTAssertFalse(off.changedSimConnect)
+        XCTAssertTrue(off.simConnect.localEnabled, "the daemon only wakes when MSFS opens SimConnect")
+        XCTAssertEqual(off.userCfg.airTrafficQuantity, 3)
+
+        XCTAssertThrowsError(try msfs.setSimConnect(enabled: false, for: entry())) { error in
+            XCTAssertEqual(error as? MSFS2024Error, .simConnectRequiredByTelemetryDaemon)
+        }
+        XCTAssertTrue(msfs.simConnectState(for: entry()).localEnabled)
+
+        _ = try await msfs.telemetryAgent.disable(unloadWithLaunchctl: false)
+        XCTAssertFalse(try msfs.setSimConnect(enabled: false, for: entry()).localEnabled)
+    }
+
+    func testLivePollResultIsMergedIntoNewerStatusWithoutUndoingIt() throws {
+        let msfs = services.msfs2024
+        let beforeAction = msfs.atcStatus(for: entry())
+        XCTAssertFalse(beforeAction.simConnect.localEnabled)
+
+        // A poll starts from the old status, then an action lands before the poll returns.
+        let live = MSFSATCLiveState(
+            isVPilotRunning: true,
+            isBeyondATCRunning: true,
+            telemetryDaemon: TelemetryBridgeAgentStatus(isEnabled: true, isRunning: true),
+            isSimConnectListening: true
+        )
+        try msfs.setSimConnect(enabled: true, for: entry())
+        try msfs.applyGraphicsPreset(MSFSGraphicsPreset.allCases[0], for: entry())
+        let afterAction = msfs.atcStatus(for: entry())
+
+        let merged = afterAction.applying(live)
+        XCTAssertEqual(merged.simConnect, afterAction.simConnect, "file state must come from the newer status")
+        XCTAssertEqual(merged.userCfg, afterAction.userCfg)
+        XCTAssertEqual(merged.fsltl, afterAction.fsltl)
+        XCTAssertTrue(merged.isSimConnectListening)
+        XCTAssertEqual(merged.telemetryDaemon, live.telemetryDaemon)
+        XCTAssertFalse(merged.vPilot.isRunning, "a companion that is not installed cannot be running")
+        XCTAssertFalse(merged.beyondATC.isRunning)
+    }
+
     func testOperationsThatNeedThePrefixFailClearlyBeforeFirstLaunch() {
         let msfs = services.msfs2024
         let notInstalled = entry(installed: false)
@@ -203,5 +282,83 @@ final class MSFS2024ServiceTests: XCTestCase {
         try FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("nothing of note\n".utf8).write(to: logURL)
         XCTAssertEqual(msfs.analyzeWineLog(for: entry())?.sourcePath, logURL.path)
+    }
+
+    func testSimBriefExportPathsResolveWindowsAndMacOSPaths() throws {
+        let msfs = services.msfs2024
+        XCTAssertNil(msfs.simBriefExportPaths(for: entry(installed: false)))
+
+        // Default test setup creates drive_c/users/steamuser/AppData/Roaming/Microsoft Flight Simulator 2024.
+        let steamUserPaths = try XCTUnwrap(msfs.simBriefExportPaths(for: entry()))
+        XCTAssertTrue(steamUserPaths.exists)
+        XCTAssertEqual(
+            steamUserPaths.windowsPath,
+            "C:\\users\\steamuser\\AppData\\Roaming\\Microsoft Flight Simulator 2024"
+        )
+        XCTAssertTrue(steamUserPaths.macOSPath.hasSuffix("drive_c/users/steamuser/AppData/Roaming/Microsoft Flight Simulator 2024"))
+
+        // When only crossover exists (legacy CrossOver bottle without steamuser), fall back cleanly to crossover.
+        let steamUsersDir = prefix.appendingPathComponent("drive_c/users/steamuser", isDirectory: true)
+        try FileManager.default.removeItem(at: steamUsersDir)
+        let crossoverDir = prefix.appendingPathComponent(
+            "drive_c/users/crossover/AppData/Roaming/Microsoft Flight Simulator 2024",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: crossoverDir, withIntermediateDirectories: true)
+        let crossoverPaths = try XCTUnwrap(msfs.simBriefExportPaths(for: entry()))
+        XCTAssertTrue(crossoverPaths.exists)
+        XCTAssertEqual(
+            crossoverPaths.windowsPath,
+            "C:\\users\\crossover\\AppData\\Roaming\\Microsoft Flight Simulator 2024"
+        )
+        XCTAssertEqual(crossoverPaths.macOSPath, crossoverDir.path)
+    }
+
+    func testSimBriefAndSimConnectAgreeOnActiveUserFolderWithUserCfg() throws {
+        let msfs = services.msfs2024
+        // Create an empty crossover folder alongside steamuser (which holds UserCfg.opt from setUp).
+        let crossoverDir = prefix.appendingPathComponent(
+            "drive_c/users/crossover/AppData/Roaming/Microsoft Flight Simulator 2024",
+            isDirectory: true
+        )
+        try FileManager.default.createDirectory(at: crossoverDir, withIntermediateDirectories: true)
+
+        let simConnectDir = try XCTUnwrap(msfs.simConnect.msfsAppDataDirectory(inPrefix: prefix))
+        let simBrief = try XCTUnwrap(msfs.simBriefExportPaths(for: entry()))
+        XCTAssertEqual(simBrief.macOSPath, simConnectDir.path)
+        XCTAssertTrue(simBrief.macOSPath.contains("/steamuser/"), "folder containing UserCfg.opt must win")
+    }
+
+    func testSimConnectRefusesBeforeMSFSCreatesRoamingDirectory() throws {
+        let msfs = services.msfs2024
+        // Remove MSFS's Roaming folder while leaving drive_c/users/steamuser intact (booted prefix, sim never launched).
+        let roamingDir = prefix.appendingPathComponent(
+            "drive_c/users/steamuser/AppData/Roaming/Microsoft Flight Simulator 2024",
+            isDirectory: true
+        )
+        try FileManager.default.removeItem(at: roamingDir)
+
+        XCTAssertNil(msfs.simConnect.msfsAppDataDirectory(inPrefix: prefix))
+        XCTAssertThrowsError(try msfs.setSimConnect(enabled: true, allowLAN: false, for: entry())) { error in
+            guard case SimConnectError.appDataDirectoryNotFound = error else {
+                XCTFail("Expected appDataDirectoryNotFound, got \(error)")
+                return
+            }
+        }
+        // SimBrief preview still resolves the expected path with exists == false.
+        let preview = try XCTUnwrap(msfs.simBriefExportPaths(for: entry()))
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(preview.macOSPath, roamingDir.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: roamingDir.path))
+    }
+
+    func testGameManifestDecodesOptionalTechnicalSummary() throws {
+        let msfsURL = AthenaLocations.resolve().gamesDirectory.appendingPathComponent("msfs-2024.json")
+        let msfsData = try Data(contentsOf: msfsURL)
+        let decoded = try JSONDecoder().decode(GameManifest.self, from: msfsData)
+        XCTAssertNotNil(decoded.technicalSummary)
+        XCTAssertFalse(decoded.technicalSummary?.isEmpty ?? true)
+        XCTAssertNotEqual(decoded.summary, decoded.technicalSummary)
+        XCTAssertNil(game.technicalSummary)
     }
 }

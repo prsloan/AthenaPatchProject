@@ -1,6 +1,9 @@
-// AthenaPatchClient -- Registers the MSFS 2024 cards with the game detail screen: runner stack and diagnostics, graphics presets, ATC and VATSIM.
+// AthenaPatchClient -- Registers the MSFS 2024 cards with the game detail screen:
+// daily Flight Tools bar at the top, collapsible healthy setup, ATC/Telemetry setup,
+// supported add-on links, graphics presets, and runner stack / dev mode diagnostics.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import AppKit
 import AthenaPatchInterface
 import SwiftUI
 
@@ -9,17 +12,35 @@ struct MSFS2024DetailExtension: GameDetailExtension {
     let extensionId = "msfs-2024"
     let viewModel: MSFS2024DetailViewModel
 
+    var prefersCollapsedSetupWhenHealthy: Bool { true }
+
+    func topSections(for entry: LibraryEntry) -> AnyView? {
+        AnyView(
+            MSFSFlightToolsBar(entry: entry, viewModel: viewModel)
+                // Initial load + gentle 3s liveness polling ONLY while app is active in the foreground;
+                // `didBecomeActiveNotification` immediately performs a full refresh on focus return.
+                .task(id: entry) { [viewModel] in
+                    await viewModel.reload(for: entry)
+                    while !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        guard !Task.isCancelled else { break }
+                        guard NSApplication.shared.isActive else { continue }
+                        await viewModel.pollLiveATCStatus()
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    viewModel.refreshATCStatus(for: entry)
+                }
+        )
+    }
+
     func detailSections(for entry: LibraryEntry) -> AnyView? {
         AnyView(
             VStack(alignment: .leading, spacing: 18) {
-                MSFSRunnerAndDevModeCard(entry: entry, viewModel: viewModel)
-                MSFSGraphicsPresetCard(entry: entry, viewModel: viewModel)
                 MSFSATCPanelCard(entry: entry, viewModel: viewModel)
-            }
-            // One load for all three cards. `entry` changes whenever the library is refreshed
-            // (for example after a profile edit), which re-runs it.
-            .task(id: entry) { [viewModel] in
-                await viewModel.reload(for: entry)
+                MSFSSupportedAddOnLinksCard()
+                MSFSGraphicsPresetCard(entry: entry, viewModel: viewModel)
+                MSFSRunnerAndDevModeCard(entry: entry, viewModel: viewModel)
             }
         )
     }

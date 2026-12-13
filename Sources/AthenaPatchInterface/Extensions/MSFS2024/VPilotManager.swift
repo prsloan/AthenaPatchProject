@@ -652,6 +652,10 @@ public struct VPilotManager: Sendable {
         RosettaWineRunner.find(homeDirectory: homeDirectory, fs: fs)
     }
 
+    public func checkRunning() -> Bool {
+        runningCheck()
+    }
+
     public func inspect() -> VPilotState {
         let runner = findRosettaWineRunner()
         let installed = fs.fileExists(at: vPilotExeURL)

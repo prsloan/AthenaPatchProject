@@ -12,6 +12,7 @@
     "supportTier": { "type": "string", "enum": ["verified", "playable", "testing", "experimental"] },
     "graphicsBackend": { "type": "string", "minLength": 1 },
     "summary": { "type": "string", "minLength": 1 },
+    "technicalSummary": { "type": ["string", "null"], "minLength": 1 },
     "testedHardware": { "type": "array", "items": { "type": "string" } },
     "strategy": { "type": "string", "enum": ["declarative", "runnerStack", "legacyScript", "notProtonPlugin"] },
     "legacyInstaller": { "type": ["string", "null"] },

@@ -70,14 +70,34 @@ struct GameTipsCard: View {
     }
 }
 
-/// Hardware the fix was validated on, and upstream credits.
+/// Technical implementation details, hardware the fix was validated on, and upstream credits.
 struct HardwareAndCreditsCard: View {
     let entry: LibraryEntry
     let viewModel: AthenaClientViewModel
 
     var body: some View {
+        let technicalDetails = entry.manifest.technicalSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasTechnical = technicalDetails.map { !$0.isEmpty } ?? false
+        let hasHardware = !entry.manifest.testedHardware.isEmpty
+        let hasCredits = !entry.manifest.credits.isEmpty
+
         VStack(alignment: .leading, spacing: 12) {
-            if !entry.manifest.testedHardware.isEmpty {
+            if let details = technicalDetails, hasTechnical {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Technical Details")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text(details)
+                        .font(.caption)
+                        .foregroundStyle(AthenaTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if hasHardware {
+                if hasTechnical {
+                    Divider().overlay(AthenaTheme.border)
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Validated Hardware")
                         .font(.headline)
@@ -90,8 +110,10 @@ struct HardwareAndCreditsCard: View {
                 }
             }
 
-            if !entry.manifest.credits.isEmpty {
-                Divider().overlay(AthenaTheme.border)
+            if hasCredits {
+                if hasTechnical || hasHardware {
+                    Divider().overlay(AthenaTheme.border)
+                }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Upstream Credits")
                         .font(.headline)

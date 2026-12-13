@@ -332,6 +332,9 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
     public let supportTier: SupportTier
     public let graphicsBackend: String
     public let summary: String
+    /// Optional deep technical implementation notes rendered down in the Technical Details &
+    /// Validated Hardware card instead of crowding the top Hero card.
+    public let technicalSummary: String?
     public let testedHardware: [String]
     public let strategy: FixStrategyKind
     /// Relative path to legacy installer script when `strategy == .legacyScript`.
@@ -374,6 +377,7 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         supportTier: SupportTier,
         graphicsBackend: String,
         summary: String,
+        technicalSummary: String? = nil,
         testedHardware: [String] = [],
         strategy: FixStrategyKind,
         legacyInstaller: String? = nil,
@@ -399,6 +403,7 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         self.supportTier = supportTier
         self.graphicsBackend = graphicsBackend
         self.summary = summary
+        self.technicalSummary = technicalSummary
         self.testedHardware = testedHardware
         self.strategy = strategy
         self.legacyInstaller = legacyInstaller

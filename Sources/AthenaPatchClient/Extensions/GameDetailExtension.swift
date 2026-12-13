@@ -20,6 +20,8 @@ protocol GameExtensionHost: AnyObject {
 
     func setStatus(_ message: String?)
     func setError(_ message: String?)
+    func copyToClipboard(_ text: String, label: String)
+    func scrollToSection(_ sectionId: String)
     func refreshLibrary() async
     func setProfileValue(_ value: String?, forKey key: String, appId: UInt32) async
 
@@ -35,6 +37,14 @@ protocol GameDetailExtension {
     /// Matches `GameManifest.uiExtensionId` (case-insensitive), e.g. `"msfs-2024"` or `"forzatech"`.
     var extensionId: String { get }
 
+    /// Optional daily-use / quick-launch cards rendered immediately below `GameHeroCard`.
+    func topSections(for entry: LibraryEntry) -> AnyView?
+
+    /// When `true` and the game's setup is completely healthy (patched, compat tool configured,
+    /// payloads deployed, launch options up to date), one-time setup cards collapse under a green
+    /// summary disclosure so daily flight/game tools stay front and center.
+    var prefersCollapsedSetupWhenHealthy: Bool { get }
+
     /// Optional extra quick toggles rendered inside the `.env` profile card.
     func quickToggles(for entry: LibraryEntry) -> AnyView?
 
@@ -49,6 +59,8 @@ protocol GameDetailExtension {
 }
 
 extension GameDetailExtension {
+    func topSections(for entry: LibraryEntry) -> AnyView? { nil }
+    var prefersCollapsedSetupWhenHealthy: Bool { false }
     func quickToggles(for entry: LibraryEntry) -> AnyView? { nil }
     func detailSections(for entry: LibraryEntry) -> AnyView? { nil }
     func diagnosticActions(for entry: LibraryEntry) -> AnyView? { nil }

@@ -212,7 +212,9 @@ public struct AthenaServices: Sendable {
             hookManager: hookManager,
             payloadRepository: payloadRepository,
             runnerStack: runnerStack,
-            home: home
+            home: home,
+            cliExecutableProvider: { locations.locateCLIExecutable() },
+            repoRootPath: locations.root.path
         )
         self.home = home
     }

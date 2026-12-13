@@ -32,36 +32,37 @@ public struct UpdateAgentManager: Sendable {
 
     private let home: URL
     private let fs: FileSystemProtocol
-    private let runner: ProcessRunning
-    private let userID: uid_t
+    private let agent: LaunchAgentController
 
     public init(
         home: URL = AthenaIdentity.homeDirectory(),
         fs: FileSystemProtocol = LocalFileSystem(),
         runner: ProcessRunning = SystemProcessRunner(),
-        userID: uid_t = getuid()
+        userID: uid_t = getuid(),
+        registersWithLaunchd: Bool? = nil
     ) {
         self.home = home
         self.fs = fs
-        self.runner = runner
-        self.userID = userID
+        self.agent = LaunchAgentController(
+            label: Self.label,
+            home: home,
+            fs: fs,
+            runner: runner,
+            userID: userID,
+            // Under the `ATHENA_PATCH_HOME` scratch override the plist is still written, so the
+            // UI and CLI behave the same, but the user's real launchd job is left alone.
+            registersWithLaunchd: registersWithLaunchd ?? !LaunchAgentController.isScratchHome()
+        )
     }
-
-    /// launchd domain of the logged-in user's GUI session, where per-user agents live.
-    private var launchdDomain: String { "gui/\(userID)" }
 
     /// Whether `path` lies inside a Gatekeeper App Translocation mount.
     public static func isTranslocatedPath(_ path: String) -> Bool {
-        path.contains("/AppTranslocation/")
+        LaunchAgentController.isTranslocatedPath(path)
     }
 
-    public var launchAgentsDirectory: URL {
-        home.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
-    }
+    public var launchAgentsDirectory: URL { agent.launchAgentsDirectory }
 
-    public var plistURL: URL {
-        launchAgentsDirectory.appendingPathComponent("\(Self.label).plist")
-    }
+    public var plistURL: URL { agent.plistURL }
 
     public var lastReportURL: URL {
         AthenaIdentity.logsDirectory(home: home).appendingPathComponent("last-update-check.json")
@@ -147,58 +148,29 @@ public struct UpdateAgentManager: Sendable {
         // A quarantined app opened straight from Downloads runs from a randomized, read-only
         // "App Translocation" path that changes on every launch; a LaunchAgent pointing at it would
         // be dead by the next login.
-        for path in [cliExecutablePath, repoRootPath ?? ""] where Self.isTranslocatedPath(path) {
+        if LaunchAgentController.hasTranslocatedPath([cliExecutablePath, repoRootPath ?? ""]) {
             return FixOperationResult(
                 succeeded: false,
                 message: "The app is running from a temporary location macOS uses for unverified downloads. Move it to the Applications folder, open it from there, then enable the background update check again."
             )
         }
-        try fs.createDirectory(at: launchAgentsDirectory)
-        try fs.createDirectory(at: AthenaIdentity.logsDirectory(home: home))
         let plistData = try buildPlistData(
             cliExecutablePath: cliExecutablePath,
             repoRootPath: repoRootPath,
             intervalSeconds: intervalSeconds
         )
-        try fs.writeDataAtomically(plistData, to: plistURL)
-
-        if loadWithLaunchctl {
-            // Replace any previous registration, then register in the user's GUI domain.
-            // `bootstrap`/`bootout` are the supported verbs. `load`/`unload` are legacy and only
-            // tried if bootstrap fails, so an older or unusual launchd still gets the job.
-            _ = await runner.run(executable: "/bin/launchctl", arguments: ["bootout", "\(launchdDomain)/\(Self.label)"], environment: [:])
-            var res = await runner.run(executable: "/bin/launchctl", arguments: ["bootstrap", launchdDomain, plistURL.path], environment: [:])
-            if res.exitCode != 0 {
-                let bootstrapFailure = res
-                res = await runner.run(executable: "/bin/launchctl", arguments: ["load", "-w", plistURL.path], environment: [:])
-                if res.exitCode != 0 {
-                    return FixOperationResult(
-                        succeeded: false,
-                        message: "Wrote \(plistURL.path) but launchctl could not load it (bootstrap exit \(bootstrapFailure.exitCode): \(bootstrapFailure.output.trimmingCharacters(in: .whitespacesAndNewlines)))."
-                    )
-                }
-            }
-        }
-        return FixOperationResult(
-            succeeded: true,
-            message: "Enabled daily background update checker (\(Self.label))."
+        return try await agent.install(
+            plistData: plistData,
+            loadWithLaunchctl: loadWithLaunchctl,
+            successMessage: "Enabled daily background update checker (\(Self.label))."
         )
     }
 
     /// Unloads and deletes the background update checker LaunchAgent.
     public func disable(unloadWithLaunchctl: Bool = true) async throws -> FixOperationResult {
-        if unloadWithLaunchctl && fs.fileExists(at: plistURL) {
-            let res = await runner.run(executable: "/bin/launchctl", arguments: ["bootout", "\(launchdDomain)/\(Self.label)"], environment: [:])
-            if res.exitCode != 0 {
-                _ = await runner.run(executable: "/bin/launchctl", arguments: ["unload", plistURL.path], environment: [:])
-            }
-        }
-        if fs.fileExists(at: plistURL) {
-            try fs.removeItem(at: plistURL)
-        }
-        return FixOperationResult(
-            succeeded: true,
-            message: "Disabled background update checker (\(Self.label))."
+        try await agent.uninstall(
+            unloadWithLaunchctl: unloadWithLaunchctl,
+            successMessage: "Disabled background update checker (\(Self.label))."
         )
     }
 }

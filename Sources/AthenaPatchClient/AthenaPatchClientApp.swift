@@ -7,9 +7,30 @@ import SwiftUI
 
 @main
 struct AthenaPatchClientApp: App {
-    @State private var viewModel = AthenaClientViewModel()
+    @State private var viewModel: AthenaClientViewModel
+    #if DEBUG
+    @State private var devSession: DevScenarioSession?
+    @State private var sceneIdentity = UUID()
+    #endif
 
     init() {
+        #if DEBUG
+        if let initialScenario = DevScenario.fromProcessLaunch(),
+           let session = try? DevScenarioBuilder.createSession(for: initialScenario) {
+            _devSession = State(initialValue: session)
+            _viewModel = State(initialValue: AthenaClientViewModel(
+                services: session.services,
+                startupIssue: session.startupIssue,
+                skipAutomaticRemoteUpdateCheck: true
+            ))
+        } else {
+            _devSession = State(initialValue: nil)
+            _viewModel = State(initialValue: AthenaClientViewModel())
+        }
+        #else
+        _viewModel = State(initialValue: AthenaClientViewModel())
+        #endif
+
         // A packaged .app gets its Dock icon, activation policy and focus from Info.plist and
         // LaunchServices. Only a bare SwiftPM executable (`swift run AthenaPatchClient`) has no
         // bundle, and would otherwise start as a background process with no Dock icon or focus.
@@ -21,6 +42,24 @@ struct AthenaPatchClientApp: App {
 
     var body: some Scene {
         WindowGroup(AthenaIdentity.clientName) {
+            #if DEBUG
+            RootContentView(
+                viewModel: viewModel,
+                activeScenario: devSession?.scenario,
+                onSelectScenario: { selectDevScenario($0) }
+            )
+            .id(sceneIdentity)
+            .frame(minWidth: 960, minHeight: 640)
+            .preferredColorScheme(.dark)
+            .toolbarBackground(AthenaTheme.canvas, for: .windowToolbar)
+            .toolbarBackground(.visible, for: .windowToolbar)
+            .task(id: sceneIdentity) {
+                await viewModel.bootstrap()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                devSession?.cleanup()
+            }
+            #else
             RootContentView(viewModel: viewModel)
                 .frame(minWidth: 960, minHeight: 640)
                 .preferredColorScheme(.dark)
@@ -29,6 +68,7 @@ struct AthenaPatchClientApp: App {
                 .task {
                     await viewModel.bootstrap()
                 }
+            #endif
         }
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
@@ -46,15 +86,75 @@ struct AthenaPatchClientApp: App {
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(viewModel.isBusy)
             }
+            #if DEBUG
+            CommandMenu("Dev Scenarios") {
+                Button {
+                    selectDevScenario(nil)
+                } label: {
+                    if devSession == nil {
+                        Label("Live System (Real Mac)", systemImage: "checkmark")
+                    } else {
+                        Text("Live System (Real Mac)")
+                    }
+                }
+                Divider()
+                ForEach(DevScenario.allCases) { scenario in
+                    Button {
+                        selectDevScenario(scenario)
+                    } label: {
+                        if devSession?.scenario == scenario {
+                            Label(scenario.title, systemImage: "checkmark")
+                        } else {
+                            Text(scenario.title)
+                        }
+                    }
+                }
+            }
+            #endif
         }
     }
+
+    #if DEBUG
+    private func selectDevScenario(_ scenario: DevScenario?) {
+        devSession?.cleanup()
+        if let scenario {
+            do {
+                let session = try DevScenarioBuilder.createSession(for: scenario)
+                devSession = session
+                viewModel = AthenaClientViewModel(
+                    services: session.services,
+                    startupIssue: session.startupIssue,
+                    skipAutomaticRemoteUpdateCheck: true
+                )
+            } catch {
+                devSession = nil
+                let fallback = AthenaClientViewModel()
+                fallback.lastError = "Failed to build dev scenario '\(scenario.rawValue)': \(error.localizedDescription)"
+                viewModel = fallback
+            }
+        } else {
+            devSession = nil
+            viewModel = AthenaClientViewModel()
+        }
+        sceneIdentity = UUID()
+    }
+    #endif
 }
 
 private struct RootContentView: View {
     @Bindable var viewModel: AthenaClientViewModel
+    #if DEBUG
+    var activeScenario: DevScenario? = nil
+    var onSelectScenario: ((DevScenario?) -> Void)? = nil
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
+            #if DEBUG
+            if let scenario = activeScenario {
+                devScenarioBannerBar(scenario: scenario)
+            }
+            #endif
             appUpdateBannerBar
             bannerBar
 
@@ -93,6 +193,47 @@ private struct RootContentView: View {
             Text(updateDialogMessage)
         }
     }
+
+    #if DEBUG
+    private func devScenarioBannerBar(scenario: DevScenario) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "flask.fill")
+                .foregroundStyle(AthenaTheme.gold)
+            Text("Dev Scenario:")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(AthenaTheme.gold)
+            Text(scenario.title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+            Text("— Isolated temp sandbox (live Mac untouched)")
+                .font(.caption2)
+                .foregroundStyle(AthenaTheme.muted)
+                .lineLimit(1)
+            Spacer()
+            if let onSelectScenario {
+                Menu("Switch Scenario") {
+                    ForEach(DevScenario.allCases) { item in
+                        Button(item.title) {
+                            onSelectScenario(item)
+                        }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .font(.caption.weight(.semibold))
+                .fixedSize()
+
+                Button("Exit to Live") {
+                    onSelectScenario(nil)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(AthenaTheme.violet.opacity(0.28))
+    }
+    #endif
 
     @ViewBuilder
     private var appUpdateBannerBar: some View {

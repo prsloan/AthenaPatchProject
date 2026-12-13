@@ -62,6 +62,10 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
         if req not in data or not isinstance(data[req], str) or not data[req].strip():
             errors.append(f"{path.name}: missing or empty string field {req!r}")
 
+    tech_summary = data.get("technicalSummary")
+    if tech_summary is not None and (not isinstance(tech_summary, str) or not tech_summary.strip()):
+        errors.append(f"{path.name}: technicalSummary must be a non-empty string or null")
+
     gid = data.get("id")
     if isinstance(gid, str):
         if not ID_RE.match(gid):

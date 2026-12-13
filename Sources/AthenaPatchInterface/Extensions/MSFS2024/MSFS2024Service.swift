@@ -63,21 +63,37 @@ public struct MSFSVATSIMModeChange: Equatable, Sendable {
     public let changedSimConnect: Bool
 }
 
+/// Windows (`C:\...`) and native macOS paths to MSFS 2024's Roaming folder inside its Wine bottle,
+/// used to configure SimBrief Downloader so flight plans load directly into MSFS's internal EFB.
+public struct MSFSSimBriefPaths: Equatable, Sendable {
+    public let windowsPath: String
+    public let macOSPath: String
+    public let exists: Bool
+
+    public init(windowsPath: String, macOSPath: String, exists: Bool) {
+        self.windowsPath = windowsPath
+        self.macOSPath = macOSPath
+        self.exists = exists
+    }
+}
+
 /// One snapshot of everything the Supported Add-ons panel shows (SimConnect, AI traffic, FSLTL, BeyondATC, vPilot, Telemetry Bridge).
 public struct MSFSATCStatus: Equatable, Sendable {
     public let vPilot: VPilotState
     public let beyondATC: BeyondATCState
     public let fsltl: FSLTLBaseState
     public let telemetry: TelemetryBridgeState
+    public let telemetryDaemon: TelemetryBridgeAgentStatus
     public let simConnect: SimConnectState
     public let userCfg: MSFSUserCfgState
     /// Whether something is accepting TCP connections on the SimConnect port right now (MSFS is running).
     public let isSimConnectListening: Bool
 
-    /// VATSIM Mode counts as active when SimConnect TCP is on locally and simulated traffic is off.
-    /// Derived from the files on disk, so it stays correct if the user edits them by hand.
+    /// External ATC / VATSIM Mode counts as active only when SimConnect TCP is on locally and
+    /// MSFS built-in simulated traffic has actually been turned off in `UserCfg.opt`.
+    /// Derived from the files on disk, so it defaults to off on fresh installs and stays accurate if edited by hand.
     public var isVATSIMModeActive: Bool {
-        simConnect.localEnabled && (!userCfg.exists || !userCfg.simulatedAirTrafficEnabled)
+        simConnect.localEnabled && userCfg.exists && !userCfg.simulatedAirTrafficEnabled
     }
 
     public init(
@@ -85,6 +101,7 @@ public struct MSFSATCStatus: Equatable, Sendable {
         beyondATC: BeyondATCState = BeyondATCState(isInstalled: false),
         fsltl: FSLTLBaseState = FSLTLBaseState(isInstalled: false),
         telemetry: TelemetryBridgeState = TelemetryBridgeState(),
+        telemetryDaemon: TelemetryBridgeAgentStatus = TelemetryBridgeAgentStatus(),
         simConnect: SimConnectState,
         userCfg: MSFSUserCfgState,
         isSimConnectListening: Bool
@@ -93,8 +110,72 @@ public struct MSFSATCStatus: Equatable, Sendable {
         self.beyondATC = beyondATC
         self.fsltl = fsltl
         self.telemetry = telemetry
+        self.telemetryDaemon = telemetryDaemon
         self.simConnect = simConnect
         self.userCfg = userCfg
+        self.isSimConnectListening = isSimConnectListening
+    }
+
+    /// This status with only its volatile fields replaced by `live`. Everything read from disk
+    /// (settings files, install state) is kept, so a slow liveness poll that started before a
+    /// newer status was stored cannot put older file state back.
+    public func applying(_ live: MSFSATCLiveState) -> MSFSATCStatus {
+        MSFSATCStatus(
+            vPilot: VPilotState(
+                isInstalled: vPilot.isInstalled,
+                installedVersion: vPilot.installedVersion,
+                hasExtractedCosturaDLLs: vPilot.hasExtractedCosturaDLLs,
+                hasResamplerProxy: vPilot.hasResamplerProxy,
+                hasSimConnectDLL: vPilot.hasSimConnectDLL,
+                hasSimConnectCfg: vPilot.hasSimConnectCfg,
+                hasUserConfig: vPilot.hasUserConfig,
+                runnerAvailable: vPilot.runnerAvailable,
+                runnerName: vPilot.runnerName,
+                isRunning: vPilot.isInstalled && live.isVPilotRunning,
+                prefixPath: vPilot.prefixPath,
+                vPilotDirectoryPath: vPilot.vPilotDirectoryPath,
+                configFilePath: vPilot.configFilePath
+            ),
+            beyondATC: BeyondATCState(
+                isInstalled: beyondATC.isInstalled,
+                hasSimConnectCfg: beyondATC.hasSimConnectCfg,
+                hasMSFSAppDataLink: beyondATC.hasMSFSAppDataLink,
+                hasToolbarInstalled: beyondATC.hasToolbarInstalled,
+                toolbarVersion: beyondATC.toolbarVersion,
+                runnerAvailable: beyondATC.runnerAvailable,
+                runnerName: beyondATC.runnerName,
+                isRunning: beyondATC.isInstalled && live.isBeyondATCRunning,
+                prefixPath: beyondATC.prefixPath,
+                installDirectoryPath: beyondATC.installDirectoryPath,
+                toolbarDirectoryPath: beyondATC.toolbarDirectoryPath
+            ),
+            fsltl: fsltl,
+            telemetry: telemetry,
+            telemetryDaemon: live.telemetryDaemon,
+            simConnect: simConnect,
+            userCfg: userCfg,
+            isSimConnectListening: live.isSimConnectListening
+        )
+    }
+}
+
+/// The parts of `MSFSATCStatus` that change without any file changing: which companion processes
+/// are running, whether the background daemon is alive, and whether MSFS is listening on SimConnect.
+public struct MSFSATCLiveState: Equatable, Sendable {
+    public let isVPilotRunning: Bool
+    public let isBeyondATCRunning: Bool
+    public let telemetryDaemon: TelemetryBridgeAgentStatus
+    public let isSimConnectListening: Bool
+
+    public init(
+        isVPilotRunning: Bool,
+        isBeyondATCRunning: Bool,
+        telemetryDaemon: TelemetryBridgeAgentStatus,
+        isSimConnectListening: Bool
+    ) {
+        self.isVPilotRunning = isVPilotRunning
+        self.isBeyondATCRunning = isBeyondATCRunning
+        self.telemetryDaemon = telemetryDaemon
         self.isSimConnectListening = isSimConnectListening
     }
 }
@@ -102,11 +183,23 @@ public struct MSFSATCStatus: Equatable, Sendable {
 public enum MSFS2024Error: Error, Equatable, Sendable, LocalizedError {
     /// Steam has not created the game's Wine prefix yet, so there are no settings files to manage.
     case winePrefixNotFound(gameTitle: String)
+    /// The `athena-patch` CLI executable could not be located to register the background daemon.
+    case cliExecutableNotFound
+    /// MSFS has not written `UserCfg.opt` yet, so there is no simulated traffic to switch off.
+    case userCfgNotFound(gameTitle: String)
+    /// SimConnect TCP cannot be switched off while the background Telemetry Bridge daemon depends on it.
+    case simConnectRequiredByTelemetryDaemon
 
     public var errorDescription: String? {
         switch self {
         case .winePrefixNotFound(let title):
             return "Wine prefix not found for \(title). Launch it once from Steam first."
+        case .cliExecutableNotFound:
+            return "Could not locate the athena-patch CLI executable to register the background Telemetry Bridge daemon. Build with `swift build` or install Athena Patch Client."
+        case .userCfgNotFound(let title):
+            return "\(title) has not created UserCfg.opt yet. Launch it once, then switch External ATC Mode on."
+        case .simConnectRequiredByTelemetryDaemon:
+            return "The background Telemetry Bridge daemon needs SimConnect TCP. Disable the daemon first, then switch SimConnect off."
         }
     }
 }
@@ -133,6 +226,7 @@ public struct MSFS2024Service: Sendable {
     public let beyondATC: BeyondATCManager
     public let fsltl: FSLTLManager
     public let telemetryBridge: TelemetryBridgeManager
+    public let telemetryAgent: TelemetryBridgeAgentManager
     /// File holding the `MSFSVATSIMModeRecord` while VATSIM Mode is on.
     public let vatsimRecordURL: URL
 
@@ -140,6 +234,8 @@ public struct MSFS2024Service: Sendable {
     private let hookManager: AthenaHookManager
     private let payloadRepository: PayloadRepository
     private let notProtonLaunchersDirectory: URL
+    private let cliExecutableProvider: (@Sendable () -> URL?)?
+    private let repoRootPath: String?
     private let fs: FileSystemProtocol
 
     public init(
@@ -154,6 +250,9 @@ public struct MSFS2024Service: Sendable {
         beyondATC: BeyondATCManager? = nil,
         fsltl: FSLTLManager? = nil,
         telemetryBridge: TelemetryBridgeManager? = nil,
+        telemetryAgent: TelemetryBridgeAgentManager? = nil,
+        cliExecutableProvider: (@Sendable () -> URL?)? = nil,
+        repoRootPath: String? = nil,
         fs: FileSystemProtocol = LocalFileSystem()
     ) {
         self.profileStore = profileStore
@@ -173,6 +272,9 @@ public struct MSFS2024Service: Sendable {
         let telemetryConfigURL = AthenaIdentity.stateDirectory(home: home)
             .appendingPathComponent("msfs2024-telemetry.json")
         self.telemetryBridge = telemetryBridge ?? TelemetryBridgeManager(fs: fs, configURL: telemetryConfigURL)
+        self.telemetryAgent = telemetryAgent ?? TelemetryBridgeAgentManager(home: home, fs: fs)
+        self.cliExecutableProvider = cliExecutableProvider
+        self.repoRootPath = repoRootPath
         self.vatsimRecordURL = AthenaIdentity.stateDirectory(home: home)
             .appendingPathComponent("msfs2024-vatsim-mode.json")
         self.notProtonLaunchersDirectory = RunnerStackStrategy.defaultNotProtonLaunchersDirectory(home: home)
@@ -274,12 +376,36 @@ public struct MSFS2024Service: Sendable {
 
     /// Switches SimConnect TCP on (`127.0.0.1`, plus all interfaces when `allowLAN` is set) or off.
     /// MSFS reads the file at startup, so a running sim needs a restart to pick the change up.
+    ///
+    /// Switching it off is refused while the background Telemetry Bridge daemon is enabled: the
+    /// daemon only wakes when MSFS opens this listener, so it would sit in standby for good.
     @discardableResult
     public func setSimConnect(enabled: Bool, allowLAN: Bool = false, for entry: LibraryEntry) throws -> SimConnectState {
         let prefix = try prefix(for: entry)
+        if !enabled && telemetryAgent.isEnabled {
+            throw MSFS2024Error.simConnectRequiredByTelemetryDaemon
+        }
         return enabled
             ? try simConnect.enable(inPrefix: prefix, allowLAN: allowLAN)
             : try simConnect.disable(inPrefix: prefix)
+    }
+
+    // MARK: - SimBrief Flight Plan Paths
+
+    /// Resolves both the Wine `C:\...` path and the native macOS path to MSFS 2024's Roaming folder
+    /// inside the Steam Wine bottle so SimBrief Downloader can export `.pln` flight plans for the internal EFB.
+    /// Shares `SimConnectManager.resolveMSFSAppData(inPrefix:)` so SimBrief and SimConnect always agree.
+    public func simBriefExportPaths(for entry: LibraryEntry) -> MSFSSimBriefPaths? {
+        guard let prefix = entry.installation?.compatDataPrefix else {
+            return nil
+        }
+        let resolved = simConnect.resolveMSFSAppData(inPrefix: prefix)
+        let windowsPath = "C:\\users\\\(resolved.username)\\AppData\\Roaming\\Microsoft Flight Simulator 2024"
+        return MSFSSimBriefPaths(
+            windowsPath: windowsPath,
+            macOSPath: resolved.url.path,
+            exists: resolved.exists
+        )
     }
 
     // MARK: - ATC status
@@ -294,9 +420,31 @@ public struct MSFS2024Service: Sendable {
             beyondATC: beyondATC.inspect(msfsPrefix: msfsPrefix),
             fsltl: fsltl.inspect(msfsPrefix: msfsPrefix),
             telemetry: telemetryBridge.inspect(),
+            telemetryDaemon: telemetryAgent.status(),
             simConnect: simConnectState,
             userCfg: userCfgState(for: entry),
             isSimConnectListening: SimConnectManager.probeListening(port: simConnectState.port)
+        )
+    }
+
+    /// Lightweight liveness poll refreshing only volatile runtime states (running companion processes,
+    /// background daemon liveness, and SimConnect TCP reachability) without re-parsing `UserCfg.opt`
+    /// or scanning FSLTL/runner directories on every tick.
+    public func pollLiveATCStatus(updating current: MSFSATCStatus) -> MSFSATCStatus {
+        current.applying(liveATCState(for: current))
+    }
+
+    /// Reads only the volatile runtime state. `current` says which companions are installed and
+    /// which port to probe, so nothing that is not installed costs a `pgrep`. Merge the result with
+    /// `MSFSATCStatus.applying(_:)` into the status held *after* this returns, not into `current`.
+    public func liveATCState(for current: MSFSATCStatus) -> MSFSATCLiveState {
+        MSFSATCLiveState(
+            isVPilotRunning: current.vPilot.isInstalled ? vPilot.checkRunning() : false,
+            isBeyondATCRunning: current.beyondATC.isInstalled ? beyondATC.checkRunning() : false,
+            telemetryDaemon: telemetryAgent.status(),
+            isSimConnectListening: current.simConnect.localEnabled
+                ? SimConnectManager.probeListening(port: current.simConnect.port)
+                : false
         )
     }
 
@@ -328,22 +476,27 @@ public struct MSFS2024Service: Sendable {
     @discardableResult
     public func setVATSIMMode(enabled: Bool, for entry: LibraryEntry) throws -> MSFSVATSIMModeChange {
         let prefix = try prefix(for: entry)
-        return enabled ? try enableVATSIMMode(prefix: prefix) : try disableVATSIMMode(prefix: prefix)
+        return enabled
+            ? try enableVATSIMMode(prefix: prefix, gameTitle: entry.manifest.title)
+            : try disableVATSIMMode(prefix: prefix)
     }
 
-    private func enableVATSIMMode(prefix: URL) throws -> MSFSVATSIMModeChange {
+    private func enableVATSIMMode(prefix: URL, gameTitle: String) throws -> MSFSVATSIMModeChange {
+        var cfgState = userCfg.inspect(prefix: prefix)
+        // `isVATSIMModeActive` needs UserCfg.opt, so without it this would change SimConnect and
+        // save an undo record while every frontend kept reporting the mode as off.
+        guard cfgState.exists else {
+            throw MSFS2024Error.userCfgNotFound(gameTitle: gameTitle)
+        }
         var record = vatsimModeRecord() ?? MSFSVATSIMModeRecord()
 
-        var cfgState = userCfg.inspect(prefix: prefix)
-        if cfgState.exists {
-            // Only record quantities that are "on" (>= 0), so a second call cannot overwrite the
-            // user's real values with the -1 this mode wrote the first time.
-            if let air = cfgState.airTrafficQuantity, air >= 0 {
-                record.savedAirTrafficQuantity = air
-            }
-            if let parked = cfgState.parkedAircraftQuantity, parked >= 0 {
-                record.savedParkedAircraftQuantity = parked
-            }
+        // Only record quantities that are "on" (>= 0), so a second call cannot overwrite the
+        // user's real values with the -1 this mode wrote the first time.
+        if let air = cfgState.airTrafficQuantity, air >= 0 {
+            record.savedAirTrafficQuantity = air
+        }
+        if let parked = cfgState.parkedAircraftQuantity, parked >= 0 {
+            record.savedParkedAircraftQuantity = parked
         }
 
         var simConnectState = simConnect.inspect(prefix: prefix)
@@ -354,9 +507,7 @@ public struct MSFS2024Service: Sendable {
         // Persist the undo record before changing anything, so a failure part-way through is still reversible.
         try saveVATSIMModeRecord(record)
 
-        if cfgState.exists {
-            cfgState = try userCfg.setSimulatedAirTraffic(enabled: false, inPrefix: prefix)
-        }
+        cfgState = try userCfg.setSimulatedAirTraffic(enabled: false, inPrefix: prefix)
         if needsSimConnect {
             simConnectState = try simConnect.enable(inPrefix: prefix, allowLAN: simConnectState.lanEnabled)
         }
@@ -372,7 +523,10 @@ public struct MSFS2024Service: Sendable {
         let record = vatsimModeRecord() ?? MSFSVATSIMModeRecord()
 
         var simConnectState = simConnect.inspect(prefix: prefix)
-        if record.enabledSimConnect {
+        // The background Telemetry Bridge daemon only wakes when MSFS opens SimConnect, so while
+        // it is enabled SimConnect stays on even if this mode was what switched it on.
+        let restoresSimConnect = record.enabledSimConnect && !telemetryAgent.isEnabled
+        if restoresSimConnect {
             simConnectState = try simConnect.disable(inPrefix: prefix)
         }
         var cfgState = userCfg.inspect(prefix: prefix)
@@ -390,7 +544,7 @@ public struct MSFS2024Service: Sendable {
             isEnabled: false,
             userCfg: cfgState,
             simConnect: simConnectState,
-            changedSimConnect: record.enabledSimConnect
+            changedSimConnect: restoresSimConnect
         )
     }
 
@@ -496,13 +650,57 @@ public struct MSFS2024Service: Sendable {
 
     /// Runs the native macOS SimConnect → Navigraph Simlink + EFB UDP bridge until cancelled,
     /// ensuring local SimConnect TCP is enabled for MSFS 2024.
+    ///
+    /// When `waitForSimConnect` is `true`, the bridge stays dormant until MSFS opens its SimConnect
+    /// TCP listener, then activates for the flight and returns to standby when the sim closes.
     public func runTelemetryBridge(
         for entry: LibraryEntry,
+        waitForSimConnect: Bool = false,
         onStateChange: (@Sendable (TelemetryBridgeState) -> Void)? = nil
     ) async throws {
         ensureLocalSimConnect(for: entry)
         let port = simConnectState(for: entry).port
-        try await telemetryBridge.run(simConnectPort: port, onStateChange: onStateChange)
+        // The daemon can start before MSFS has ever run (no AppData folder to write SimConnect.xml
+        // into yet), so in watch mode the standby loop keeps making sure SimConnect is configured.
+        var onStandbyPoll: (@Sendable () -> Void)?
+        if waitForSimConnect {
+            onStandbyPoll = { [self] in ensureLocalSimConnect(for: entry) }
+        }
+        try await telemetryBridge.run(
+            simConnectPort: port,
+            waitForSimConnect: waitForSimConnect,
+            onStandbyPoll: onStandbyPoll,
+            onStateChange: onStateChange
+        )
+    }
+
+    /// Current status of the opt-in background Telemetry Bridge `launchd` user agent.
+    public func telemetryDaemonStatus() -> TelemetryBridgeAgentStatus {
+        telemetryAgent.status()
+    }
+
+    /// Installs and starts the opt-in background Telemetry Bridge daemon (`launchd` user agent).
+    /// Also ensures SimConnect TCP is enabled in MSFS 2024's `SimConnect.xml`.
+    public func enableTelemetryDaemon(
+        for entry: LibraryEntry,
+        cliExecutable: URL? = nil,
+        repoRootPath: String? = nil,
+        loadWithLaunchctl: Bool = true
+    ) async throws -> FixOperationResult {
+        guard let cli = cliExecutable ?? cliExecutableProvider?() else {
+            throw MSFS2024Error.cliExecutableNotFound
+        }
+        ensureLocalSimConnect(for: entry)
+        return try await telemetryAgent.enable(
+            cliExecutablePath: cli.path,
+            repoRootPath: repoRootPath ?? self.repoRootPath,
+            loadWithLaunchctl: loadWithLaunchctl
+        )
+    }
+
+    /// Stops and removes the background Telemetry Bridge `launchd` user agent.
+    public func disableTelemetryDaemon(unloadWithLaunchctl: Bool = true) async throws -> FixOperationResult {
+        try await telemetryAgent.disable(unloadWithLaunchctl: unloadWithLaunchctl)
     }
 
     // MARK: - Helpers

@@ -5,6 +5,17 @@ import AthenaPatchInterface
 import Observation
 import SwiftUI
 
+/// Sections inside `MSFSATCPanelCard` that `MSFSFlightToolsBar` can deep-link open.
+enum MSFSAddOnSection: String, Hashable {
+    case shared
+    case fsltl
+    case beyondATC
+    case telemetry
+    case vatsim
+
+    var scrollAnchorId: String { "msfs-addon-section-\(rawValue)" }
+}
+
 /// Presentation state for the MSFS 2024 cards. Every operation is a single call into
 /// `MSFS2024Service`; this type only decides what to show while it runs and what to say afterwards.
 @MainActor
@@ -20,6 +31,12 @@ final class MSFS2024DetailViewModel {
     /// `nil` until the first `reload`. Inspecting the runner stack lists directories and runs `pgrep`,
     /// so it is loaded off the main thread and never from a view body.
     private(set) var runnerStack: RunnerStackInspection?
+    /// Wine `C:\...` and native macOS paths to MSFS 2024's Roaming folder for SimBrief Downloader.
+    private(set) var simBriefPaths: MSFSSimBriefPaths?
+    /// Controls expansion of `MSFSATCPanelCard` so quick-launch actions can open setup sections directly.
+    var isAddOnsPanelExpanded: Bool = false
+    /// Incrementing navigation request targeting a specific section inside `MSFSATCPanelCard`.
+    private(set) var addOnSectionRequest: (id: Int, section: MSFSAddOnSection)?
     var vPilotProgress: String? = nil
     /// The latest step of a running FSLTL install. `nil` when none is running.
     private(set) var fsltlProgress: String? = nil
@@ -31,6 +48,7 @@ final class MSFS2024DetailViewModel {
     /// Live state of the in-process MSFS 2024 Telemetry & EFB Bridge (Navigraph Simlink + UDP).
     private(set) var telemetryState = TelemetryBridgeState()
     @ObservationIgnored private var telemetryTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingScrollTask: Task<Void, Never>?
 
     @ObservationIgnored private weak var host: (any GameExtensionHost)?
     @ObservationIgnored private let service: MSFS2024Service
@@ -47,15 +65,46 @@ final class MSFS2024DetailViewModel {
     var vPilotState: VPilotState { atcStatus.vPilot }
     var beyondATCState: BeyondATCState { atcStatus.beyondATC }
     var fsltlState: FSLTLBaseState { atcStatus.fsltl }
+    var telemetryDaemonStatus: TelemetryBridgeAgentStatus { atcStatus.telemetryDaemon }
+    /// The daemon's state as shown in the Flight Tools tile and the Telemetry section.
+    var telemetryDaemonPhase: TelemetryBridgeDaemonPhase {
+        TelemetryBridgeDaemonPhase(
+            daemon: atcStatus.telemetryDaemon,
+            isSimConnectListening: atcStatus.isSimConnectListening,
+            hasAnyOutputEnabled: telemetryState.config.hasAnyOutputEnabled
+        )
+    }
     var simConnectState: SimConnectState { atcStatus.simConnect }
     var userCfgState: MSFSUserCfgState { atcStatus.userCfg }
     var simConnectListening: Bool { atcStatus.isSimConnectListening }
+
+    func copyToClipboard(_ text: String, label: String) {
+        host?.copyToClipboard(text, label: label)
+    }
+
+    /// Expands the Add-ons setup card, opens a specific sub-section, and smoothly scrolls the detail
+    /// view straight to it once the newly expanded section is laid out.
+    func openAddOnSetup(_ section: MSFSAddOnSection, for entry: LibraryEntry) {
+        isAddOnsPanelExpanded = true
+        let nextId = (addOnSectionRequest?.id ?? 0) + 1
+        addOnSectionRequest = (id: nextId, section: section)
+        refreshATCStatus(for: entry)
+        let anchorId = section.scrollAnchorId
+        pendingScrollTask?.cancel()
+        pendingScrollTask = Task { @MainActor [weak self] in
+            // Wait a brief beat so SwiftUI mounts the expanded card and sub-section before scrolling.
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            self?.host?.scrollToSection(anchorId)
+        }
+    }
 
     private func updateATC(
         vPilot: VPilotState? = nil,
         beyondATC: BeyondATCState? = nil,
         fsltl: FSLTLBaseState? = nil,
         telemetry: TelemetryBridgeState? = nil,
+        telemetryDaemon: TelemetryBridgeAgentStatus? = nil,
         simConnect: SimConnectState? = nil,
         userCfg: MSFSUserCfgState? = nil
     ) {
@@ -64,6 +113,7 @@ final class MSFS2024DetailViewModel {
             beyondATC: beyondATC ?? atcStatus.beyondATC,
             fsltl: fsltl ?? atcStatus.fsltl,
             telemetry: telemetry ?? atcStatus.telemetry,
+            telemetryDaemon: telemetryDaemon ?? atcStatus.telemetryDaemon,
             simConnect: simConnect ?? atcStatus.simConnect,
             userCfg: userCfg ?? atcStatus.userCfg,
             isSimConnectListening: atcStatus.isSimConnectListening
@@ -116,17 +166,47 @@ final class MSFS2024DetailViewModel {
 
     // MARK: - ATC / SimConnect / VATSIM (vPilot)
 
-    /// Re-reads the runner stack, vPilot, SimConnect, and UserCfg.opt off the main thread
+    /// Re-reads the runner stack, vPilot, SimConnect, SimBrief paths, and UserCfg.opt off the main thread
     /// (the SimConnect port probe can block briefly).
     func reload(for entry: LibraryEntry) async {
-        let (latestATC, latestRunnerStack) = await runOffMain(priority: .utility) { [service] in
-            (service.atcStatus(for: entry), service.runnerStackInspection(for: entry))
+        let (latestATC, latestRunnerStack, latestSimBrief) = await runOffMain(priority: .utility) { [service] in
+            (
+                service.atcStatus(for: entry),
+                service.runnerStackInspection(for: entry),
+                service.simBriefExportPaths(for: entry)
+            )
         }
         if atcStatus != latestATC { atcStatus = latestATC }
         if !telemetryState.isRunning || telemetryState.simlinkAppInstalled != latestATC.telemetry.simlinkAppInstalled {
             telemetryState = latestATC.telemetry
         }
         if runnerStack != latestRunnerStack { runnerStack = latestRunnerStack }
+        if simBriefPaths != latestSimBrief { simBriefPaths = latestSimBrief }
+        yieldTelemetryToDaemonIfEnabled()
+    }
+
+    /// Lightweight off-main poll for volatile live states (BeyondATC/vPilot running, daemon liveness,
+    /// SimConnect TCP reachability) without re-parsing `UserCfg.opt` or scanning FSLTL/runner directories.
+    ///
+    /// Only the live fields are merged, and into whatever `atcStatus` holds once the poll returns:
+    /// an action or a full reload can finish while `pgrep` is still running, and writing the
+    /// snapshot taken before it back would undo what that action just showed.
+    func pollLiveATCStatus() async {
+        let snapshot = atcStatus
+        let live = await runOffMain(priority: .utility) { [service] in
+            service.liveATCState(for: snapshot)
+        }
+        let merged = atcStatus.applying(live)
+        if atcStatus != merged { atcStatus = merged }
+        yieldTelemetryToDaemonIfEnabled()
+    }
+
+    /// The daemon can be enabled outside this app (`athena-patch msfs telemetry daemon enable`).
+    /// Once it is, an in-app bridge would send every packet a second time, so it steps aside.
+    private func yieldTelemetryToDaemonIfEnabled() {
+        guard telemetryDaemonStatus.isEnabled, telemetryTask != nil else { return }
+        stopTelemetryBridge()
+        host?.setStatus("Stopped the in-app Telemetry Bridge: the background daemon is enabled and bridges telemetry itself.")
     }
 
     /// Fire-and-forget `reload`, for button actions and for use after an operation completes.
@@ -158,19 +238,19 @@ final class MSFS2024DetailViewModel {
         }
     }
 
-    /// One-button VATSIM Mode. What it changes, and how switching it off undoes that, is defined by
-    /// `MSFS2024Service.setVATSIMMode` so the CLI behaves identically.
+    /// One-button External ATC Mode (shared by BeyondATC and VATSIM). What it changes, and how switching
+    /// it off undoes that, is defined by `MSFS2024Service.setVATSIMMode` so the CLI behaves identically.
     func setVATSIMMode(enabled: Bool, for entry: LibraryEntry) async {
         await host?.perform { [self] in
             let change = try await runOffMain { [service] in try service.setVATSIMMode(enabled: enabled, for: entry) }
             updateATC(simConnect: change.simConnect, userCfg: change.userCfg)
             refreshATCStatus(for: entry)
             if enabled {
-                return "VATSIM Mode enabled: SimConnect TCP ON and simulated traffic OFF. Set Character Volume to 0% once in MSFS Sound settings."
+                return "External ATC Mode (BeyondATC / VATSIM) enabled: SimConnect TCP ON and simulated traffic OFF. Set Character Volume to 0% once in MSFS Sound settings."
             }
             return change.changedSimConnect
-                ? "VATSIM Mode off: simulated traffic re-enabled and SimConnect.xml restored."
-                : "VATSIM Mode off: simulated traffic re-enabled (SimConnect TCP kept ON as configured)."
+                ? "External ATC Mode off: simulated traffic re-enabled and SimConnect.xml restored."
+                : "External ATC Mode off: simulated traffic re-enabled (SimConnect TCP kept ON as configured)."
         }
     }
 
@@ -330,7 +410,7 @@ final class MSFS2024DetailViewModel {
     // MARK: - Telemetry & EFB Bridge
 
     func startTelemetryBridge(for entry: LibraryEntry) {
-        guard !telemetryState.isRunning else { return }
+        guard !telemetryState.isRunning, !telemetryDaemonStatus.isEnabled else { return }
         host?.setError(nil)
         telemetryTask = Task { [weak self, service] in
             do {
@@ -367,6 +447,40 @@ final class MSFS2024DetailViewModel {
             host?.setError(nil)
         } catch {
             host?.setError(error.localizedDescription)
+        }
+    }
+
+    /// Enables or disables the opt-in macOS LaunchAgent that automatically bridges telemetry
+    /// whenever MSFS 2024's SimConnect TCP port goes live.
+    func setTelemetryDaemon(enabled: Bool, for entry: LibraryEntry) async {
+        await host?.perform { [self] in
+            let result: FixOperationResult
+            if enabled {
+                result = try await service.enableTelemetryDaemon(for: entry)
+            } else {
+                result = try await service.disableTelemetryDaemon()
+            }
+            let updatedStatus = await runOffMain { [service] in service.telemetryDaemonStatus() }
+            updateATC(telemetryDaemon: updatedStatus)
+            refreshATCStatus(for: entry)
+            if !result.succeeded {
+                throw TelemetryDaemonError.failed(result.message)
+            }
+            // Only stop a running in-app bridge after the background daemon is confirmed enabled,
+            // so a failed enable never kills a working in-app telemetry session.
+            if enabled && telemetryTask != nil {
+                stopTelemetryBridge()
+            }
+            return result.message
+        }
+    }
+
+    private enum TelemetryDaemonError: LocalizedError {
+        case failed(String)
+        var errorDescription: String? {
+            switch self {
+            case .failed(let msg): return msg
+            }
         }
     }
 
