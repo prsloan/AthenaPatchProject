@@ -32,7 +32,7 @@ final class ForzaTechDetailViewModel {
             host?.setStatus(host?.copyText(Copy.forzatech.status.loadedStallLog(fileName: latest.lastPathComponent)))
             host?.setError(nil)
         } catch {
-            host?.setError(host?.copyText(Copy.forzatech.status.readError(
+            host?.setError(host?.copyText(Copy.common.error.readFailed(
                 fileName: latest.lastPathComponent,
                 reason: error.localizedDescription
             )))

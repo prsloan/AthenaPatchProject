@@ -38,9 +38,6 @@ extension Copy {
             public static func loadedStallLog(fileName: String) -> CopyText {
                 CopyText(key: "forzatech.status.loadedStallLog", english: "Loaded stall correlation log {fileName}.", args: ["fileName": fileName])
             }
-            public static func readError(fileName: String, reason: String) -> CopyText {
-                CopyText(key: "forzatech.status.readError", english: "Could not read {fileName}: {reason}", args: ["fileName": fileName, "reason": reason])
-            }
         }
     }
 }

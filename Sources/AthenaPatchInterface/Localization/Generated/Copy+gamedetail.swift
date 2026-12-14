@@ -203,5 +203,38 @@ extension Copy {
             public static let validatedHardware = CopyText(key: "gamedetail.info.validatedHardware", english: "Validated Hardware")
             public static let upstreamCredits = CopyText(key: "gamedetail.info.upstreamCredits", english: "Upstream Credits")
         }
+
+        public enum status {
+            public static func downloadingPatchFiles(title: String) -> CopyText {
+                CopyText(key: "gamedetail.status.downloadingPatchFiles", english: "Downloading the {title} patch files…", args: ["title": title])
+            }
+            public static func downloadingReleasePatch(title: String) -> CopyText {
+                CopyText(key: "gamedetail.status.downloadingReleasePatch", english: "Downloading canonical release patch for {title}…", args: ["title": title])
+            }
+            public static func profileReset(title: String, count: String) -> CopyText {
+                CopyText(key: "gamedetail.status.profileReset", english: "Reset {title} .env profile to standard defaults ({count} settings).", args: ["title": title, "count": count])
+            }
+            public static func profileOverridesCleared(title: String) -> CopyText {
+                CopyText(key: "gamedetail.status.profileOverridesCleared", english: "Cleared custom .env overrides for {title}.", args: ["title": title])
+            }
+            public static func profileValueUpdated(key: String, value: String) -> CopyText {
+                CopyText(key: "gamedetail.status.profileValueUpdated", english: "Updated {key}={value} (applies on next launch — no Steam restart needed).", args: ["key": key, "value": value])
+            }
+            public static func profileValueRemoved(key: String) -> CopyText {
+                CopyText(key: "gamedetail.status.profileValueRemoved", english: "Removed {key} from profile.", args: ["key": key])
+            }
+            public static func compatToolConfigured(title: String, targetTool: String) -> CopyText {
+                CopyText(key: "gamedetail.status.compatToolConfigured", english: "Configured Steam Compatibility Tool for {title} → {targetTool}.", args: ["title": title, "targetTool": targetTool])
+            }
+            public static func launchOptionsMigrated(count: String, keys: String) -> CopyText {
+                CopyText(key: "gamedetail.status.launchOptionsMigrated", english: "Migrated {count} setting(s) ({keys}) from Steam Launch Options into Athena .env.", args: ["count": count, "keys": keys])
+            }
+            public static func launchOptionsConfigured(title: String, line: String) -> CopyText {
+                CopyText(key: "gamedetail.status.launchOptionsConfigured", english: "Configured Steam Launch Options for {title} ({line}).", args: ["title": title, "line": line])
+            }
+            public static func noCrashReports(title: String) -> CopyText {
+                CopyText(key: "gamedetail.status.noCrashReports", english: "No crash reports found for {title} (clean sessions!).", args: ["title": title])
+            }
+        }
     }
 }

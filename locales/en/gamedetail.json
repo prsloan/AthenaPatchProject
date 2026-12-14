@@ -99,5 +99,16 @@
 
   "gamedetail.info.technicalDetails": "Technical Details",
   "gamedetail.info.validatedHardware": "Validated Hardware",
-  "gamedetail.info.upstreamCredits": "Upstream Credits"
+  "gamedetail.info.upstreamCredits": "Upstream Credits",
+
+  "gamedetail.status.downloadingPatchFiles": "Downloading the {title} patch files…",
+  "gamedetail.status.downloadingReleasePatch": "Downloading canonical release patch for {title}…",
+  "gamedetail.status.profileReset": "Reset {title} .env profile to standard defaults ({count} settings).",
+  "gamedetail.status.profileOverridesCleared": "Cleared custom .env overrides for {title}.",
+  "gamedetail.status.profileValueUpdated": "Updated {key}={value} (applies on next launch — no Steam restart needed).",
+  "gamedetail.status.profileValueRemoved": "Removed {key} from profile.",
+  "gamedetail.status.compatToolConfigured": "Configured Steam Compatibility Tool for {title} → {targetTool}.",
+  "gamedetail.status.launchOptionsMigrated": "Migrated {count} setting(s) ({keys}) from Steam Launch Options into Athena .env.",
+  "gamedetail.status.launchOptionsConfigured": "Configured Steam Launch Options for {title} ({line}).",
+  "gamedetail.status.noCrashReports": "No crash reports found for {title} (clean sessions!)."
 }

@@ -50,5 +50,11 @@ extension Copy {
             public static let testing = CopyText(key: "common.supportTier.testing", english: "Testing")
             public static let experimental = CopyText(key: "common.supportTier.experimental", english: "Experimental")
         }
+
+        public enum error {
+            public static func readFailed(fileName: String, reason: String) -> CopyText {
+                CopyText(key: "common.error.readFailed", english: "Could not read {fileName}: {reason}", args: ["fileName": fileName, "reason": reason])
+            }
+        }
     }
 }

@@ -232,5 +232,44 @@
   "msfs2024.runnerDiagnostics.devSwitches.verboseMVKLog": "Verbose MVK Log",
   "msfs2024.runnerDiagnostics.button.readWineLog": "Read Latest Wine Log",
   "msfs2024.runnerDiagnostics.button.revealMVKCache": "Reveal MVK Cache",
-  "msfs2024.runnerDiagnostics.logSummary.title": "NotProton / MoltenVK Telemetry"
+  "msfs2024.runnerDiagnostics.logSummary.title": "NotProton / MoltenVK Telemetry",
+
+  "msfs2024.status.graphics.presetApplied": "Applied {preset} preset to UserCfg.opt (original preserved at UserCfg.opt.athena-backup; Preset={currentPreset}).",
+  "msfs2024.status.graphics.backupRestored": "Restored your original UserCfg.opt settings.",
+  "msfs2024.status.flightMode.diagnostic": "Enabled MSFS 2024 Diagnostic Counters (Metal HUD + 1s FPS/Memory + Fault stats).",
+  "msfs2024.status.flightMode.clean": "Switched MSFS 2024 to Clean Flying Mode (diagnostic HUD & counters off).",
+  "msfs2024.status.log.notFound": "No notproton-wine.log found yet at {path}.",
+  "msfs2024.status.log.analyzed": "Analyzed {fileName}.",
+
+  "msfs2024.status.simConnect.disabled": "Disabled Athena SimConnect.xml configuration.",
+  "msfs2024.status.simConnect.enabledLocal": "Enabled MSFS 2024 SimConnect TCP (127.0.0.1:{port}). Restart MSFS 2024 if it was already running.",
+  "msfs2024.status.simConnect.enabledLAN": "Enabled MSFS 2024 SimConnect TCP (127.0.0.1 + LAN 0.0.0.0:{port}). Restart MSFS 2024 if it was already running.",
+  "msfs2024.status.traffic.enabled": "Enabled MSFS 2024 simulated air & parked traffic in UserCfg.opt.",
+  "msfs2024.status.traffic.disabled": "Disabled MSFS 2024 simulated air & parked traffic in UserCfg.opt (recommended for VATSIM).",
+  "msfs2024.status.externalATC.enabled": "External ATC Mode (BeyondATC / VATSIM) enabled: SimConnect TCP ON and simulated traffic OFF. Set Character Volume to 0% once in MSFS Sound settings.",
+  "msfs2024.status.externalATC.disabledSimConnectRestored": "External ATC Mode off: simulated traffic re-enabled and SimConnect.xml restored.",
+  "msfs2024.status.externalATC.disabledSimConnectKept": "External ATC Mode off: simulated traffic re-enabled (SimConnect TCP kept ON as configured).",
+
+  "msfs2024.status.vPilot.preparing": "Preparing vPilot installation...",
+  "msfs2024.status.vPilot.installed": "Installed vPilot {version} with Audio for VATSIM resampler proxy.",
+  "msfs2024.status.vPilot.launched": "Launched vPilot (VATSIM). Connect after loading into your aircraft in MSFS 2024.",
+  "msfs2024.status.vPilot.stopped": "Stopped vPilot cleanly.",
+
+  "msfs2024.status.fsltl.checkingRelease": "Checking the latest FSLTL Base Models release...",
+  "msfs2024.status.fsltl.cancelling": "Cancelling...",
+  "msfs2024.status.fsltl.installed": "Installed FSLTL Traffic Base Models {version} into MSFS 2024 Community folder.",
+  "msfs2024.status.fsltl.alreadyUpToDate": "FSLTL Traffic Base Models {version} is installed and is the latest release. Nothing was downloaded.",
+  "msfs2024.status.fsltl.cancelled": "Cancelled the FSLTL Base Models install. The MSFS 2024 Community folder was left as it was.",
+  "msfs2024.status.fsltl.removed": "Removed FSLTL Traffic Base Models from MSFS 2024 Community folder.",
+
+  "msfs2024.status.beyondATC.preparing": "Preparing BeyondATC installation...",
+  "msfs2024.status.beyondATC.installed": "Installed BeyondATC in an isolated Rosetta 2 Wine prefix with SimConnect TCP wired.",
+  "msfs2024.status.beyondATC.toolbarInstalled": "Installed BeyondATC Toolbar into MSFS 2024 Community folder.",
+  "msfs2024.status.beyondATC.toolbarInstalledVersion": "Installed BeyondATC Toolbar v{version} into MSFS 2024 Community folder.",
+  "msfs2024.status.beyondATC.launched": "Launched BeyondATC (-force-d3d11). Start a flight in MSFS 2024 and click Fly in BeyondATC.",
+  "msfs2024.status.beyondATC.stopped": "Stopped BeyondATC cleanly.",
+
+  "msfs2024.status.telemetry.yieldedToDaemon": "Stopped the in-app Telemetry Bridge: the background daemon is enabled and bridges telemetry itself.",
+  "msfs2024.status.telemetry.started": "Started MSFS 2024 Telemetry & EFB Bridge (native Simlink + LAN EFB UDP).",
+  "msfs2024.status.telemetry.stopped": "Stopped MSFS 2024 Telemetry & EFB Bridge."
 }

@@ -13,6 +13,5 @@
   "forzatech.metric.msValue": "{ms} ms",
 
   "forzatech.status.noStallLogs": "No stall probe logs found for {title}. Enable Stall Correlation Probe (MGF_FH6_STALL_LOG=1) and run a session first.",
-  "forzatech.status.loadedStallLog": "Loaded stall correlation log {fileName}.",
-  "forzatech.status.readError": "Could not read {fileName}: {reason}"
+  "forzatech.status.loadedStallLog": "Loaded stall correlation log {fileName}."
 }

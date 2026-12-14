@@ -93,7 +93,7 @@ extension Copy {
                     CopyText(key: "app.diagnostics.updates.updateToVersion", english: "Update to v{version}", args: ["version": version])
                 }
                 public static let backgroundTitle = CopyText(key: "app.diagnostics.updates.backgroundTitle", english: "Daily Background Update Checker (launchd)")
-                public static let backgroundDescription = CopyText(key: "app.diagnostics.updates.backgroundDescription", english: "Runs headless `athena-patch check-updates --json` daily with zero GUI memory footprint when closed.")
+                public static let backgroundDescription = CopyText(key: "app.diagnostics.updates.backgroundDescription", english: "Runs headless athena-patch check-updates --json daily with zero GUI memory footprint when closed.")
                 public static func appAvailable(currentVersion: String, latestVersion: String, releaseTag: String) -> CopyText {
                     CopyText(key: "app.diagnostics.updates.appAvailable", english: "App update available: v{currentVersion} → v{latestVersion} ({releaseTag})", args: ["currentVersion": currentVersion, "latestVersion": latestVersion, "releaseTag": releaseTag])
                 }
@@ -119,6 +119,77 @@ extension Copy {
                 public static let alertTitle = CopyText(key: "app.diagnostics.rollback.alertTitle", english: "Revert Athena-Managed Patches?")
                 public static let alertConfirm = CopyText(key: "app.diagnostics.rollback.alertConfirm", english: "Revert Managed Patches")
                 public static let alertMessage = CopyText(key: "app.diagnostics.rollback.alertMessage", english: "This removes game payloads and .env profiles applied by Athena Patch Interface. Patches installed by third-party tools (such as MacGameFix) are not modified.")
+            }
+        }
+
+        public enum startup {
+            public static func copyCatalogFailed(path: String, reason: String) -> CopyText {
+                CopyText(key: "app.startup.copyCatalogFailed", english: "Could not load the copy catalog from {path}, so the built-in English text is shown. {reason}", args: ["path": path, "reason": reason])
+            }
+            public static func manifestsFailed(count: String, path: String, detail: String) -> CopyText {
+                CopyText(key: "app.startup.manifestsFailed", english: "Could not load {count} game manifest(s) from {path}. {detail}", args: ["count": count, "path": path, "detail": detail])
+            }
+        }
+
+        public enum status {
+            public static func appUpdated(clientName: String, version: String) -> CopyText {
+                CopyText(key: "app.status.appUpdated", english: "{clientName} was updated to v{version}.", args: ["clientName": clientName, "version": version])
+            }
+            public static func appUpdateAvailable(clientName: String, latestVersion: String, currentVersion: String) -> CopyText {
+                CopyText(key: "app.status.appUpdateAvailable", english: "{clientName} v{latestVersion} is available (running v{currentVersion}).", args: ["clientName": clientName, "latestVersion": latestVersion, "currentVersion": currentVersion])
+            }
+            public static func upToDate(clientName: String, version: String, releaseTag: String) -> CopyText {
+                CopyText(key: "app.status.upToDate", english: "{clientName} v{version} is up to date ({releaseTag}).", args: ["clientName": clientName, "version": version, "releaseTag": releaseTag])
+            }
+            public static func upToDateWithPatchUpdates(clientName: String, releaseTag: String, count: String) -> CopyText {
+                CopyText(key: "app.status.upToDateWithPatchUpdates", english: "{clientName} is up to date ({releaseTag}); {count} optional game/hook patch update(s) available.", args: ["clientName": clientName, "releaseTag": releaseTag, "count": count])
+            }
+            public static func preparingAppUpdate(clientName: String, version: String) -> CopyText {
+                CopyText(key: "app.status.preparingAppUpdate", english: "Preparing {clientName} v{version}…", args: ["clientName": clientName, "version": version])
+            }
+            public static let hookInstalling = CopyText(key: "app.status.hookInstalling", english: "Installing the Athena runtime hook…")
+            public static let hookDownloadingAndInstalling = CopyText(key: "app.status.hookDownloadingAndInstalling", english: "Downloading and installing the Athena runtime hook…")
+            public static let hookDownloading = CopyText(key: "app.status.hookDownloading", english: "Downloading the Athena runtime hook…")
+            public static let hookDownloadingForUpdate = CopyText(key: "app.status.hookDownloadingForUpdate", english: "Downloading the Athena hook…")
+            public static func payloadSyncComplete(downloaded: String, upToDate: String) -> CopyText {
+                CopyText(key: "app.status.payloadSyncComplete", english: "Payload sync complete: {downloaded} downloaded, {upToDate} already cached.", args: ["downloaded": downloaded, "upToDate": upToDate])
+            }
+            public static func payloadSyncCompleteWithMissing(downloaded: String, upToDate: String, missing: String) -> CopyText {
+                CopyText(key: "app.status.payloadSyncCompleteWithMissing", english: "Payload sync complete: {downloaded} downloaded, {upToDate} already cached, {missing} not in release index.", args: ["downloaded": downloaded, "upToDate": upToDate, "missing": missing])
+            }
+            public static func copiedToClipboard(label: String) -> CopyText {
+                CopyText(key: "app.status.copiedToClipboard", english: "Copied {label} to clipboard.", args: ["label": label])
+            }
+        }
+
+        public enum failure {
+            public static func libraryScan(reason: String) -> CopyText {
+                CopyText(key: "app.failure.libraryScan", english: "Failed to scan Steam library: {reason}", args: ["reason": reason])
+            }
+            public static func releasePatchUpdate(reason: String) -> CopyText {
+                CopyText(key: "app.failure.releasePatchUpdate", english: "Release patch update failed: {reason}", args: ["reason": reason])
+            }
+            public static func payloadDownload(reason: String) -> CopyText {
+                CopyText(key: "app.failure.payloadDownload", english: "Payload download failed: {reason}", args: ["reason": reason])
+            }
+            public static func updateCheck(reason: String) -> CopyText {
+                CopyText(key: "app.failure.updateCheck", english: "Update check failed: {reason}", args: ["reason": reason])
+            }
+            public static func appUpdate(reason: String) -> CopyText {
+                CopyText(key: "app.failure.appUpdate", english: "App update failed: {reason}", args: ["reason": reason])
+            }
+            public static func appUpdateIncomplete(targetVersion: String, reason: String, logFilePath: String) -> CopyText {
+                CopyText(key: "app.failure.appUpdateIncomplete", english: "The update to v{targetVersion} did not complete. {reason} Details are in {logFilePath}.", args: ["targetVersion": targetVersion, "reason": reason, "logFilePath": logFilePath])
+            }
+            public static func relaunch(reason: String) -> CopyText {
+                CopyText(key: "app.failure.relaunch", english: "Relaunch failed: {reason}", args: ["reason": reason])
+            }
+            public static let relaunchBundleNotFound = CopyText(key: "app.failure.relaunchBundleNotFound", english: "Could not locate the running app bundle to relaunch.")
+            public static func cleanup(reason: String) -> CopyText {
+                CopyText(key: "app.failure.cleanup", english: "Cleanup failed: {reason}", args: ["reason": reason])
+            }
+            public static func hookAutoInstall(reason: String) -> CopyText {
+                CopyText(key: "app.failure.hookAutoInstall", english: "Could not automatically install the Athena runtime hook: {reason} You can retry in System Readiness or when applying a patch.", args: ["reason": reason])
             }
         }
     }

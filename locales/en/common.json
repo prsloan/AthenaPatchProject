@@ -36,5 +36,7 @@
   "common.supportTier.verified": "Verified",
   "common.supportTier.playable": "Playable",
   "common.supportTier.testing": "Testing",
-  "common.supportTier.experimental": "Experimental"
+  "common.supportTier.experimental": "Experimental",
+
+  "common.error.readFailed": "Could not read {fileName}: {reason}"
 }

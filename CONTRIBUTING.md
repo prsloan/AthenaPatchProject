@@ -42,7 +42,7 @@ hotfix/*  ───────────────────────�
 
 ## UI Copy & Localization (`locales/en/*.json`)
 
-Do not hardcode user-facing English prose directly inside SwiftUI views in `Sources/AthenaPatchClient/` (the only exception is `#if DEBUG`-only developer tooling such as `DevScenarioManager.swift`). Instead, keep all client copy in `locales/en/*.json`:
+Do not hardcode user-facing English prose directly inside SwiftUI views or view models in `Sources/AthenaPatchClient/` (the only exception is `#if DEBUG`-only developer tooling such as `DevScenarioManager.swift`). Instead, keep all client copy in `locales/en/*.json`:
 
 ### Where prose belongs
 
@@ -50,8 +50,8 @@ Do not hardcode user-facing English prose directly inside SwiftUI views in `Sour
 | --- | --- |
 | Per-game catalog metadata (`summary`, `technicalSummary`, `tips`, `credits`) | `games/<game-id>.json` |
 | Reusable buttons, status badges, and labels (`Cancel`, `Dismiss`, `Open Folder`, `Installed`, `Patched`, support tiers, etc.) | `locales/en/common.json` (`Copy.common.*`) |
-| App chrome, menus, sidebar, update banners/dialogs, and System Readiness / Diagnostics | `locales/en/app.json` (`Copy.app.*`) |
-| Shared per-game detail cards (`GameHeroCard`, Steam config, payloads, `.env` editor, crash diagnostics, tips/info headers) | `locales/en/gamedetail.json` (`Copy.gamedetail.*`) |
+| App chrome, menus, sidebar, update banners/dialogs, System Readiness / Diagnostics, and app-wide status and failure banners (`app.status.*`, `app.failure.*`) | `locales/en/app.json` (`Copy.app.*`) |
+| Shared per-game detail cards (`GameHeroCard`, Steam config, payloads, `.env` editor, crash diagnostics, tips/info headers) and their status banners (`gamedetail.status.*`) | `locales/en/gamedetail.json` (`Copy.gamedetail.*`) |
 | Custom per-game or per-engine UI extension cards | `locales/en/<namespace>.json` (e.g., `msfs2024.json`, `forzatech.json`) |
 
 ### Rules when adding a game or UI extension
@@ -83,7 +83,8 @@ Do not hardcode user-facing English prose directly inside SwiftUI views in `Sour
    - Keys must have at least two dot-separated ASCII identifier segments (each starting with a letter) and match their file's `<namespace>.` prefix.
    - No duplicate keys (within or across files), no empty values, and no prefix/leaf collisions (for example you cannot have both `mygame.card` and `mygame.card.title`).
    - Named placeholders use `{placeholderName}` (ASCII identifier) and become labelled Swift parameters in order of first appearance. Avoid Swift-reserved names (`self`, `Self`, `Type`, `Protocol`, `init`, `Any`) in both key segments and placeholders.
-   - All strings are rendered verbatim (`Text(String)`), not as Markdown.
+   - All strings are rendered verbatim (`Text(String)`), not as Markdown, so backticks and `**` would show up literally.
+   - Write each variant of a message as its own full sentence (for example `payloadSyncComplete` and `payloadSyncCompleteWithMissing`) rather than gluing optional fragments together in Swift.
 
 ### Fast copy-editing loop
 

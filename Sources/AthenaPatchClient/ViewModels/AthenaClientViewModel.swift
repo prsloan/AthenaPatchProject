@@ -205,9 +205,14 @@ final class AthenaClientViewModel: GameExtensionHost {
     convenience init() {
         let locations = AthenaLocations.resolve()
         let loaded = GameCatalog.loadSkippingInvalid(from: locations.gamesDirectory)
+        let services = AthenaServices(locations: locations, catalog: loaded.catalog)
         self.init(
-            services: AthenaServices(locations: locations, catalog: loaded.catalog),
-            startupIssue: Self.describe(loaded.issues, gamesDirectory: locations.gamesDirectory)
+            services: services,
+            startupIssue: Self.describe(
+                loaded.issues,
+                gamesDirectory: locations.gamesDirectory,
+                copy: services.copyCatalog
+            )
         )
     }
 
@@ -215,14 +220,21 @@ final class AthenaClientViewModel: GameExtensionHost {
     /// person who edited it needs to know their change was not picked up.
     private static func describeCopyFailure(_ services: AthenaServices) -> String? {
         guard let reason = services.copyCatalog.loadFailure else { return nil }
-        return "Could not load the copy catalog from \(services.locations.localesDirectory.path), "
-            + "so the built-in English text is shown. \(reason)"
+        // The catalog failed to load, so this renders from the English compiled into the key.
+        return services.copyCatalog.text(Copy.app.startup.copyCatalogFailed(
+            path: services.locations.localesDirectory.path,
+            reason: reason
+        ))
     }
 
-    private static func describe(_ issues: [CatalogLoadIssue], gamesDirectory: URL) -> String? {
+    private static func describe(_ issues: [CatalogLoadIssue], gamesDirectory: URL, copy: CopyCatalog) -> String? {
         guard !issues.isEmpty else { return nil }
         let detail = issues.map { "\($0.fileName): \($0.reason)" }.joined(separator: " · ")
-        return "Could not load \(issues.count) game manifest(s) from \(gamesDirectory.path). \(detail)"
+        return copy.text(Copy.app.startup.manifestsFailed(
+            count: String(issues.count),
+            path: gamesDirectory.path,
+            detail: detail
+        ))
     }
 
     // MARK: - Derived state
@@ -301,11 +313,15 @@ final class AthenaClientViewModel: GameExtensionHost {
         switch outcome {
         case .succeeded(let version):
             if statusBanner == nil, warningBanner == nil, lastError == nil {
-                statusBanner = "\(AthenaIdentity.clientName) was updated to v\(version)."
+                statusBanner = copyText(Copy.app.status.appUpdated(clientName: AthenaIdentity.clientName, version: version))
             }
         case .failed(let targetVersion, _, let reason, let logFilePath):
             statusBanner = nil
-            warningBanner = "The update to v\(targetVersion) did not complete. \(reason) Details are in \(logFilePath)."
+            warningBanner = copyText(Copy.app.failure.appUpdateIncomplete(
+                targetVersion: targetVersion,
+                reason: reason,
+                logFilePath: logFilePath
+            ))
         case nil:
             break
         }
@@ -325,9 +341,9 @@ final class AthenaClientViewModel: GameExtensionHost {
     /// that is already installed is left alone; System Readiness offers its update.
     private func ensureHookInstalledOnLaunch() async {
         guard hookStatus.needsFirstInstall else { return }
-        let progress = services.hookManager.needsSourceDownload
-            ? "Downloading and installing the Athena runtime hook…"
-            : "Installing the Athena runtime hook…"
+        let progress = copyText(services.hookManager.needsSourceDownload
+            ? Copy.app.status.hookDownloadingAndInstalling
+            : Copy.app.status.hookInstalling)
         busyCount += 1
         defer { busyCount -= 1 }
         do {
@@ -344,7 +360,7 @@ final class AthenaClientViewModel: GameExtensionHost {
                 warningBanner = result?.message
             }
         } catch {
-            warningBanner = "Could not automatically install the Athena runtime hook: \(error.localizedDescription) You can retry in System Readiness or when applying a patch."
+            warningBanner = copyText(Copy.app.failure.hookAutoInstall(reason: error.localizedDescription))
         }
     }
 
@@ -359,7 +375,7 @@ final class AthenaClientViewModel: GameExtensionHost {
             }
             lastError = nil
         } catch {
-            lastError = "Failed to scan Steam library: \(error.localizedDescription)"
+            lastError = copyText(Copy.app.failure.libraryScan(reason: error.localizedDescription))
         }
         // Anything that refreshes the library may also have changed Steam's config or the deployed
         // payloads, which the entry itself does not reflect. Refresh the selected game first, then
@@ -451,8 +467,12 @@ final class AthenaClientViewModel: GameExtensionHost {
 
     /// Runs one user-initiated operation with the busy indicator on.
     /// A returned message replaces the status banner and clears the error banner. A thrown error
-    /// goes to the error banner, optionally prefixed with what was being attempted.
-    private func run(failurePrefix: String? = nil, _ operation: @MainActor () async throws -> String?) async {
+    /// goes to the error banner, optionally wrapped by `failure` to say what was being attempted
+    /// (pass a generated key that takes the reason, such as `Copy.app.failure.payloadDownload`).
+    private func run(
+        failure: ((String) -> CopyText)? = nil,
+        _ operation: @MainActor () async throws -> String?
+    ) async {
         busyCount += 1
         defer { busyCount -= 1 }
         do {
@@ -462,7 +482,8 @@ final class AthenaClientViewModel: GameExtensionHost {
                 lastError = nil
             }
         } catch {
-            lastError = failurePrefix.map { "\($0): \(error.localizedDescription)" } ?? error.localizedDescription
+            let reason = error.localizedDescription
+            lastError = failure.map { copyText($0(reason)) } ?? reason
         }
     }
 
@@ -506,9 +527,9 @@ final class AthenaClientViewModel: GameExtensionHost {
                 && entry.manifest.reliesOnNotProtonPlugins
                 && services.hookManager.needsSourceDownload
             let progress: String? = if missingPayloads {
-                "Downloading the \(entry.manifest.title) patch files…"
+                copyText(Copy.gamedetail.status.downloadingPatchFiles(title: entry.manifest.title))
             } else if missingHook {
-                "Downloading the Athena runtime hook…"
+                copyText(Copy.app.status.hookDownloading)
             } else {
                 nil
             }
@@ -527,8 +548,8 @@ final class AthenaClientViewModel: GameExtensionHost {
     /// verified cache (bypassing any local developer build in `runtime/build/`), then re-checks
     /// updates quietly so sidebar and System Readiness clear immediately.
     func applyReleasePayloads(for entry: LibraryEntry, resetProfileToDefaults: Bool = false) async {
-        await run(failurePrefix: "Release patch update failed") { [self] in
-            try await showingProgress("Downloading canonical release patch for \(entry.manifest.title)…") {
+        await run(failure: Copy.app.failure.releasePatchUpdate) { [self] in
+            try await showingProgress(copyText(Copy.gamedetail.status.downloadingReleasePatch(title: entry.manifest.title))) {
                 let result = try await services.applyReleasePayloads(
                     for: entry,
                     resetProfileToDefaults: resetProfileToDefaults
@@ -545,7 +566,7 @@ final class AthenaClientViewModel: GameExtensionHost {
     func finishSetup(for entry: LibraryEntry) async {
         await run { [self] in
             let progress = entry.manifest.reliesOnNotProtonPlugins && services.hookManager.needsSourceDownload
-                ? "Downloading the Athena runtime hook…"
+                ? copyText(Copy.app.status.hookDownloading)
                 : nil
             return try await showingProgress(progress) {
                 try await present(await services.finishSetup(for: entry))
@@ -571,9 +592,12 @@ final class AthenaClientViewModel: GameExtensionHost {
             let updated = try await runOffMain { [services] in try services.engine.resetProfileToDefaults(for: entry) }
             await refreshLibrary()
             if let updated {
-                return "Reset \(entry.manifest.title) .env profile to standard defaults (\(updated.values.count) settings)."
+                return copyText(Copy.gamedetail.status.profileReset(
+                    title: entry.manifest.title,
+                    count: String(updated.values.count)
+                ))
             }
-            return "Cleared custom .env overrides for \(entry.manifest.title)."
+            return copyText(Copy.gamedetail.status.profileOverridesCleared(title: entry.manifest.title))
         }
     }
 
@@ -598,8 +622,8 @@ final class AthenaClientViewModel: GameExtensionHost {
     func setProfileValue(_ value: String?, forKey key: String, appId: UInt32) async {
         do {
             _ = try await runOffMain { [services] in try services.engine.setProfileValue(value, forKey: key, appId: appId) }
-            statusBanner = value.map { "Updated \(key)=\($0) (applies on next launch — no Steam restart needed)." }
-                ?? "Removed \(key) from profile."
+            statusBanner = copyText(value.map { Copy.gamedetail.status.profileValueUpdated(key: key, value: $0) }
+                ?? Copy.gamedetail.status.profileValueRemoved(key: key))
             lastError = nil
             await refreshLibrary()
         } catch {
@@ -610,7 +634,7 @@ final class AthenaClientViewModel: GameExtensionHost {
     // MARK: - Payloads, updates and the runtime hook
 
     func fetchPayloads(for entry: LibraryEntry? = nil) async {
-        await run(failurePrefix: "Payload download failed") { [self] in
+        await run(failure: Copy.app.failure.payloadDownload) { [self] in
             let results: [PayloadSyncItem]
             if let entry {
                 results = try await services.payloadRepository.syncManifestPayloads(for: entry.manifest)
@@ -622,7 +646,13 @@ final class AthenaClientViewModel: GameExtensionHost {
             let downloaded = results.filter { $0.action == .downloaded }.count
             let upToDate = results.filter { $0.action == .alreadyUpToDate }.count
             let missing = results.filter { $0.action == .missingFromIndex }.count
-            return "Payload sync complete: \(downloaded) downloaded, \(upToDate) already cached\(missing > 0 ? ", \(missing) not in release index" : "")."
+            return copyText(missing > 0
+                ? Copy.app.status.payloadSyncCompleteWithMissing(
+                    downloaded: String(downloaded),
+                    upToDate: String(upToDate),
+                    missing: String(missing)
+                )
+                : Copy.app.status.payloadSyncComplete(downloaded: String(downloaded), upToDate: String(upToDate)))
         }
     }
 
@@ -645,22 +675,33 @@ final class AthenaClientViewModel: GameExtensionHost {
                 if presentDialog {
                     updateCheckDialog = .appUpdateAvailable(appUpdate)
                 }
-                statusBanner = "\(AthenaIdentity.clientName) v\(appUpdate.latestVersion) is available (running v\(appUpdate.currentVersion))."
+                statusBanner = copyText(Copy.app.status.appUpdateAvailable(
+                    clientName: AthenaIdentity.clientName,
+                    latestVersion: appUpdate.latestVersion,
+                    currentVersion: appUpdate.currentVersion
+                ))
                 warningBanner = nil
                 lastError = nil
             } else {
                 if presentDialog {
                     updateCheckDialog = .upToDate(version: AthenaIdentity.version, releaseTag: report.releaseTag)
                 }
-                statusBanner = report.updates.isEmpty
-                    ? "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is up to date (\(report.releaseTag))."
-                    : "\(AthenaIdentity.clientName) is up to date (\(report.releaseTag)); \(report.updates.count) optional game/hook patch update(s) available."
+                statusBanner = copyText(report.updates.isEmpty
+                    ? Copy.app.status.upToDate(
+                        clientName: AthenaIdentity.clientName,
+                        version: AthenaIdentity.version,
+                        releaseTag: report.releaseTag
+                    )
+                    : Copy.app.status.upToDateWithPatchUpdates(
+                        clientName: AthenaIdentity.clientName,
+                        releaseTag: report.releaseTag,
+                        count: String(report.updates.count)
+                    ))
                 warningBanner = nil
                 lastError = nil
             }
         } catch {
-            let message = "Update check failed: \(error.localizedDescription)"
-            lastError = message
+            lastError = copyText(Copy.app.failure.updateCheck(reason: error.localizedDescription))
             if presentDialog {
                 updateCheckDialog = .failed(error.localizedDescription)
             }
@@ -668,8 +709,11 @@ final class AthenaClientViewModel: GameExtensionHost {
     }
 
     func installAppUpdate(_ update: AvailableAppUpdate) async {
-        await run(failurePrefix: "App update failed") { [self] in
-            try await showingProgress("Preparing \(AthenaIdentity.clientName) v\(update.latestVersion)…") {
+        await run(failure: Copy.app.failure.appUpdate) { [self] in
+            try await showingProgress(copyText(Copy.app.status.preparingAppUpdate(
+                clientName: AthenaIdentity.clientName,
+                version: update.latestVersion
+            ))) {
                 let currentInstall = await runOffMain { [services] in services.appInspector.inspect() }
                 installationReport = currentInstall
                 let plan = try await services.appSelfUpdater.scheduleUpdate(to: update, inspection: currentInstall)
@@ -684,11 +728,11 @@ final class AthenaClientViewModel: GameExtensionHost {
     }
 
     func relaunchForDiskUpdate() async {
-        await run(failurePrefix: "Relaunch failed") { [self] in
+        await run(failure: Copy.app.failure.relaunch) { [self] in
             let currentInstall = await runOffMain { [services] in services.appInspector.inspect() }
             installationReport = currentInstall
             guard let appPath = currentInstall.runningBundlePath else {
-                throw OperationFailure(message: "Could not locate the running app bundle to relaunch.")
+                throw OperationFailure(message: copyText(Copy.app.failure.relaunchBundleNotFound))
             }
             let targetVer = currentInstall.diskVersionAtRunningBundle ?? currentInstall.runningVersion
             let plan = try await runOffMain { [services] in
@@ -702,7 +746,7 @@ final class AthenaClientViewModel: GameExtensionHost {
     }
 
     func cleanupDuplicateBundle(_ bundle: DiscoveredAppBundle) async {
-        await run(failurePrefix: "Cleanup failed") { [self] in
+        await run(failure: Copy.app.failure.cleanup) { [self] in
             let result = try await services.appSelfUpdater.cleanupDuplicateBundle(bundle)
             await refreshReadiness()
             return try result.successMessage()
@@ -730,7 +774,9 @@ final class AthenaClientViewModel: GameExtensionHost {
                 shouldRefresh = hasRemoteHookUpdate || preferReleaseOverLocalBuild
             }
             return try await showingProgress(
-                (services.hookManager.needsSourceDownload || shouldRefresh) ? "Downloading the Athena hook…" : nil
+                (services.hookManager.needsSourceDownload || shouldRefresh)
+                    ? copyText(Copy.app.status.hookDownloadingForUpdate)
+                    : nil
             ) {
                 let result = try await services.installOrUpdateHook(
                     refreshFromRelease: shouldRefresh,
@@ -760,7 +806,10 @@ final class AthenaClientViewModel: GameExtensionHost {
             let status = try await runOffMain { [services] in try services.applyRecommendedCompatTool(for: entry.manifest) }
             guard case .mismatch(_, _, let targetTool, _, _) = status else { return nil }
             await refreshLibrary()
-            return "Configured Steam Compatibility Tool for \(entry.manifest.title) → \(targetTool)."
+            return copyText(Copy.gamedetail.status.compatToolConfigured(
+                title: entry.manifest.title,
+                targetTool: targetTool
+            ))
         }
     }
 
@@ -768,7 +817,10 @@ final class AthenaClientViewModel: GameExtensionHost {
         await run { [self] in
             let result = try await runOffMain { [services] in try services.migrateLaunchOptions(for: entry) }
             await refreshLibrary()
-            return "Migrated \(result.importedKeys.count) setting(s) (\(result.importedKeys.joined(separator: ", "))) from Steam Launch Options into Athena .env."
+            return copyText(Copy.gamedetail.status.launchOptionsMigrated(
+                count: String(result.importedKeys.count),
+                keys: result.importedKeys.joined(separator: ", ")
+            ))
         }
     }
 
@@ -778,7 +830,7 @@ final class AthenaClientViewModel: GameExtensionHost {
                 try services.applyMinimalLaunchOptions(for: entry.manifest)
             }
             await refreshLibrary()
-            return "Configured Steam Launch Options for \(entry.manifest.title) (\(line))."
+            return copyText(Copy.gamedetail.status.launchOptionsConfigured(title: entry.manifest.title, line: line))
         }
     }
 
@@ -792,14 +844,17 @@ final class AthenaClientViewModel: GameExtensionHost {
             crashResultsByGame[entry.id] = GameCrashResult(sourcePath: url.path, diagnosis: diagnosis)
             lastError = nil
         } catch {
-            lastError = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
+            lastError = copyText(Copy.common.error.readFailed(
+                fileName: url.lastPathComponent,
+                reason: error.localizedDescription
+            ))
         }
     }
 
     func scanLatestCrash(for entry: LibraryEntry) async {
         let latest = await runOffMain { [services] in services.engine.diagnostics.findLatestCrashReport(for: entry) }
         guard let latest else {
-            statusBanner = "No crash reports found for \(entry.manifest.title) (clean sessions!)."
+            statusBanner = copyText(Copy.gamedetail.status.noCrashReports(title: entry.manifest.title))
             return
         }
         await inspectCrashFile(at: latest, for: entry)
@@ -810,7 +865,7 @@ final class AthenaClientViewModel: GameExtensionHost {
     func copyToClipboard(_ text: String, label: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
-        statusBanner = "Copied \(label) to clipboard."
+        statusBanner = copyText(Copy.app.status.copiedToClipboard(label: label))
     }
 
     func scrollToSection(_ sectionId: String) {

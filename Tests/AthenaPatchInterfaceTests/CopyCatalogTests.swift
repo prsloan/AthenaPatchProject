@@ -49,6 +49,45 @@ final class CopyCatalogTests: XCTestCase {
         XCTAssertEqual(catalog.text(cache), "3 active / 7 saved")
     }
 
+    /// These banners used to be glued together in Swift from optional fragments and a failure
+    /// prefix. Each variant is now its own catalog entry and must read exactly as it did.
+    func testStatusAndFailureVariantsReadAsTheAssembledMessagesDid() throws {
+        let catalog = try CopyCatalog.load(from: AthenaLocations.resolve().localesDirectory)
+
+        XCTAssertEqual(
+            catalog.text(Copy.app.status.payloadSyncComplete(downloaded: "1", upToDate: "2")),
+            "Payload sync complete: 1 downloaded, 2 already cached."
+        )
+        XCTAssertEqual(
+            catalog.text(Copy.app.status.payloadSyncCompleteWithMissing(downloaded: "1", upToDate: "2", missing: "3")),
+            "Payload sync complete: 1 downloaded, 2 already cached, 3 not in release index."
+        )
+        XCTAssertEqual(
+            catalog.text(Copy.msfs2024.status.simConnect.enabledLocal(port: "500")),
+            "Enabled MSFS 2024 SimConnect TCP (127.0.0.1:500). Restart MSFS 2024 if it was already running."
+        )
+        XCTAssertEqual(
+            catalog.text(Copy.msfs2024.status.simConnect.enabledLAN(port: "500")),
+            "Enabled MSFS 2024 SimConnect TCP (127.0.0.1 + LAN 0.0.0.0:500). Restart MSFS 2024 if it was already running."
+        )
+        XCTAssertEqual(
+            catalog.text(Copy.msfs2024.status.beyondATC.toolbarInstalled),
+            "Installed BeyondATC Toolbar into MSFS 2024 Community folder."
+        )
+        XCTAssertEqual(
+            catalog.text(Copy.msfs2024.status.beyondATC.toolbarInstalledVersion(version: "1.2")),
+            "Installed BeyondATC Toolbar v1.2 into MSFS 2024 Community folder."
+        )
+
+        // A failure key is passed around as a function and filled in with the error's description.
+        let wrap: (String) -> CopyText = Copy.app.failure.payloadDownload
+        XCTAssertEqual(catalog.text(wrap("disk full")), "Payload download failed: disk full")
+        XCTAssertEqual(
+            catalog.text(Copy.common.error.readFailed(fileName: "crash.ips", reason: "permission denied")),
+            "Could not read crash.ips: permission denied"
+        )
+    }
+
     func testTypedKeyUsesCatalogTextAndFallsBackToCompiledEnglish() {
         let ready = Copy.msfs2024.flightTools.simConnect.ready(port: "500")
         XCTAssertEqual(ready.key, "msfs2024.flightTools.simConnect.ready")
