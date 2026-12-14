@@ -6,7 +6,7 @@
 
 > **An(other) open-source patching interface and macOS client for Windows games on Apple Silicon.**
 
-Yes, it is another insufferable project to help games run better on your mac. It doesn't wrap wine, so you'll have to have crossover for it to work. That said, it carries some nifty fixes for forza that I and MacGameFix(see Credits.md).  The other big one is MSFS2024. Fixing that took some real work.  Once someone notices, I imagine some of those fixes will migrate, and I hope they do (with attribution and transparacy, of course).  
+Yes, it is another insufferable project to help games run better on your Mac. It doesn't wrap Wine, so you'll have to have CrossOver for it to work. That said, it carries some nifty fixes for Forza that I and MacGameFix built (see [CREDITS.md](CREDITS.md)). The other big one is MSFS 2024. Fixing that took some real work. Once someone notices, I imagine some of those fixes will migrate, and I hope they do (with attribution and transparency, of course).
 
 > **Requirement:** Athena Patch integrates with Steam through NotProton's plugin interface (`plugin-host.dylib`) and requires **NotProton 1.3.0 or newer**.
 
@@ -41,21 +41,29 @@ Well, this grew out of work helping patch Forza Horizon 6 for the great project 
 
 Why the name? Athena is the goddess of wisdom, and her symbol is an owl. I like Owls. Don't read too far into it. 
 
+## Where do the patches come from and why?
+
+When a mama game and a translation layer fall in love... well, sometimes the result works great out of the box and NotProton and CrossOver will run it fantastically. Perspicacious individuals will have observed an awful lot of games do not work immediately. Patching and plugins aim to help these games. The patches in this project are incorporated lovingly and appreciatively from whatever sources I find them that run with the GPL license. If a patch makes it in uncredited by mistake, open an issue, and the credit will be added toot-sweet. Most of the MSFS work is original. Some comes from Highball ([github.com/gauthierpiarrette/highball](https://github.com/gauthierpiarrette/highball)), but the rest was done with hours of tests and GPU tracing, etc. Too much free time for me, really.
+
+## Should I download this vibe-coded junk?
+
+Well, probably not. Fewer users mean fewer bug reports after all. If you do, know that I did use AI a lot. I mean, a super ton. It isn't that I don't read code — my remaining student loan balance can attest to that. I have, and can still make a matrix calculator relying on nothing but pointers. I do my best to read all the code I vomit into here. I at least test it extensively, because that's how I was taught. The reality is that when it's used well, AI can make good software. It can also make pretty poor software. I hope I'm close to the former here.
+
 ## Two-Layer Architecture
 
 To keep the core engine portable, scriptable, and independent of any single UI, the project is organized into two strictly decoupled layers inside one SwiftPM workspace:
 
-1. **Athena Patch Interface (`AthenaPatchInterface` + `athena-patch` CLI)**
+1. **Athena Patch Interface (`AthenaPatchInterface` + `athena-patch` CLI)** *(also a pun)*
    - Headless SwiftPM library (`Sources/AthenaPatchInterface/`) and standalone CLI (`Sources/AthenaPatchCLI/` -> `athena-patch`) with human-readable and `--json` output.
    - Zero AppKit/SwiftUI dependencies — usable from terminal scripts, Homebrew, CI pipelines, or any third-party frontend.
    - Owns Steam VDF/ACF discovery, declarative `games/*.json` manifests with load-time invariant validation, hardware-aware `.env` profiles (`~/Library/Application Support/AthenaPatch/profiles/<appId>.env`), atomic SHA-256 patching with `.athena-original` backups, extensible crash diagnostics (`CrashDiagnosticEngine`), and C runtime hooks (`runtime/`).
-   - Also owns the MSFS 2024 helpers under `Extensions/MSFS2024/`: the runner stack, `UserCfg.opt` graphics presets, the SimConnect TCP bridge, and the managed vPilot (VATSIM) install.
+   - Also owns the MSFS 2024 helpers under `Extensions/MSFS2024/`: the runner stack, `UserCfg.opt` graphics presets, the SimConnect TCP bridge, managed vPilot (VATSIM), BeyondATC, FSLTL Traffic Base Models, and the Telemetry & EFB Bridge (native Simlink + LAN EFB UDP + optional `launchd` daemon).
 2. **Athena Patch Client (`AthenaPatchClient`)**
    - Native macOS SwiftUI desktop client (`Sources/AthenaPatchClient/`) built strictly on top of `AthenaPatchInterface`.
-   - Provides a Library sidebar with a **"Show unowned"** Discovery toggle (with direct Steam Store links), unified Game Detail view with live `.env` profile toggles, and Readiness/Crash Diagnostics.
-   - Per-game panels live in `Sources/AthenaPatchClient/Extensions/` and are picked by a manifest's `uiExtensionId`. Today that is ForzaTech (stall log probe) and MSFS 2024 (runner stack, graphics presets, SimConnect and vPilot).
+   - Provides a Library sidebar with a **"Show unowned"** Discovery toggle (with direct Steam Store links), unified Game Detail view with live `.env` profile toggles, Readiness/Crash Diagnostics, in-app self-updates, and centralized JSON UI copy (`locales/en/*.json`).
+   - Per-game panels live in `Sources/AthenaPatchClient/Extensions/` and are picked by a manifest's `uiExtensionId`. Today that is ForzaTech (stall log probe) and MSFS 2024 (Flight Tools, External ATC Mode, BeyondATC, vPilot, FSLTL, Telemetry & EFB Bridge, graphics presets, and runner diagnostics).
 
-The library is a normal SwiftPM product, so you can build your own tool on it. Add this repository as a package dependency and `import AthenaPatchInterface`.
+The library is a normal SwiftPM product, so you can build your own tool on it. Add this repository as a package dependency and `import AthenaPatchInterface`. ← You too can build a janky UI, make it blue, call it George. Whatever you want.
 
 ## Repository Layout
 
@@ -70,6 +78,7 @@ AthenaPatchProject/
 │       └── Extensions/                # Per-game detail panels (ForzaTech, MSFS 2024)
 ├── Tests/AthenaPatchInterfaceTests/   # Hermetic XCTest suite
 ├── games/                             # Declarative per-game JSON manifests + JSON Schema
+├── locales/                           # Centralized UI copy catalogs (`en/*.json` + future translations)
 ├── runtime/
 │   ├── common/profile_loader.h        # Stack-only C .env loader for dyld constructors
 │   ├── d3d12-proxy/                   # D3D12 proxy C sources (Forza Horizon 6, Forza Horizon 5)
@@ -133,6 +142,9 @@ Microsoft Flight Simulator 2024 has its own group. These are the same operations
 | `msfs preset <low\|medium\|high\|restore>` | Applies a graphics preset to `UserCfg.opt`, or restores the original. |
 | `msfs mode <clean\|diagnostic>` | Switches the Metal HUD and diagnostic counters off or on in the `.env` profile. |
 | `msfs log [--json]` | Summarizes frame rate and memory from the latest Wine log. |
+| `msfs fsltl <install [--force]\|remove>` | Installs or removes FSLTL Traffic Base Models in the MSFS 2024 Community folder. |
+| `msfs beyondatc <install\|toolbar\|launch\|stop>` | Installs, updates the toolbar for, starts, or stops BeyondATC in an isolated Wine prefix. |
+| `msfs telemetry <run\|status\|daemon\|config>` | Runs or configures the Telemetry & EFB Bridge (Simlink + LAN EFB UDP / GDL90) and its optional `launchd` background daemon. |
 | `msfs vpilot <install\|launch\|stop>` | Installs, starts or stops vPilot in its own Wine prefix. |
 
 If you want to build your own tool on the library, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Signing and notarizing a release is covered in [docs/RELEASING.md](docs/RELEASING.md).
@@ -155,10 +167,19 @@ bash scripts/test-all.sh
 
 - [x] **Phase 0 / 2 — Foundation:** `AthenaPatchInterface` SwiftPM engine, SOLID protocol seams, declarative manifest schema, `GameProfile` `.env` store, `profile_loader.h`, XCTest + C ASan/UBSan suites, GitHub Actions CI.
 - [x] **Phase 1 — Runtime Profile Hook & Headless CLI:** Wired `profile_loader.h` into `runtime/engine-hooks/mgf-engine.c`, built `athena-patch` CLI (`--json` support) and source build scripts, verified live end-to-end on Forza Horizon 6 (45–52 FPS in night-time Shibuya, ~92% GPU utilization, zero in-process env vars in Steam Launch Options).
-- [ ] **Phase 3 — Native macOS Client (`AthenaPatchClient`):** Working client with the library sidebar, state-driven Apply / Up to Date actions, per-game payload status, contextual crash diagnostics, readiness checks, Compatibility Tool mapping, and the ForzaTech and MSFS 2024 panels (runner stack, graphics presets, SimConnect bridge, one-click vPilot). Still to do: accessibility labels, a light appearance, localization, and tests for the client itself.
-- [ ] **Phase 4 — Unified Runtime & Release Pipeline:** Tagged releases are built by GitHub Actions, signed with a Developer ID and notarized, and published with the payload index, a disk image, and a Homebrew tap (Formula + Cask). Still to do: cross-game runtime toggles.
+- [ ] **Phase 3 — Native macOS Client (`AthenaPatchClient`):**
+  - *Done:* Library sidebar & Discovery toggle, state-driven Apply / Finish Setup / Up to Date actions, per-game payload status, contextual crash diagnostics, readiness checks, Compatibility Tool mapping, ForzaTech stall probe, full MSFS 2024 Flight Tools & add-on suite (External ATC Mode, SimConnect TCP, vPilot, BeyondATC, FSLTL, SimBrief path helper, Telemetry & EFB Bridge + background `launchd` daemon), `#if DEBUG` Dev Scenarios harness, and centralized JSON UI copy catalog (`locales/en/*.json` + compile-time typed `Copy.*` keys with locale overlay/fallback across all views and view models).
+  - *Still to do:* Copy editing pass, non-English translations, accessibility labels, light appearance, and client UI tests.
+- [ ] **Phase 4 — Unified Runtime & Release Pipeline:**
+  - *Done:* Tagged releases built by GitHub Actions, Developer ID signed & Apple notarized, published with payload SHA-256 index, `.dmg`, Homebrew tap (Formula + Cask), in-app self-update (direct swap & Homebrew upgrade + duplicate bundle cleanup), and opt-in daily background update checker (`launchd`).
+  - *Still to do:* Cross-game runtime toggles and additional game manifests.
+- [ ] **Phase 5 — Continued over-engineering:**
+  - [ ] Add an install helper for scenery or other mods for MSFS 2024.
+  - [ ] Needlessly create a REST API hosted on AWS EC2 that serves live game config data, with an overly complicated login and OAuth token system. This will decouple the need to download small `.json` files.
+  - [ ] Serve the needed patches and libraries on a global, cryptographic peer-to-peer artifact pipeline using S3 + IPFS Cluster and Cloudflare R2.
+  - [ ] Implement a message queue. Why? Why not. That's why.
 
 ## License & Attribution
 
 Athena Patch Project is licensed under the **GNU General Public License v3.0 or later** ([LICENSE](LICENSE)).
-See [CREDITS.md](CREDITS.md) for full attribution to upstream projects, researchers, and contributors whose open-source work made these fixes possible.
+See [CREDITS.md](CREDITS.md) for full attribution to upstream projects, researchers, and contributors whose open-source work made these fixes possible. I am especially grateful to the Wine project, NotProton, MacGameFix, and Highball for the inspiration for this silly thing. Oh, and Mr. Bailey for teaching me C back in 1997.

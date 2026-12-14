@@ -32,6 +32,10 @@ struct MSFSVPilotSection: View {
                     .foregroundStyle(AthenaTheme.muted)
             }
         } content: {
+            Text(copy(Copy.msfs2024.vPilot.description))
+                .font(.caption2)
+                .foregroundStyle(AthenaTheme.muted)
+
             HStack(spacing: 10) {
                 AthenaStatusPill(
                     title: copy(Copy.msfs2024.vPilot.pill.clientTitle),

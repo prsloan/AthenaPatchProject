@@ -162,7 +162,7 @@ extension Copy {
         public enum beyondATC {
             public static let title = CopyText(key: "msfs2024.beyondATC.title", english: "BeyondATC (Offline AI ATC & Traffic)")
             public static let statusInstalledToolbarOK = CopyText(key: "msfs2024.beyondATC.statusInstalledToolbarOK", english: "Installed · Toolbar OK")
-            public static let description = CopyText(key: "msfs2024.beyondATC.description", english: "Runs BeyondATC in an isolated Rosetta 2 Wine prefix wired to MSFS 2024 via SimConnect TCP and the in-sim WebSocket toolbar (ws://127.0.0.1:41716). Download your licensed installer and optional toolbar from beyondatc.net, then select them below.")
+            public static let description = CopyText(key: "msfs2024.beyondATC.description", english: "Beyond ATC is an AI generated ATC that this app is not associated with. Beyond ATC uses flight plans generated via SimBrief which has a free version. They have a native mac client for downloading those plans into your EFB in game. Beyond ATC also reccomends something like FSLTL for model matching. Beyond ATC itself is not free. If you play flight sim a lot you already know it gets pricey. This will run BeyondATC in an isolated Rosetta 2 Wine prefix wired to MSFS 2024 via SimConnect TCP and the in-sim WebSocket toolbar (ws://127.0.0.1:41716). Download your licensed installer and optional toolbar from beyondatc.net, then select them below. The tool bar is super helpful in game as well, so I reccomend that.")
 
             public enum pill {
                 public static let appTitle = CopyText(key: "msfs2024.beyondATC.pill.appTitle", english: "App")
@@ -262,6 +262,7 @@ extension Copy {
 
         public enum vPilot {
             public static let title = CopyText(key: "msfs2024.vPilot.title", english: "VATSIM · vPilot (Built-in Audio for VATSIM)")
+            public static let description = CopyText(key: "msfs2024.vPilot.description", english: "Pilot client for flying online with live human ATC on the VATSIM network. Athena Patch installs vPilot in its own isolated Wine prefix with SimConnect TCP and Audio for VATSIM voice support pre-configured.")
 
             public enum pill {
                 public static let clientTitle = CopyText(key: "msfs2024.vPilot.pill.clientTitle", english: "Client")
