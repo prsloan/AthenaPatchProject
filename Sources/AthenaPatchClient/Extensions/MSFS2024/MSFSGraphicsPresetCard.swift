@@ -8,6 +8,7 @@ struct MSFSGraphicsPresetCard: View {
     let entry: LibraryEntry
     let viewModel: MSFS2024DetailViewModel
     @State private var isExpanded: Bool = false
+    @Environment(\.copy) private var copy
 
     var body: some View {
         let state = viewModel.userCfgState
@@ -23,10 +24,10 @@ struct MSFSGraphicsPresetCard: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(AthenaTheme.muted)
                         .frame(width: 12)
-                    Label("Graphics Preset Helper", systemImage: "slider.horizontal.3")
+                    Label(copy(Copy.msfs2024.graphicsPresets.title), systemImage: "slider.horizontal.3")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("Optional")
+                    Text(copy(Copy.common.status.optional))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(AthenaTheme.muted)
                         .padding(.horizontal, 7)
@@ -34,11 +35,14 @@ struct MSFSGraphicsPresetCard: View {
                         .background(Capsule().fill(AthenaTheme.surfaceElevated))
                     Spacer()
                     if state.exists {
-                        Text(state.currentPreset.map { "In-game: \($0)" } ?? "In-game managed")
+                        Text(
+                            state.currentPreset.map { copy(Copy.msfs2024.graphicsPresets.statusInGame(preset: $0)) }
+                                ?? copy(Copy.msfs2024.graphicsPresets.statusInGameManaged)
+                        )
                             .font(.caption.monospaced())
                             .foregroundStyle(AthenaTheme.muted)
                     } else {
-                        Text("UserCfg.opt not found")
+                        Text(copy(Copy.msfs2024.graphicsPresets.statusMissing))
                             .font(.caption)
                             .foregroundStyle(AthenaTheme.muted)
                     }
@@ -49,7 +53,7 @@ struct MSFSGraphicsPresetCard: View {
 
             if isExpanded {
                 HStack(alignment: .top) {
-                    Text("Athena Patch never modifies UserCfg.opt automatically. Leave untouched to manage graphics in-game, or pick a curated Apple Silicon preset below (your resolution, monitor, VR, and Packages path are always preserved).")
+                    Text(copy(Copy.msfs2024.graphicsPresets.description))
                         .font(.caption)
                         .foregroundStyle(AthenaTheme.muted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -58,7 +62,7 @@ struct MSFSGraphicsPresetCard: View {
                         Button {
                             Finder.reveal(path: state.filePath)
                         } label: {
-                            Label("Reveal UserCfg.opt", systemImage: "doc.text")
+                            Label(copy(Copy.msfs2024.graphicsPresets.revealUserCfg), systemImage: "doc.text")
                                 .font(.caption)
                         }
                         .buttonStyle(.bordered)
@@ -66,26 +70,35 @@ struct MSFSGraphicsPresetCard: View {
                 }
 
                 if !state.exists {
-                    Text("UserCfg.opt was not found in the Wine prefix yet. Launch MSFS 2024 once via Steam to generate it.")
+                    Text(copy(Copy.msfs2024.graphicsPresets.missingHelp))
                         .font(.callout)
                         .foregroundStyle(AthenaTheme.muted)
                 } else {
                     HStack(spacing: 14) {
-                        infoTag(label: "Current Preset", value: state.currentPreset ?? "Custom")
+                        infoTag(
+                            label: copy(Copy.msfs2024.graphicsPresets.tag.currentPreset),
+                            value: state.currentPreset ?? copy(Copy.msfs2024.graphicsPresets.tag.custom)
+                        )
                         if let aa = state.antiAliasing {
-                            infoTag(label: "AA", value: aa)
+                            infoTag(label: copy(Copy.msfs2024.graphicsPresets.tag.aa), value: aa)
                         }
                         if let fsr = state.fsrMode {
-                            infoTag(label: "FSR", value: fsr)
+                            infoTag(label: copy(Copy.msfs2024.graphicsPresets.tag.fsr), value: fsr)
                         }
                         if let lod = state.terrainLoD {
-                            infoTag(label: "Terrain LoD", value: String(format: "%.2f", lod))
+                            infoTag(label: copy(Copy.msfs2024.graphicsPresets.tag.terrainLoD), value: String(format: "%.2f", lod))
                         }
                         if let rt = state.raytracedShadows {
-                            infoTag(label: "RT Shadows", value: rt ? "On" : "Off")
+                            infoTag(
+                                label: copy(Copy.msfs2024.graphicsPresets.tag.rtShadows),
+                                value: copy(rt ? Copy.common.status.on : Copy.common.status.off)
+                            )
                         }
                         if let vsync = state.vsync {
-                            infoTag(label: "VSync", value: vsync ? "On" : "Off")
+                            infoTag(
+                                label: copy(Copy.msfs2024.graphicsPresets.tag.vsync),
+                                value: copy(vsync ? Copy.common.status.on : Copy.common.status.off)
+                            )
                         }
                     }
 
@@ -103,7 +116,7 @@ struct MSFSGraphicsPresetCard: View {
                                             .font(.callout.weight(.semibold))
                                             .foregroundStyle(isActive ? .black : .white)
                                         if isRecommended {
-                                            Text("Rec · \(viewModel.hostMemoryGB) GB")
+                                            Text(copy(Copy.msfs2024.graphicsPresets.recommendedBadge(memoryGB: String(viewModel.hostMemoryGB))))
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(isActive ? .black.opacity(0.85) : AthenaTheme.gold)
                                                 .padding(.horizontal, 5)
@@ -143,14 +156,14 @@ struct MSFSGraphicsPresetCard: View {
 
                     if state.hasBackup {
                         HStack {
-                            Label("Original UserCfg.opt backup preserved", systemImage: "checkmark.shield.fill")
+                            Label(copy(Copy.msfs2024.graphicsPresets.backupPreserved), systemImage: "checkmark.shield.fill")
                                 .font(.caption)
                                 .foregroundStyle(AthenaTheme.emerald)
                             Spacer()
                             Button {
                                 Task { await viewModel.restoreUserCfgBackup(for: entry) }
                             } label: {
-                                Label("Restore My Original Settings", systemImage: "arrow.uturn.backward")
+                                Label(copy(Copy.msfs2024.graphicsPresets.restoreBackup), systemImage: "arrow.uturn.backward")
                                     .font(.caption)
                             }
                             .buttonStyle(.bordered)

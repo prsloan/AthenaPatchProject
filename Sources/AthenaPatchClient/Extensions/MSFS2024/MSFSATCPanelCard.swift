@@ -8,6 +8,7 @@ import SwiftUI
 struct MSFSATCPanelCard: View {
     let entry: LibraryEntry
     @Bindable var viewModel: MSFS2024DetailViewModel
+    @Environment(\.copy) private var copy
 
     @State private var fsltlExpanded: Bool = false
     @State private var beyondATCExpanded: Bool = true
@@ -38,10 +39,10 @@ struct MSFSATCPanelCard: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(AthenaTheme.muted)
                         .frame(width: 12)
-                    Label("ATC, Traffic & Telemetry Setup", systemImage: "puzzlepiece.extension")
+                    Label(copy(Copy.msfs2024.addonsPanel.title), systemImage: "puzzlepiece.extension")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("SimConnect · FSLTL · BeyondATC · Navigraph/EFB · VATSIM")
+                    Text(copy(Copy.msfs2024.addonsPanel.badge))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(AthenaTheme.gold)
                         .padding(.horizontal, 7)
@@ -72,7 +73,7 @@ struct MSFSATCPanelCard: View {
                     Image(systemName: "globe")
                         .font(.caption2)
                         .foregroundStyle(AthenaTheme.muted)
-                    Text("Additional ATC companions and networks plug into this same SimConnect & Community layout. Athena Patch has no affiliation with any third-party publisher.")
+                    Text(copy(Copy.msfs2024.addonsPanel.footer))
                         .font(.caption2)
                         .foregroundStyle(AthenaTheme.muted)
                 }
@@ -119,29 +120,32 @@ struct MSFSATCPanelCard: View {
         simConnect: SimConnectState
     ) -> some View {
         let running = [
-            batc.isRunning ? "BeyondATC" : nil,
+            batc.isRunning ? copy(Copy.msfs2024.product.beyondATC) : nil,
             daemon.isEnabled
-                ? (daemon.isRunning ? "Telemetry Daemon" : nil)
-                : (telemetry.isRunning ? "Telemetry" : nil),
-            vp.isRunning ? "vPilot" : nil,
+                ? (daemon.isRunning ? copy(Copy.msfs2024.addonsPanel.summary.itemTelemetryDaemon) : nil)
+                : (telemetry.isRunning ? copy(Copy.msfs2024.addonsPanel.summary.itemTelemetry) : nil),
+            vp.isRunning ? copy(Copy.msfs2024.product.vPilot) : nil,
         ].compactMap { $0 }
         let installedCount = [fsltl.isInstalled, batc.isInstalled, vp.isInstalled].filter { $0 }.count
 
         if !running.isEmpty {
-            Text("\(running.joined(separator: " + ")) Active")
+            Text(copy(Copy.msfs2024.addonsPanel.summary.active(running: running.joined(separator: " + "))))
                 .font(.caption.monospaced().weight(.semibold))
                 .foregroundStyle(AthenaTheme.emerald)
         } else if installedCount > 0 {
-            let suffix = viewModel.simConnectListening ? " · SimConnect Live" : ""
-            Text("\(installedCount) Installed\(suffix)")
+            Text(
+                viewModel.simConnectListening
+                    ? copy(Copy.msfs2024.addonsPanel.summary.installedLive(count: String(installedCount)))
+                    : copy(Copy.msfs2024.addonsPanel.summary.installed(count: String(installedCount)))
+            )
                 .font(.caption.monospaced())
                 .foregroundStyle(viewModel.simConnectListening ? AthenaTheme.emerald : AthenaTheme.muted)
         } else if simConnect.localEnabled {
-            Text("SimConnect Ready")
+            Text(copy(Copy.msfs2024.addonsPanel.summary.simConnectReady))
                 .font(.caption.monospaced())
                 .foregroundStyle(AthenaTheme.muted)
         } else {
-            Text("Optional")
+            Text(copy(Copy.common.status.optional))
                 .font(.caption)
                 .foregroundStyle(AthenaTheme.muted)
         }

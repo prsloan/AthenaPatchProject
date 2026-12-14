@@ -7,14 +7,16 @@ import SwiftUI
 struct MSFSSimConnectAndTrafficSection: View {
     let entry: LibraryEntry
     let viewModel: MSFS2024DetailViewModel
+    @Environment(\.copy) private var copy
 
     var body: some View {
         let simConnect = viewModel.simConnectState
         let userCfg = viewModel.userCfgState
+        let port = String(simConnect.port)
 
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Shared Add-on Prerequisites", systemImage: "cable.connector")
+                Label(copy(Copy.msfs2024.simConnect.title), systemImage: "cable.connector")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                 Spacer()
@@ -22,20 +24,20 @@ struct MSFSSimConnectAndTrafficSection: View {
                 Button {
                     viewModel.refreshATCStatus(for: entry)
                 } label: {
-                    Label("Refresh add-on status", systemImage: "arrow.clockwise")
+                    Label(copy(Copy.msfs2024.simConnect.refreshLabel), systemImage: "arrow.clockwise")
                         .labelStyle(.iconOnly)
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help("Refresh SimConnect, FSLTL, BeyondATC, Telemetry, and vPilot status")
+                .help(copy(Copy.msfs2024.simConnect.refreshHelp))
             }
 
-            Text("SimConnect TCP connects companion apps (BeyondATC, vPilot, trackers) to MSFS 2024; disabling built-in AI traffic avoids duplicate planes when an ATC add-on injects traffic.")
+            Text(copy(Copy.msfs2024.simConnect.description))
                 .font(.caption2)
                 .foregroundStyle(AthenaTheme.muted)
 
             HStack(spacing: 16) {
-                Toggle("SimConnect TCP (127.0.0.1:\(String(simConnect.port)))", isOn: Binding(
+                Toggle(copy(Copy.msfs2024.simConnect.toggleLocal(port: port)), isOn: Binding(
                     get: { simConnect.localEnabled },
                     set: { enabled in
                         Task { await viewModel.setSimConnect(enabled: enabled, allowLAN: simConnect.lanEnabled, for: entry) }
@@ -48,7 +50,7 @@ struct MSFSSimConnectAndTrafficSection: View {
                 .disabled(viewModel.isBusy)
 
                 if simConnect.localEnabled {
-                    Toggle("Allow LAN (0.0.0.0)", isOn: Binding(
+                    Toggle(copy(Copy.msfs2024.simConnect.toggleLAN), isOn: Binding(
                         get: { simConnect.lanEnabled },
                         set: { lan in
                             Task { await viewModel.setSimConnect(enabled: true, allowLAN: lan, for: entry) }
@@ -58,7 +60,7 @@ struct MSFSSimConnectAndTrafficSection: View {
                     .controlSize(.small)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AthenaTheme.muted)
-                    .help("Allow phone/tablet companion apps on your local network to connect to MSFS 2024 on port \(String(simConnect.port)).")
+                    .help(copy(Copy.msfs2024.simConnect.toggleLANHelp(port: port)))
                     .disabled(viewModel.isBusy)
                 }
 
@@ -68,7 +70,7 @@ struct MSFSSimConnectAndTrafficSection: View {
                     Button {
                         Finder.reveal(path: simConnect.filePath)
                     } label: {
-                        Label("Reveal SimConnect.xml", systemImage: "doc.text")
+                        Label(copy(Copy.msfs2024.simConnect.revealXML), systemImage: "doc.text")
                             .font(.caption)
                     }
                     .buttonStyle(.bordered)
@@ -79,7 +81,7 @@ struct MSFSSimConnectAndTrafficSection: View {
             Divider().overlay(AthenaTheme.border.opacity(0.6))
 
             HStack(spacing: 12) {
-                Toggle("MSFS Built-In Air & Parked Traffic (UserCfg.opt)", isOn: Binding(
+                Toggle(copy(Copy.msfs2024.simConnect.toggleTraffic), isOn: Binding(
                     get: { userCfg.simulatedAirTrafficEnabled },
                     set: { enabled in
                         Task { await viewModel.setSimulatedAirTraffic(enabled: enabled, for: entry) }
@@ -91,7 +93,7 @@ struct MSFSSimConnectAndTrafficSection: View {
                 .foregroundStyle(.white)
                 .disabled(viewModel.isBusy || !userCfg.exists)
                 Spacer()
-                Text("Managed automatically by External ATC Mode above")
+                Text(copy(Copy.msfs2024.simConnect.trafficHint))
                     .font(.caption2)
                     .foregroundStyle(AthenaTheme.muted)
             }
@@ -107,15 +109,15 @@ struct MSFSSimConnectAndTrafficSection: View {
     private func simConnectStatusBadge(simConnect: SimConnectState) -> some View {
         let port = String(simConnect.port)
         if viewModel.simConnectListening {
-            Label("Listening on :\(port)", systemImage: "checkmark.circle.fill")
+            Label(copy(Copy.msfs2024.simConnect.statusListening(port: port)), systemImage: "checkmark.circle.fill")
                 .font(.caption2.monospaced().weight(.semibold))
                 .foregroundStyle(AthenaTheme.emerald)
         } else if simConnect.localEnabled {
-            Text("Configured · :\(port)")
+            Text(copy(Copy.msfs2024.simConnect.statusConfigured(port: port)))
                 .font(.caption2.monospaced())
                 .foregroundStyle(AthenaTheme.gold)
         } else {
-            Text("Disabled")
+            Text(copy(Copy.msfs2024.simConnect.statusDisabled))
                 .font(.caption2)
                 .foregroundStyle(AthenaTheme.muted)
         }

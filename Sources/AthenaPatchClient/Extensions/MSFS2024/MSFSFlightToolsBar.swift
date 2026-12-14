@@ -8,6 +8,7 @@ import SwiftUI
 struct MSFSFlightToolsBar: View {
     let entry: LibraryEntry
     let viewModel: MSFS2024DetailViewModel
+    @Environment(\.copy) private var copy
 
     var body: some View {
         let simConnect = viewModel.simConnectState
@@ -20,10 +21,10 @@ struct MSFSFlightToolsBar: View {
         VStack(alignment: .leading, spacing: 12) {
             // Header + live SimConnect pill
             HStack(spacing: 8) {
-                Label("Flight Tools", systemImage: "airplane.departure")
+                Label(copy(Copy.msfs2024.flightTools.title), systemImage: "airplane.departure")
                     .font(.headline)
                     .foregroundStyle(.white)
-                Text("Daily Launch · VFR & IFR")
+                Text(copy(Copy.msfs2024.flightTools.badge))
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(AthenaTheme.muted)
                     .padding(.horizontal, 7)
@@ -38,7 +39,7 @@ struct MSFSFlightToolsBar: View {
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help("Refresh SimConnect, ATC tools, and telemetry daemon status")
+                .help(copy(Copy.msfs2024.flightTools.refreshHelp))
             }
 
             // Full-width External ATC Mode switch row (off = Default MSFS ATC & AI traffic)
@@ -70,10 +71,10 @@ struct MSFSFlightToolsBar: View {
                     Image(systemName: active ? "checkmark.shield.fill" : "shield")
                         .font(.caption)
                         .foregroundStyle(active ? AthenaTheme.emerald : AthenaTheme.muted)
-                    Text("External ATC Mode")
+                    Text(copy(Copy.msfs2024.flightTools.externalATC.title))
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(.white)
-                    Text(active ? "Active" : "Default MSFS")
+                    Text(copy(active ? Copy.msfs2024.flightTools.externalATC.badgeActive : Copy.msfs2024.flightTools.externalATC.badgeDefault))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(active ? AthenaTheme.emerald : AthenaTheme.muted)
                         .padding(.horizontal, 7)
@@ -84,17 +85,17 @@ struct MSFSFlightToolsBar: View {
                 }
                 Text(
                     active
-                        ? "MSFS built-in air & parked traffic are off and SimConnect TCP is enabled for BeyondATC / VATSIM. Turn off to fly with default MSFS traffic & ATC."
+                        ? copy(Copy.msfs2024.flightTools.externalATC.descriptionActive)
                         : (userCfgExists
-                            ? "Flying with default MSFS traffic & ATC. Turn on for BeyondATC or VATSIM to disable built-in air/parked traffic and enable SimConnect TCP."
-                            : "Flying with default MSFS traffic & ATC. Launch MSFS 2024 once to create UserCfg.opt before switching on External ATC Mode.")
+                            ? copy(Copy.msfs2024.flightTools.externalATC.descriptionDefault)
+                            : copy(Copy.msfs2024.flightTools.externalATC.descriptionMissingUserCfg))
                 )
                 .font(.caption2)
                 .foregroundStyle(AthenaTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            Toggle("External ATC Mode", isOn: Binding(
+            Toggle(copy(Copy.msfs2024.flightTools.externalATC.title), isOn: Binding(
                 get: { active },
                 set: { enabled in
                     Task { await viewModel.setVATSIMMode(enabled: enabled, for: entry) }
@@ -121,8 +122,10 @@ struct MSFSFlightToolsBar: View {
 
     private func beyondATCTile(batc: BeyondATCState) -> some View {
         FlightToolTile(
-            title: "BeyondATC",
-            subtitle: batc.isRunning ? "Running · Click to stop" : (batc.isInstalled ? "Ready · Click to launch" : "Not installed · Set up →"),
+            title: copy(Copy.msfs2024.product.beyondATC),
+            subtitle: batc.isRunning
+                ? copy(Copy.msfs2024.flightTools.tile.runningSubtitle)
+                : (batc.isInstalled ? copy(Copy.msfs2024.flightTools.tile.readySubtitle) : copy(Copy.msfs2024.flightTools.tile.notInstalledSubtitle)),
             icon: batc.isRunning ? "stop.circle.fill" : (batc.isInstalled ? "play.circle.fill" : "waveform"),
             iconColor: batc.isRunning ? AthenaTheme.emerald : (batc.isInstalled ? AthenaTheme.gold : AthenaTheme.muted),
             isHighlighted: batc.isRunning,
@@ -140,8 +143,10 @@ struct MSFSFlightToolsBar: View {
 
     private func vPilotTile(vp: VPilotState) -> some View {
         FlightToolTile(
-            title: "vPilot",
-            subtitle: vp.isRunning ? "Running · Click to stop" : (vp.isInstalled ? "Ready · Click to launch" : "Not installed · Set up →"),
+            title: copy(Copy.msfs2024.product.vPilot),
+            subtitle: vp.isRunning
+                ? copy(Copy.msfs2024.flightTools.tile.runningSubtitle)
+                : (vp.isInstalled ? copy(Copy.msfs2024.flightTools.tile.readySubtitle) : copy(Copy.msfs2024.flightTools.tile.notInstalledSubtitle)),
             icon: vp.isRunning ? "stop.circle.fill" : (vp.isInstalled ? "play.circle.fill" : "headphones"),
             iconColor: vp.isRunning ? AthenaTheme.emerald : (vp.isInstalled ? AthenaTheme.gold : AthenaTheme.muted),
             isHighlighted: vp.isRunning,
@@ -165,7 +170,7 @@ struct MSFSFlightToolsBar: View {
             ? (daemonPhase == .active || daemonPhase == .standby)
             : telemetry.isRunning
         return FlightToolTile(
-            title: "Telemetry Bridge",
+            title: copy(Copy.msfs2024.flightTools.tile.telemetry.title),
             subtitle: telemetrySubtitle(telemetry: telemetry, daemonPhase: daemonPhase),
             icon: isDaemon
                 ? (isHighlighted ? "bolt.badge.automatic.fill" : "exclamationmark.triangle.fill")
@@ -186,23 +191,25 @@ struct MSFSFlightToolsBar: View {
         }
         .help(isDaemon
             ? (daemonPhase == .notRunning
-                ? "Background daemon is installed but its process is not running, so nothing is being bridged. Click to check its log or re-enable it."
-                : "Background daemon is installed and auto-activates when MSFS SimConnect goes live. Click to configure.")
-            : "Start or stop the native Simlink + LAN EFB telemetry bridge (or enable the opt-in background daemon in Add-ons Setup).")
+                ? copy(Copy.msfs2024.flightTools.tile.telemetry.helpDaemonNotRunning)
+                : copy(Copy.msfs2024.flightTools.tile.telemetry.helpDaemon))
+            : copy(Copy.msfs2024.flightTools.tile.telemetry.helpManual))
     }
 
     private func telemetrySubtitle(telemetry: TelemetryBridgeState, daemonPhase: TelemetryBridgeDaemonPhase) -> String {
         switch daemonPhase {
-        case .active: return "Daemon Active"
-        case .standby: return "Daemon Standby · Configure"
-        case .noOutputs: return "Daemon Idle · No outputs on"
-        case .notRunning: return "Daemon Not Running · Check"
+        case .active: return copy(Copy.msfs2024.flightTools.tile.telemetry.daemonActive)
+        case .standby: return copy(Copy.msfs2024.flightTools.tile.telemetry.daemonStandby)
+        case .noOutputs: return copy(Copy.msfs2024.flightTools.tile.telemetry.daemonNoOutputs)
+        case .notRunning: return copy(Copy.msfs2024.flightTools.tile.telemetry.daemonNotRunning)
         case .disabled: break
         }
         if telemetry.isRunning {
-            return telemetry.simConnectConnected ? "Streaming · Click to stop" : "Waiting for Sim · Stop"
+            return telemetry.simConnectConnected
+                ? copy(Copy.msfs2024.flightTools.tile.telemetry.streaming)
+                : copy(Copy.msfs2024.flightTools.tile.telemetry.waitingForSim)
         }
-        return "Off · Click to start"
+        return copy(Copy.msfs2024.flightTools.tile.telemetry.off)
     }
 
     // MARK: - SimBrief Export Path Strip
@@ -213,17 +220,17 @@ struct MSFSFlightToolsBar: View {
                 Image(systemName: "lightbulb.fill")
                     .font(.caption)
                     .foregroundStyle(AthenaTheme.gold)
-                Text("SimBrief Downloader → MSFS 2024 Internal EFB Folder")
+                Text(copy(Copy.msfs2024.flightTools.simBrief.title))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
                 Spacer()
                 if !paths.exists {
-                    Text("Launch MSFS once to create")
+                    Text(copy(Copy.msfs2024.flightTools.simBrief.launchOnceHint))
                         .font(.caption2)
                         .foregroundStyle(AthenaTheme.muted)
                 }
             }
-            Text("Paste this macOS path into the native SimBrief Downloader app (MSFS 2024 format) so downloaded .pln flight plans appear directly in MSFS 2024's internal EFB.")
+            Text(copy(Copy.msfs2024.flightTools.simBrief.description))
                 .font(.caption2)
                 .foregroundStyle(AthenaTheme.muted)
 
@@ -247,9 +254,12 @@ struct MSFSFlightToolsBar: View {
                     )
 
                 Button {
-                    viewModel.copyToClipboard(paths.macOSPath, label: "SimBrief MSFS 2024 Folder Path")
+                    viewModel.copyToClipboard(
+                        paths.macOSPath,
+                        label: copy(Copy.msfs2024.flightTools.simBrief.copyPathClipboardLabel)
+                    )
                 } label: {
-                    Label("Copy Path", systemImage: "doc.on.doc")
+                    Label(copy(Copy.msfs2024.flightTools.simBrief.copyPath), systemImage: "doc.on.doc")
                         .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
@@ -258,14 +268,17 @@ struct MSFSFlightToolsBar: View {
                 .controlSize(.small)
 
                 Button {
-                    viewModel.copyToClipboard(paths.windowsPath, label: "Wine C:\\ Path")
+                    viewModel.copyToClipboard(
+                        paths.windowsPath,
+                        label: copy(Copy.msfs2024.flightTools.simBrief.copyWindowsPathClipboardLabel)
+                    )
                 } label: {
-                    Text("C:\\ Path")
+                    Text(copy(Copy.msfs2024.flightTools.simBrief.copyWindowsPath))
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .help("Copy the equivalent Windows path inside the Wine bottle (\(paths.windowsPath)).")
+                .help(copy(Copy.msfs2024.flightTools.simBrief.copyWindowsPathHelp(windowsPath: paths.windowsPath)))
 
                 if paths.exists {
                     Button {
@@ -276,7 +289,7 @@ struct MSFSFlightToolsBar: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help("Reveal MSFS 2024 Roaming folder in Finder")
+                    .help(copy(Copy.msfs2024.flightTools.simBrief.revealFolderHelp))
                 }
             }
         }
@@ -288,21 +301,21 @@ struct MSFSFlightToolsBar: View {
     private func simConnectBadge(simConnect: SimConnectState) -> some View {
         let port = String(simConnect.port)
         if viewModel.simConnectListening {
-            Label("Sim Live :\(port)", systemImage: "dot.radiowaves.left.and.right")
+            Label(copy(Copy.msfs2024.flightTools.simConnect.live(port: port)), systemImage: "dot.radiowaves.left.and.right")
                 .font(.caption2.monospaced().weight(.semibold))
                 .foregroundStyle(AthenaTheme.emerald)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(Capsule().fill(AthenaTheme.emerald.opacity(0.16)))
         } else if simConnect.localEnabled {
-            Text("SimConnect Ready :\(port)")
+            Text(copy(Copy.msfs2024.flightTools.simConnect.ready(port: port)))
                 .font(.caption2.monospaced().weight(.semibold))
                 .foregroundStyle(AthenaTheme.gold)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(Capsule().fill(AthenaTheme.gold.opacity(0.14)))
         } else {
-            Text("SimConnect Off")
+            Text(copy(Copy.msfs2024.flightTools.simConnect.off))
                 .font(.caption2.monospaced())
                 .foregroundStyle(AthenaTheme.muted)
                 .padding(.horizontal, 8)

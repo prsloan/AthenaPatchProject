@@ -1,0 +1,16 @@
+{
+  "common.action.openFolder": "Open Folder",
+  "common.action.remove": "Remove",
+  "common.action.cancel": "Cancel",
+
+  "common.label.status": "Status",
+
+  "common.status.installed": "Installed",
+  "common.status.notInstalled": "Not installed",
+  "common.status.running": "Running",
+  "common.status.stopped": "Stopped",
+  "common.status.optional": "Optional",
+  "common.status.ready": "Ready",
+  "common.status.on": "On",
+  "common.status.off": "Off"
+}

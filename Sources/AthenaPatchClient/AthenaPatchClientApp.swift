@@ -49,6 +49,7 @@ struct AthenaPatchClientApp: App {
                 onSelectScenario: { selectDevScenario($0) }
             )
             .id(sceneIdentity)
+            .environment(\.copy, CopyReader(catalog: viewModel.services.copyCatalog))
             .frame(minWidth: 960, minHeight: 640)
             .preferredColorScheme(.dark)
             .toolbarBackground(AthenaTheme.canvas, for: .windowToolbar)
@@ -61,6 +62,7 @@ struct AthenaPatchClientApp: App {
             }
             #else
             RootContentView(viewModel: viewModel)
+                .environment(\.copy, CopyReader(catalog: viewModel.services.copyCatalog))
                 .frame(minWidth: 960, minHeight: 640)
                 .preferredColorScheme(.dark)
                 .toolbarBackground(AthenaTheme.canvas, for: .windowToolbar)
@@ -360,13 +362,19 @@ private struct RootContentView: View {
 
     @ViewBuilder
     private var bannerBar: some View {
-        if let err = viewModel.lastError {
+        if let err = viewModel.lastError ?? viewModel.copyCatalogIssue {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.octagon.fill")
                 Text(err)
                     .font(.caption.weight(.medium))
                 Spacer()
-                Button("Dismiss") { viewModel.lastError = nil }
+                Button("Dismiss") {
+                    if viewModel.lastError != nil {
+                        viewModel.lastError = nil
+                    } else {
+                        viewModel.copyCatalogIssue = nil
+                    }
+                }
                     .buttonStyle(.plain)
                     .font(.caption.bold())
             }

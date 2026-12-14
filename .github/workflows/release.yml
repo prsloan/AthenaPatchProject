@@ -52,6 +52,8 @@ jobs:
           bash runtime/tests/resampledmo/run.sh
           bash runtime/tests/engine_profile_e2e/run.sh
           python3 scripts/validate-manifests.py
+          python3 scripts/test-generate-copy.py
+          python3 scripts/generate-copy.py --check
           python3 legacy/fixes/test-fh6-options.py
 
       - name: Import Developer ID certificate into a temporary keychain

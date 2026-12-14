@@ -6,10 +6,12 @@ import AthenaPatchInterface
 import SwiftUI
 
 struct MSFSSupportedAddOnLinksCard: View {
+    @Environment(\.copy) private var copy
+
     private struct SupportedLink: Identifiable {
         let id: String
-        let title: String
-        let subtitle: String
+        let titleKey: CopyText
+        let subtitleKey: CopyText
         let icon: String
         let url: URL
     }
@@ -17,43 +19,43 @@ struct MSFSSupportedAddOnLinksCard: View {
     private static let supportedLinks: [SupportedLink] = [
         SupportedLink(
             id: "simbrief",
-            title: "SimBrief",
-            subtitle: "IFR Flight Planning & Downloader",
+            titleKey: Copy.msfs2024.product.simBrief,
+            subtitleKey: Copy.msfs2024.supportedLinks.simBrief.subtitle,
             icon: "map",
             url: URL(string: "https://dispatch.simbrief.com")!
         ),
         SupportedLink(
             id: "navigraph",
-            title: "Navigraph",
-            subtitle: "Charts & Mac Simlink",
+            titleKey: Copy.msfs2024.product.navigraph,
+            subtitleKey: Copy.msfs2024.supportedLinks.navigraph.subtitle,
             icon: "location.north.line",
             url: TelemetryBridgeManager.navigraphDownloadURL
         ),
         SupportedLink(
             id: "beyondatc",
-            title: "BeyondATC",
-            subtitle: "Offline AI ATC & Traffic",
+            titleKey: Copy.msfs2024.product.beyondATC,
+            subtitleKey: Copy.msfs2024.supportedLinks.beyondATC.subtitle,
             icon: "waveform",
             url: BeyondATC.websiteURL
         ),
         SupportedLink(
             id: "vatsim",
-            title: "VATSIM",
-            subtitle: "Live Human ATC Network",
+            titleKey: Copy.msfs2024.product.vatsim,
+            subtitleKey: Copy.msfs2024.supportedLinks.vatsim.subtitle,
             icon: "antenna.radiowaves.left.and.right",
             url: URL(string: "https://vatsim.net")!
         ),
         SupportedLink(
             id: "vpilot",
-            title: "vPilot",
-            subtitle: "VATSIM Pilot Client",
+            titleKey: Copy.msfs2024.product.vPilot,
+            subtitleKey: Copy.msfs2024.supportedLinks.vPilot.subtitle,
             icon: "headphones",
             url: URL(string: "https://vpilot.rosscarlson.dev")!
         ),
         SupportedLink(
             id: "fsltl",
-            title: "FSLTL",
-            subtitle: "Free AI Airline Liveries",
+            titleKey: Copy.msfs2024.product.fsltl,
+            subtitleKey: Copy.msfs2024.supportedLinks.fsltl.subtitle,
             icon: "airplane",
             url: FSLTLBaseModels.websiteURL
         ),
@@ -62,16 +64,16 @@ struct MSFSSupportedAddOnLinksCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Label("Supported & Recommended Add-ons", systemImage: "link.circle.fill")
+                Label(copy(Copy.msfs2024.supportedLinks.title), systemImage: "link.circle.fill")
                     .font(.headline)
                     .foregroundStyle(.white)
                 Spacer()
-                Text("Official publisher links · No affiliation")
+                Text(copy(Copy.msfs2024.supportedLinks.note))
                     .font(.caption2)
                     .foregroundStyle(AthenaTheme.muted)
             }
 
-            Text("External flight planning, moving map, ATC, and traffic tools that work cleanly with MSFS 2024 on Apple Silicon.")
+            Text(copy(Copy.msfs2024.supportedLinks.description))
                 .font(.caption)
                 .foregroundStyle(AthenaTheme.muted)
 
@@ -88,11 +90,11 @@ struct MSFSSupportedAddOnLinksCard: View {
                                 .foregroundStyle(AthenaTheme.gold)
                                 .frame(width: 18)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(item.title)
+                                Text(copy(item.titleKey))
                                     .font(.callout.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .lineLimit(1)
-                                Text(item.subtitle)
+                                Text(copy(item.subtitleKey))
                                     .font(.caption2)
                                     .foregroundStyle(AthenaTheme.muted)
                                     .lineLimit(1)

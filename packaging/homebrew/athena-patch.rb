@@ -14,6 +14,7 @@ class AthenaPatch < Formula
     # The release tarball holds a Developer ID signed, notarized binary; nothing is compiled here.
     bin.install "bin/athena-patch"
     pkgshare.install "share/athena-patch/games"
+    pkgshare.install "share/athena-patch/locales"
   end
 
   def caveats

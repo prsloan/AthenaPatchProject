@@ -16,8 +16,10 @@ bash runtime/tests/resampledmo/run.sh
 echo "==> [3/5] Universal athena-engine.dylib build + dyld E2E profile test"
 bash runtime/tests/engine_profile_e2e/run.sh
 
-echo "==> [4/5] Declarative game manifest schema validation"
+echo "==> [4/5] Declarative game manifest & locale copy catalog validation"
 python3 scripts/validate-manifests.py
+python3 scripts/test-generate-copy.py
+python3 scripts/generate-copy.py --check
 
 echo "==> [5/5] Legacy FH6 installer options tests"
 python3 legacy/fixes/test-fh6-options.py
