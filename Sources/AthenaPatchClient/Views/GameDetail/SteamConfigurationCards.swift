@@ -6,6 +6,7 @@ import SwiftUI
 
 /// Shows whether Steam is set to the compatibility tool the manifest recommends, and offers to fix a mismatch.
 struct CompatToolCard: View {
+    @Environment(\.copy) private var copy
     let entry: LibraryEntry
     let viewModel: AthenaClientViewModel
 
@@ -21,10 +22,13 @@ struct CompatToolCard: View {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(AthenaTheme.emerald)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Compatibility Tool: \(label)")
+                    Text(copy(Copy.gamedetail.compatTool.configuredTitle(label: label)))
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(.white)
-                    Text("Steam is configured to \(activeTool)\(isInherited ? " (inherited global default)" : "").")
+                    Text(copy(isInherited
+                        ? Copy.gamedetail.compatTool.configuredDetailInherited(activeTool: activeTool)
+                        : Copy.gamedetail.compatTool.configuredDetail(activeTool: activeTool)
+                    ))
                         .font(.caption)
                         .foregroundStyle(AthenaTheme.muted)
                 }
@@ -34,15 +38,19 @@ struct CompatToolCard: View {
             .athenaCard()
 
         case .mismatch(let activeTool, let isInherited, let targetTool, let label, let reason):
+            let activeDisplay = activeTool ?? copy(Copy.common.label.none)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(AthenaTheme.amber)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Recommended Compatibility Tool: \(label)")
+                        Text(copy(Copy.gamedetail.compatTool.mismatchTitle(label: label)))
                             .font(.callout.weight(.semibold))
                             .foregroundStyle(.white)
-                        Text("Currently: \(activeTool ?? "none")\(isInherited ? " (global default)" : "") → Recommended: \(targetTool)")
+                        Text(copy(isInherited
+                            ? Copy.gamedetail.compatTool.mismatchDetailInherited(activeTool: activeDisplay, targetTool: targetTool)
+                            : Copy.gamedetail.compatTool.mismatchDetail(activeTool: activeDisplay, targetTool: targetTool)
+                        ))
                             .font(.caption.monospaced())
                             .foregroundStyle(AthenaTheme.amber)
                     }
@@ -51,7 +59,7 @@ struct CompatToolCard: View {
                         Task { await viewModel.applyRecommendedCompatTool(for: entry) }
                     }
                 }
-                Text("\(reason) (Quit Steam first so Steam doesn't overwrite config.vdf on exit.)")
+                Text(copy(Copy.gamedetail.compatTool.mismatchReason(reason: reason)))
                     .font(.caption)
                     .foregroundStyle(AthenaTheme.muted)
             }
@@ -62,10 +70,10 @@ struct CompatToolCard: View {
                 Image(systemName: "xmark.octagon.fill")
                     .foregroundStyle(AthenaTheme.crimson)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Missing Compatibility Tool: \(label)")
+                    Text(copy(Copy.gamedetail.compatTool.missingTitle(label: label)))
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(.white)
-                    Text("Expected \(pattern) in Steam compatibilitytools.d. \(reason)")
+                    Text(copy(Copy.gamedetail.compatTool.missingDetail(pattern: pattern, reason: reason)))
                         .font(.caption)
                         .foregroundStyle(AthenaTheme.muted)
                 }
@@ -78,6 +86,7 @@ struct CompatToolCard: View {
 
 /// Offers to move in-process variables out of Steam Launch Options into the game's `.env` profile.
 struct LaunchOptionsMigrationCard: View {
+    @Environment(\.copy) private var copy
     let entry: LibraryEntry
     let inspection: LaunchOptionsInspection
     let viewModel: AthenaClientViewModel
@@ -85,14 +94,14 @@ struct LaunchOptionsMigrationCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("Legacy Steam Launch Options Detected", systemImage: "arrow.right.doc.on.clipboard")
+                Label(copy(Copy.gamedetail.launchOptions.migrationTitle), systemImage: "arrow.right.doc.on.clipboard")
                     .font(.headline)
                     .foregroundStyle(AthenaTheme.gold)
                 Spacer()
                 Button {
                     Task { await viewModel.migrateLegacyLaunchOptions(for: entry) }
                 } label: {
-                    Label("Migrate to Athena .env", systemImage: "arrow.triangle.2.circlepath")
+                    Label(copy(Copy.gamedetail.launchOptions.migrationAction), systemImage: "arrow.triangle.2.circlepath")
                         .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
@@ -100,7 +109,10 @@ struct LaunchOptionsMigrationCard: View {
                 .foregroundStyle(.black)
                 .disabled(viewModel.isBusy)
             }
-            Text("Found \(inspection.migratableEnv.count) in-process variable(s) in Steam Launch Options (\(inspection.migratableEnv.keys.sorted().joined(separator: ", "))). Migrating moves them into your Athena .env profile and trims Steam Launch Options (quit Steam first).")
+            Text(copy(Copy.gamedetail.launchOptions.migrationDetail(
+                count: String(inspection.migratableEnv.count),
+                keys: inspection.migratableEnv.keys.sorted().joined(separator: ", ")
+            )))
                 .font(.caption)
                 .foregroundStyle(AthenaTheme.muted)
         }
@@ -110,6 +122,7 @@ struct LaunchOptionsMigrationCard: View {
 
 /// Shows the one line Steam Launch Options must hold, whether Steam already holds it, and offers to add it.
 struct MinimalLaunchOptionsCard: View {
+    @Environment(\.copy) private var copy
     let entry: LibraryEntry
     let launchLine: String
     let viewModel: AthenaClientViewModel
@@ -121,7 +134,7 @@ struct MinimalLaunchOptionsCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 statusIcon(for: status)
-                Text("Minimal Steam Launch Options (One-Time)")
+                Text(copy(Copy.gamedetail.launchOptions.minimalTitle))
                     .font(.headline)
                     .foregroundStyle(.white)
                 Spacer()
@@ -136,9 +149,9 @@ struct MinimalLaunchOptionsCard: View {
                     EmptyView()
                 }
                 Button {
-                    viewModel.copyToClipboard(launchLine, label: "Steam Launch Options")
+                    viewModel.copyToClipboard(launchLine, label: copy(Copy.gamedetail.launchOptions.clipboardLabel))
                 } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
+                    Label(copy(Copy.common.action.copy), systemImage: "doc.on.doc")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
@@ -176,11 +189,11 @@ struct MinimalLaunchOptionsCard: View {
     private func caption(for status: LaunchOptionsStatus?) -> String {
         switch status {
         case .configured?:
-            return "Steam Launch Options include all required pre-Wine runner/overlay tokens; all GPU, D3DMetal, HUD, and proxy variables live in your Athena Patch .env profile."
+            return copy(Copy.gamedetail.launchOptions.captionConfigured)
         case .missingTokens(_, _, let missing)?:
-            return "Steam Launch Options are missing \(missing.joined(separator: " ")). NotProton reads these before Wine starts, so they cannot come from the .env profile. Click Configure in Steam (quit Steam first), or paste the line below into Steam → Properties → Launch Options."
+            return copy(Copy.gamedetail.launchOptions.captionMissing(missingTokens: missing.joined(separator: " ")))
         case .notRequired?, nil:
-            return "Only pre-Wine runner/overlay tokens stay in Steam; all GPU, D3DMetal, HUD, and proxy variables live in your Athena Patch .env profile."
+            return copy(Copy.gamedetail.launchOptions.captionDefault)
         }
     }
 }

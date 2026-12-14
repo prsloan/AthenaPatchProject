@@ -6,6 +6,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct CrashDiagnosticsCard: View {
+    @Environment(\.copy) private var copy
     let entry: LibraryEntry
     let engineName: String
     /// The game's UI extension, which may contribute extra actions and result panels.
@@ -30,12 +31,12 @@ struct CrashDiagnosticsCard: View {
         let currentResult = viewModel.crashResultsByGame[entry.id]
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("\(engineName) Crash & Telemetry Diagnostics", systemImage: "waveform.path.ecg")
+                Label(copy(Copy.gamedetail.crash.title(engineName: engineName)), systemImage: "waveform.path.ecg")
                     .font(.headline)
                     .foregroundStyle(AthenaTheme.violet)
                 Spacer()
                 if entry.manifest.crashReportSubpath != nil {
-                    Button("Scan Latest Crash") {
+                    Button(copy(Copy.gamedetail.crash.scanLatest)) {
                         Task { await viewModel.scanLatestCrash(for: entry) }
                     }
                     .buttonStyle(.borderedProminent)
@@ -44,13 +45,13 @@ struct CrashDiagnosticsCard: View {
                 if let ext = detailExtension, let actions = ext.diagnosticActions(for: entry) {
                     actions
                 }
-                Button("Inspect Log…") {
+                Button(copy(Copy.gamedetail.crash.inspectLog)) {
                     showingCrashImporter = true
                 }
                 .buttonStyle(.bordered)
             }
 
-            Text("Contextual crash and telemetry analyzer loaded for \(entry.manifest.title) (\(engineName) engine).")
+            Text(copy(Copy.gamedetail.crash.subtitle(title: entry.manifest.title, engineName: engineName)))
                 .font(.caption)
                 .foregroundStyle(AthenaTheme.muted)
 

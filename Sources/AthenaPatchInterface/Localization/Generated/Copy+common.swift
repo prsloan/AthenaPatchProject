@@ -8,10 +8,22 @@ extension Copy {
             public static let openFolder = CopyText(key: "common.action.openFolder", english: "Open Folder")
             public static let remove = CopyText(key: "common.action.remove", english: "Remove")
             public static let cancel = CopyText(key: "common.action.cancel", english: "Cancel")
+            public static let dismiss = CopyText(key: "common.action.dismiss", english: "Dismiss")
+            public static let copy = CopyText(key: "common.action.copy", english: "Copy")
+            public static let ok = CopyText(key: "common.action.ok", english: "OK")
+            public static let later = CopyText(key: "common.action.later", english: "Later")
+            public static let relaunchNow = CopyText(key: "common.action.relaunchNow", english: "Relaunch Now")
+            public static let releaseNotes = CopyText(key: "common.action.releaseNotes", english: "Release Notes")
+            public static let updateAndRelaunch = CopyText(key: "common.action.updateAndRelaunch", english: "Update & Relaunch")
+            public static let configureInSteam = CopyText(key: "common.action.configureInSteam", english: "Configure in Steam")
+            public static let checkForUpdates = CopyText(key: "common.action.checkForUpdates", english: "Check for Updates")
         }
 
         public enum label {
             public static let status = CopyText(key: "common.label.status", english: "Status")
+            public static let configured = CopyText(key: "common.label.configured", english: "Configured")
+            public static let error = CopyText(key: "common.label.error", english: "Error")
+            public static let none = CopyText(key: "common.label.none", english: "none")
         }
 
         public enum status {
@@ -23,6 +35,26 @@ extension Copy {
             public static let ready = CopyText(key: "common.status.ready", english: "Ready")
             public static let on = CopyText(key: "common.status.on", english: "On")
             public static let off = CopyText(key: "common.status.off", english: "Off")
+            public static let patched = CopyText(key: "common.status.patched", english: "Patched")
+            public static let partial = CopyText(key: "common.status.partial", english: "Partial")
+            public static let unpatched = CopyText(key: "common.status.unpatched", english: "Unpatched")
+            public static let notOwned = CopyText(key: "common.status.notOwned", english: "Not Owned")
+            public static let needsSetup = CopyText(key: "common.status.needsSetup", english: "Needs Setup")
+            public static let devBuild = CopyText(key: "common.status.devBuild", english: "Dev Build")
+            public static let update = CopyText(key: "common.status.update", english: "Update")
+        }
+
+        public enum supportTier {
+            public static let verified = CopyText(key: "common.supportTier.verified", english: "Verified")
+            public static let playable = CopyText(key: "common.supportTier.playable", english: "Playable")
+            public static let testing = CopyText(key: "common.supportTier.testing", english: "Testing")
+            public static let experimental = CopyText(key: "common.supportTier.experimental", english: "Experimental")
+        }
+
+        public enum error {
+            public static func readFailed(fileName: String, reason: String) -> CopyText {
+                CopyText(key: "common.error.readFailed", english: "Could not read {fileName}: {reason}", args: ["fileName": fileName, "reason": reason])
+            }
         }
     }
 }

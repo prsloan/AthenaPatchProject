@@ -1,0 +1,17 @@
+{
+  "forzatech.toggle.stallProbe": "Stall Correlation Probe",
+  "forzatech.button.readStallLog": "Read Latest Stall Log",
+  "forzatech.summary.title": "Stall Correlation Summary",
+
+  "forzatech.metric.uptime": "Uptime",
+  "forzatech.metric.d3dCalls": "D3D Calls",
+  "forzatech.metric.worstD3DGap": "Worst D3D Gap",
+  "forzatech.metric.worstRosetta": "Worst Rosetta",
+  "forzatech.metric.worstSched": "Worst Sched",
+  "forzatech.metric.gapsAbove200ms": "Gaps ≥200ms",
+  "forzatech.metric.secondsValue": "{seconds}s",
+  "forzatech.metric.msValue": "{ms} ms",
+
+  "forzatech.status.noStallLogs": "No stall probe logs found for {title}. Enable Stall Correlation Probe (MGF_FH6_STALL_LOG=1) and run a session first.",
+  "forzatech.status.loadedStallLog": "Loaded stall correlation log {fileName}."
+}

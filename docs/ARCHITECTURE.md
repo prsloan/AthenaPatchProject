@@ -38,12 +38,13 @@ It holds the following.
 5. `updateAgent` for the optional background update check.
 6. `readinessChecker` for the system checks shown by `athena-patch doctor`.
 7. `msfs2024` for the Microsoft Flight Simulator 2024 helpers.
+8. `copyCatalog` for loading `locales/<lang>/*.json` UI copy with English fallback.
 
 Operations that need more than one service are methods on `AthenaServices` itself, for example `migrateLaunchOptions(for:)` and `syncAllPayloads()`. That way no frontend has to know the sequence.
 
 ### Where files are found
 
-`AthenaLocations` resolves the directory that contains `games/`. It checks these in order and uses the first that has a `games` folder.
+`AthenaLocations` resolves the directory that contains `games/` (and `locales/`). It checks these in order and uses the first that has a `games` folder.
 
 1. The `ATHENA_PATCH_ROOT` environment variable. This one always wins.
 2. The app bundle's resources.
@@ -136,8 +137,9 @@ Put it in a service under `Extensions/<Game>/` and expose it from `AthenaService
 1. Write a view model that takes the library service and a `GameExtensionHost`.
 2. Conform a type to `GameDetailExtension` and register it in `GameDetailExtensionRegistry.default`.
 3. Set `uiExtensionId` in the game's manifest to the extension's id.
+4. Put all user-facing UI strings in `locales/en/<namespace>.json` (reusing `locales/en/common.json` where applicable), run `python3 scripts/generate-copy.py`, and read them via `@Environment(\.copy)` in SwiftUI views or `host?.copyText(...)` in the extension view model.
 
-`GameExtensionHost` gives an extension the shared banners, the busy state and a `perform` helper. It does not hand out services. An extension gets the one service it presents through its initializer.
+`GameExtensionHost` gives an extension the shared banners, the busy state, `copyText`, and a `perform` helper. It does not hand out services. An extension gets the one service it presents through its initializer.
 
 ## Extension model and mods (open question)
 

@@ -20,6 +20,7 @@ protocol GameExtensionHost: AnyObject {
 
     func setStatus(_ message: String?)
     func setError(_ message: String?)
+    func copyText(_ text: CopyText) -> String
     func copyToClipboard(_ text: String, label: String)
     func scrollToSection(_ sectionId: String)
     func refreshLibrary() async

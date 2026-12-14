@@ -2,8 +2,20 @@
   "common.action.openFolder": "Open Folder",
   "common.action.remove": "Remove",
   "common.action.cancel": "Cancel",
+  "common.action.dismiss": "Dismiss",
+  "common.action.copy": "Copy",
+  "common.action.ok": "OK",
+  "common.action.later": "Later",
+  "common.action.relaunchNow": "Relaunch Now",
+  "common.action.releaseNotes": "Release Notes",
+  "common.action.updateAndRelaunch": "Update & Relaunch",
+  "common.action.configureInSteam": "Configure in Steam",
+  "common.action.checkForUpdates": "Check for Updates",
 
   "common.label.status": "Status",
+  "common.label.configured": "Configured",
+  "common.label.error": "Error",
+  "common.label.none": "none",
 
   "common.status.installed": "Installed",
   "common.status.notInstalled": "Not installed",
@@ -12,5 +24,19 @@
   "common.status.optional": "Optional",
   "common.status.ready": "Ready",
   "common.status.on": "On",
-  "common.status.off": "Off"
+  "common.status.off": "Off",
+  "common.status.patched": "Patched",
+  "common.status.partial": "Partial",
+  "common.status.unpatched": "Unpatched",
+  "common.status.notOwned": "Not Owned",
+  "common.status.needsSetup": "Needs Setup",
+  "common.status.devBuild": "Dev Build",
+  "common.status.update": "Update",
+
+  "common.supportTier.verified": "Verified",
+  "common.supportTier.playable": "Playable",
+  "common.supportTier.testing": "Testing",
+  "common.supportTier.experimental": "Experimental",
+
+  "common.error.readFailed": "Could not read {fileName}: {reason}"
 }

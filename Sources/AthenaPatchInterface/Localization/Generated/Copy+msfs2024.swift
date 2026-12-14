@@ -401,5 +401,88 @@ extension Copy {
                 public static let title = CopyText(key: "msfs2024.runnerDiagnostics.logSummary.title", english: "NotProton / MoltenVK Telemetry")
             }
         }
+
+        public enum status {
+            public enum graphics {
+                public static func presetApplied(preset: String, currentPreset: String) -> CopyText {
+                    CopyText(key: "msfs2024.status.graphics.presetApplied", english: "Applied {preset} preset to UserCfg.opt (original preserved at UserCfg.opt.athena-backup; Preset={currentPreset}).", args: ["preset": preset, "currentPreset": currentPreset])
+                }
+                public static let backupRestored = CopyText(key: "msfs2024.status.graphics.backupRestored", english: "Restored your original UserCfg.opt settings.")
+            }
+
+            public enum flightMode {
+                public static let diagnostic = CopyText(key: "msfs2024.status.flightMode.diagnostic", english: "Enabled MSFS 2024 Diagnostic Counters (Metal HUD + 1s FPS/Memory + Fault stats).")
+                public static let clean = CopyText(key: "msfs2024.status.flightMode.clean", english: "Switched MSFS 2024 to Clean Flying Mode (diagnostic HUD & counters off).")
+            }
+
+            public enum log {
+                public static func notFound(path: String) -> CopyText {
+                    CopyText(key: "msfs2024.status.log.notFound", english: "No notproton-wine.log found yet at {path}.", args: ["path": path])
+                }
+                public static func analyzed(fileName: String) -> CopyText {
+                    CopyText(key: "msfs2024.status.log.analyzed", english: "Analyzed {fileName}.", args: ["fileName": fileName])
+                }
+            }
+
+            public enum simConnect {
+                public static let disabled = CopyText(key: "msfs2024.status.simConnect.disabled", english: "Disabled Athena SimConnect.xml configuration.")
+                public static func enabledLocal(port: String) -> CopyText {
+                    CopyText(key: "msfs2024.status.simConnect.enabledLocal", english: "Enabled MSFS 2024 SimConnect TCP (127.0.0.1:{port}). Restart MSFS 2024 if it was already running.", args: ["port": port])
+                }
+                public static func enabledLAN(port: String) -> CopyText {
+                    CopyText(key: "msfs2024.status.simConnect.enabledLAN", english: "Enabled MSFS 2024 SimConnect TCP (127.0.0.1 + LAN 0.0.0.0:{port}). Restart MSFS 2024 if it was already running.", args: ["port": port])
+                }
+            }
+
+            public enum traffic {
+                public static let enabled = CopyText(key: "msfs2024.status.traffic.enabled", english: "Enabled MSFS 2024 simulated air & parked traffic in UserCfg.opt.")
+                public static let disabled = CopyText(key: "msfs2024.status.traffic.disabled", english: "Disabled MSFS 2024 simulated air & parked traffic in UserCfg.opt (recommended for VATSIM).")
+            }
+
+            public enum externalATC {
+                public static let enabled = CopyText(key: "msfs2024.status.externalATC.enabled", english: "External ATC Mode (BeyondATC / VATSIM) enabled: SimConnect TCP ON and simulated traffic OFF. Set Character Volume to 0% once in MSFS Sound settings.")
+                public static let disabledSimConnectRestored = CopyText(key: "msfs2024.status.externalATC.disabledSimConnectRestored", english: "External ATC Mode off: simulated traffic re-enabled and SimConnect.xml restored.")
+                public static let disabledSimConnectKept = CopyText(key: "msfs2024.status.externalATC.disabledSimConnectKept", english: "External ATC Mode off: simulated traffic re-enabled (SimConnect TCP kept ON as configured).")
+            }
+
+            public enum vPilot {
+                public static let preparing = CopyText(key: "msfs2024.status.vPilot.preparing", english: "Preparing vPilot installation...")
+                public static func installed(version: String) -> CopyText {
+                    CopyText(key: "msfs2024.status.vPilot.installed", english: "Installed vPilot {version} with Audio for VATSIM resampler proxy.", args: ["version": version])
+                }
+                public static let launched = CopyText(key: "msfs2024.status.vPilot.launched", english: "Launched vPilot (VATSIM). Connect after loading into your aircraft in MSFS 2024.")
+                public static let stopped = CopyText(key: "msfs2024.status.vPilot.stopped", english: "Stopped vPilot cleanly.")
+            }
+
+            public enum fsltl {
+                public static let checkingRelease = CopyText(key: "msfs2024.status.fsltl.checkingRelease", english: "Checking the latest FSLTL Base Models release...")
+                public static let cancelling = CopyText(key: "msfs2024.status.fsltl.cancelling", english: "Cancelling...")
+                public static func installed(version: String) -> CopyText {
+                    CopyText(key: "msfs2024.status.fsltl.installed", english: "Installed FSLTL Traffic Base Models {version} into MSFS 2024 Community folder.", args: ["version": version])
+                }
+                public static func alreadyUpToDate(version: String) -> CopyText {
+                    CopyText(key: "msfs2024.status.fsltl.alreadyUpToDate", english: "FSLTL Traffic Base Models {version} is installed and is the latest release. Nothing was downloaded.", args: ["version": version])
+                }
+                public static let cancelled = CopyText(key: "msfs2024.status.fsltl.cancelled", english: "Cancelled the FSLTL Base Models install. The MSFS 2024 Community folder was left as it was.")
+                public static let removed = CopyText(key: "msfs2024.status.fsltl.removed", english: "Removed FSLTL Traffic Base Models from MSFS 2024 Community folder.")
+            }
+
+            public enum beyondATC {
+                public static let preparing = CopyText(key: "msfs2024.status.beyondATC.preparing", english: "Preparing BeyondATC installation...")
+                public static let installed = CopyText(key: "msfs2024.status.beyondATC.installed", english: "Installed BeyondATC in an isolated Rosetta 2 Wine prefix with SimConnect TCP wired.")
+                public static let toolbarInstalled = CopyText(key: "msfs2024.status.beyondATC.toolbarInstalled", english: "Installed BeyondATC Toolbar into MSFS 2024 Community folder.")
+                public static func toolbarInstalledVersion(version: String) -> CopyText {
+                    CopyText(key: "msfs2024.status.beyondATC.toolbarInstalledVersion", english: "Installed BeyondATC Toolbar v{version} into MSFS 2024 Community folder.", args: ["version": version])
+                }
+                public static let launched = CopyText(key: "msfs2024.status.beyondATC.launched", english: "Launched BeyondATC (-force-d3d11). Start a flight in MSFS 2024 and click Fly in BeyondATC.")
+                public static let stopped = CopyText(key: "msfs2024.status.beyondATC.stopped", english: "Stopped BeyondATC cleanly.")
+            }
+
+            public enum telemetry {
+                public static let yieldedToDaemon = CopyText(key: "msfs2024.status.telemetry.yieldedToDaemon", english: "Stopped the in-app Telemetry Bridge: the background daemon is enabled and bridges telemetry itself.")
+                public static let started = CopyText(key: "msfs2024.status.telemetry.started", english: "Started MSFS 2024 Telemetry & EFB Bridge (native Simlink + LAN EFB UDP).")
+                public static let stopped = CopyText(key: "msfs2024.status.telemetry.stopped", english: "Stopped MSFS 2024 Telemetry & EFB Bridge.")
+            }
+        }
     }
 }

@@ -60,6 +60,12 @@ final class MSFS2024DetailViewModel {
     }
 
     var isBusy: Bool { host?.isBusy ?? false }
+
+    /// Resolves a status or progress message through the host's catalog, falling back to the
+    /// English compiled into the key if the host has gone away.
+    private func text(_ copy: CopyText) -> String {
+        host?.copyText(copy) ?? copy.englishText
+    }
     var hostMemoryGB: Int { host?.hardware.memoryGB ?? 0 }
 
     var vPilotState: VPilotState { atcStatus.vPilot }
@@ -131,7 +137,10 @@ final class MSFS2024DetailViewModel {
             let state = try await runOffMain { [service] in try service.applyGraphicsPreset(preset, for: entry) }
             updateATC(userCfg: state)
             await host?.refreshLibrary()
-            return "Applied \(preset.displayName) preset to UserCfg.opt (original preserved at UserCfg.opt.athena-backup; Preset=\(state.currentPreset ?? preset.userCfgPresetName))."
+            return text(Copy.msfs2024.status.graphics.presetApplied(
+                preset: preset.displayName,
+                currentPreset: state.currentPreset ?? preset.userCfgPresetName
+            ))
         }
     }
 
@@ -139,7 +148,7 @@ final class MSFS2024DetailViewModel {
         await host?.perform { [self] in
             updateATC(userCfg: try await runOffMain { [service] in try service.restoreUserCfgBackup(for: entry) })
             await host?.refreshLibrary()
-            return "Restored your original UserCfg.opt settings."
+            return text(Copy.msfs2024.status.graphics.backupRestored)
         }
     }
 
@@ -147,20 +156,18 @@ final class MSFS2024DetailViewModel {
         await host?.perform { [self] in
             _ = try await runOffMain { [service] in try service.setFlightMode(diagnostic ? .diagnostic : .clean, for: entry) }
             await host?.refreshLibrary()
-            return diagnostic
-                ? "Enabled MSFS 2024 Diagnostic Counters (Metal HUD + 1s FPS/Memory + Fault stats)."
-                : "Switched MSFS 2024 to Clean Flying Mode (diagnostic HUD & counters off)."
+            return text(diagnostic ? Copy.msfs2024.status.flightMode.diagnostic : Copy.msfs2024.status.flightMode.clean)
         }
     }
 
     func scanLatestLog(for entry: LibraryEntry) async {
         let url = service.wineLogURL(for: entry)
         guard let summary = await runOffMain({ [service] in service.analyzeWineLog(for: entry) }) else {
-            host?.setStatus("No notproton-wine.log found yet at \(url.path).")
+            host?.setStatus(text(Copy.msfs2024.status.log.notFound(path: url.path)))
             return
         }
         logResultsByGame[entry.id] = summary
-        host?.setStatus("Analyzed \(url.lastPathComponent).")
+        host?.setStatus(text(Copy.msfs2024.status.log.analyzed(fileName: url.lastPathComponent)))
         host?.setError(nil)
     }
 
@@ -206,7 +213,7 @@ final class MSFS2024DetailViewModel {
     private func yieldTelemetryToDaemonIfEnabled() {
         guard telemetryDaemonStatus.isEnabled, telemetryTask != nil else { return }
         stopTelemetryBridge()
-        host?.setStatus("Stopped the in-app Telemetry Bridge: the background daemon is enabled and bridges telemetry itself.")
+        host?.setStatus(text(Copy.msfs2024.status.telemetry.yieldedToDaemon))
     }
 
     /// Fire-and-forget `reload`, for button actions and for use after an operation completes.
@@ -221,9 +228,11 @@ final class MSFS2024DetailViewModel {
             }
             updateATC(simConnect: state)
             refreshATCStatus(for: entry)
-            guard enabled else { return "Disabled Athena SimConnect.xml configuration." }
-            let scope = state.lanEnabled ? "127.0.0.1 + LAN 0.0.0.0:\(state.port)" : "127.0.0.1:\(state.port)"
-            return "Enabled MSFS 2024 SimConnect TCP (\(scope)). Restart MSFS 2024 if it was already running."
+            guard enabled else { return text(Copy.msfs2024.status.simConnect.disabled) }
+            let port = String(state.port)
+            return text(state.lanEnabled
+                ? Copy.msfs2024.status.simConnect.enabledLAN(port: port)
+                : Copy.msfs2024.status.simConnect.enabledLocal(port: port))
         }
     }
 
@@ -232,9 +241,7 @@ final class MSFS2024DetailViewModel {
             updateATC(userCfg: try await runOffMain { [service] in
                 try service.setSimulatedAirTraffic(enabled: enabled, for: entry)
             })
-            return enabled
-                ? "Enabled MSFS 2024 simulated air & parked traffic in UserCfg.opt."
-                : "Disabled MSFS 2024 simulated air & parked traffic in UserCfg.opt (recommended for VATSIM)."
+            return text(enabled ? Copy.msfs2024.status.traffic.enabled : Copy.msfs2024.status.traffic.disabled)
         }
     }
 
@@ -246,16 +253,16 @@ final class MSFS2024DetailViewModel {
             updateATC(simConnect: change.simConnect, userCfg: change.userCfg)
             refreshATCStatus(for: entry)
             if enabled {
-                return "External ATC Mode (BeyondATC / VATSIM) enabled: SimConnect TCP ON and simulated traffic OFF. Set Character Volume to 0% once in MSFS Sound settings."
+                return text(Copy.msfs2024.status.externalATC.enabled)
             }
-            return change.changedSimConnect
-                ? "External ATC Mode off: simulated traffic re-enabled and SimConnect.xml restored."
-                : "External ATC Mode off: simulated traffic re-enabled (SimConnect TCP kept ON as configured)."
+            return text(change.changedSimConnect
+                ? Copy.msfs2024.status.externalATC.disabledSimConnectRestored
+                : Copy.msfs2024.status.externalATC.disabledSimConnectKept)
         }
     }
 
     func installVPilot(for entry: LibraryEntry) async {
-        vPilotProgress = "Preparing vPilot installation..."
+        vPilotProgress = text(Copy.msfs2024.status.vPilot.preparing)
         defer { vPilotProgress = nil }
         await host?.perform { [self] in
             let state = try await service.installVPilot(for: entry) { [weak self] step in
@@ -264,7 +271,7 @@ final class MSFS2024DetailViewModel {
             updateATC(vPilot: state)
             refreshATCStatus(for: entry)
             await host?.refreshLibrary()
-            return "Installed vPilot \(state.installedVersion ?? "") with Audio for VATSIM resampler proxy."
+            return text(Copy.msfs2024.status.vPilot.installed(version: state.installedVersion ?? ""))
         }
     }
 
@@ -272,7 +279,7 @@ final class MSFS2024DetailViewModel {
         guard let host else { return }
         do {
             try await runOffMain { [service] in try service.launchVPilot(for: entry) }
-            host.setStatus("Launched vPilot (VATSIM). Connect after loading into your aircraft in MSFS 2024.")
+            host.setStatus(text(Copy.msfs2024.status.vPilot.launched))
             host.setError(nil)
             try? await Task.sleep(nanoseconds: 500_000_000)
             refreshATCStatus(for: entry)
@@ -285,7 +292,7 @@ final class MSFS2024DetailViewModel {
         await host?.perform { [self] in
             await service.stopVPilot()
             refreshATCStatus(for: entry)
-            return "Stopped vPilot cleanly."
+            return text(Copy.msfs2024.status.vPilot.stopped)
         }
     }
 
@@ -297,7 +304,7 @@ final class MSFS2024DetailViewModel {
     func installFSLTL(for entry: LibraryEntry) {
         guard !isInstallingFSLTL else { return }
         isInstallingFSLTL = true
-        fsltlProgress = "Checking the latest FSLTL Base Models release..."
+        fsltlProgress = text(Copy.msfs2024.status.fsltl.checkingRelease)
         fsltlInstallTask = Task { [weak self, service] in
             let outcome: Result<FSLTLInstallResult, Error>
             do {
@@ -316,7 +323,7 @@ final class MSFS2024DetailViewModel {
     func cancelFSLTLInstall() {
         guard isInstallingFSLTL, let task = fsltlInstallTask, !task.isCancelled else { return }
         task.cancel()
-        fsltlProgress = "Cancelling..."
+        fsltlProgress = text(Copy.msfs2024.status.fsltl.cancelling)
     }
 
     /// Progress steps hop to the main actor one by one, so a late one can arrive after the install
@@ -338,14 +345,14 @@ final class MSFS2024DetailViewModel {
             switch result.outcome {
             case .installed:
                 let version = result.state.installedVersion ?? result.releaseVersion
-                host?.setStatus("Installed FSLTL Traffic Base Models \(version) into MSFS 2024 Community folder.")
+                host?.setStatus(text(Copy.msfs2024.status.fsltl.installed(version: version)))
             case .alreadyUpToDate:
-                host?.setStatus("FSLTL Traffic Base Models \(result.releaseVersion) is installed and is the latest release. Nothing was downloaded.")
+                host?.setStatus(text(Copy.msfs2024.status.fsltl.alreadyUpToDate(version: result.releaseVersion)))
             }
         case .failure(let error) where error is CancellationError:
             refreshATCStatus(for: entry)
             host?.setError(nil)
-            host?.setStatus("Cancelled the FSLTL Base Models install. The MSFS 2024 Community folder was left as it was.")
+            host?.setStatus(text(Copy.msfs2024.status.fsltl.cancelled))
         case .failure(let error):
             refreshATCStatus(for: entry)
             host?.setError(error.localizedDescription)
@@ -357,14 +364,14 @@ final class MSFS2024DetailViewModel {
             let state = try await runOffMain { [service] in try service.removeFSLTL(for: entry) }
             updateATC(fsltl: state)
             refreshATCStatus(for: entry)
-            return "Removed FSLTL Traffic Base Models from MSFS 2024 Community folder."
+            return text(Copy.msfs2024.status.fsltl.removed)
         }
     }
 
     // MARK: - BeyondATC
 
     func installBeyondATC(fromInstallerURL installerURL: URL, for entry: LibraryEntry) async {
-        beyondATCProgress = "Preparing BeyondATC installation..."
+        beyondATCProgress = text(Copy.msfs2024.status.beyondATC.preparing)
         defer { beyondATCProgress = nil }
         await host?.perform { [self] in
             let state = try await service.installBeyondATC(fromInstallerURL: installerURL, for: entry) { [weak self] step in
@@ -372,7 +379,7 @@ final class MSFS2024DetailViewModel {
             }
             updateATC(beyondATC: state)
             refreshATCStatus(for: entry)
-            return "Installed BeyondATC in an isolated Rosetta 2 Wine prefix with SimConnect TCP wired."
+            return text(Copy.msfs2024.status.beyondATC.installed)
         }
     }
 
@@ -381,8 +388,8 @@ final class MSFS2024DetailViewModel {
             let state = try await service.installBeyondATCToolbar(fromURL: sourceURL, for: entry)
             updateATC(beyondATC: state)
             refreshATCStatus(for: entry)
-            let ver = state.toolbarVersion.map { "v\($0) " } ?? ""
-            return "Installed BeyondATC Toolbar \(ver)into MSFS 2024 Community folder."
+            return text(state.toolbarVersion.map { Copy.msfs2024.status.beyondATC.toolbarInstalledVersion(version: $0) }
+                ?? Copy.msfs2024.status.beyondATC.toolbarInstalled)
         }
     }
 
@@ -390,7 +397,7 @@ final class MSFS2024DetailViewModel {
         guard let host else { return }
         do {
             try await runOffMain { [service] in try service.launchBeyondATC(for: entry) }
-            host.setStatus("Launched BeyondATC (-force-d3d11). Start a flight in MSFS 2024 and click Fly in BeyondATC.")
+            host.setStatus(text(Copy.msfs2024.status.beyondATC.launched))
             host.setError(nil)
             try? await Task.sleep(nanoseconds: 500_000_000)
             refreshATCStatus(for: entry)
@@ -403,7 +410,7 @@ final class MSFS2024DetailViewModel {
         await host?.perform { [self] in
             await service.stopBeyondATC()
             refreshATCStatus(for: entry)
-            return "Stopped BeyondATC cleanly."
+            return text(Copy.msfs2024.status.beyondATC.stopped)
         }
     }
 
@@ -427,14 +434,14 @@ final class MSFS2024DetailViewModel {
             self?.telemetryTask = nil
             self?.telemetryState = service.telemetryBridge.inspect()
         }
-        host?.setStatus("Started MSFS 2024 Telemetry & EFB Bridge (native Simlink + LAN EFB UDP).")
+        host?.setStatus(text(Copy.msfs2024.status.telemetry.started))
     }
 
     func stopTelemetryBridge() {
         guard let task = telemetryTask else { return }
         task.cancel()
         telemetryTask = nil
-        host?.setStatus("Stopped MSFS 2024 Telemetry & EFB Bridge.")
+        host?.setStatus(text(Copy.msfs2024.status.telemetry.stopped))
     }
 
     func updateTelemetryConfig(_ mutate: (inout TelemetryBridgeConfig) -> Void) {
