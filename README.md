@@ -4,9 +4,9 @@
 
 # Athena Patch Project
 
-> **An open-source patching interface and macOS client for Windows games on Apple Silicon.**
+> **An(other) open-source patching interface and macOS client for Windows games on Apple Silicon.**
 
-**Athena Patch Project** makes running Windows Steam games on Apple Silicon (via CrossOver, D3DMetal, and Wine/[NotProton](https://github.com/NotProtonNot/NotProton) **1.3.0+**) clean, reversible, and low-friction — without pasting fragile walls of environment variables into Steam Launch Options or quitting Steam every time you tweak a setting.
+Yes, it is another insufferable project to help games run better on your mac. It doesn't wrap wine, so you'll have to have crossover for it to work. That said, it carries some nifty fixes for forza that I and MacGameFix(see Credits.md).  The other big one is MSFS2024. Fixing that took some real work.  Once someone notices, I imagine some of those fixes will migrate, and I hope they do (with attribution and transparacy, of course).  
 
 > **Requirement:** Athena Patch integrates with Steam through NotProton's plugin interface (`plugin-host.dylib`) and requires **NotProton 1.3.0 or newer**.
 
@@ -39,7 +39,7 @@ Then run `athena-patch doctor` to see what is installed and what is missing and,
 
 Well, this grew out of work helping patch Forza Horizon 6 for the great project [github.com/MathiasKowoll/MacGameFix](https://github.com/MathiasKowoll/MacGameFix). Mainly I wanted to centralize the work I was beginning on MSFS 2024 and keep it useful for work I could do to help contribute elsewhere. As I wanted more control over the design for MSFS (helpers for add-ons, SimConnect, VATSIM, etc.), I realized I needed a space for that to live. Hence this project. MSFS is the focus, but I've ported over many of the fixes MacGameFix has in their project as well for my own convenience. Use this tool, don't use this tool. I've tried to carry engineering principles from my career as a software engineer over into this project. That probably makes it over-engineered. Oh well, it's open-source and done in my spare time.
 
-Why the name? Athena is the goddess of wisdom, and her symbol is an owl. I like Owls.
+Why the name? Athena is the goddess of wisdom, and her symbol is an owl. I like Owls. Don't read too far into it. 
 
 ## Two-Layer Architecture
 
@@ -127,7 +127,7 @@ Microsoft Flight Simulator 2024 has its own group. These are the same operations
 | Command | What it does |
 | --- | --- |
 | `msfs status [--json]` | Shows flight mode, VATSIM Mode, SimConnect, simulated traffic, graphics preset and vPilot. |
-| `msfs vatsim <on\|off>` | Turns simulated traffic off and SimConnect TCP on for online flying. `off` undoes exactly what `on` changed. |
+| `msfs vatsim <on\|off>` | Turns simulated traffic off in msfs and turns on SimConnect TCP on for online flying. `off` undoes exactly what `on` changed. |
 | `msfs simconnect <on\|off> [--lan]` | Enables SimConnect TCP on `127.0.0.1:50500`. `--lan` also listens on the local network. |
 | `msfs traffic <on\|off>` | Switches simulated air and parked traffic in `UserCfg.opt`. |
 | `msfs preset <low\|medium\|high\|restore>` | Applies a graphics preset to `UserCfg.opt`, or restores the original. |
