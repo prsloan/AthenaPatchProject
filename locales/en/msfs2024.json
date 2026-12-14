@@ -97,7 +97,7 @@
 
   "msfs2024.beyondATC.title": "BeyondATC (Offline AI ATC & Traffic)",
   "msfs2024.beyondATC.statusInstalledToolbarOK": "Installed · Toolbar OK",
-  "msfs2024.beyondATC.description": "Runs BeyondATC in an isolated Rosetta 2 Wine prefix wired to MSFS 2024 via SimConnect TCP and the in-sim WebSocket toolbar (ws://127.0.0.1:41716). Download your licensed installer and optional toolbar from beyondatc.net, then select them below.",
+  "msfs2024.beyondATC.description": "Beyond ATC is an AI generated ATC that this app is not associated with. Beyond ATC uses flight plans generated via SimBrief which has a free version. They have a native mac client for downloading those plans into your EFB in game. Beyond ATC also reccomends something like FSLTL for model matching. Beyond ATC itself is not free. If you play flight sim a lot you already know it gets pricey. This will run BeyondATC in an isolated Rosetta 2 Wine prefix wired to MSFS 2024 via SimConnect TCP and the in-sim WebSocket toolbar (ws://127.0.0.1:41716). Download your licensed installer and optional toolbar from beyondatc.net, then select them below. The tool bar is super helpful in game as well, so I reccomend that.",
   "msfs2024.beyondATC.pill.appTitle": "App",
   "msfs2024.beyondATC.pill.appNotInstalled": "Not Installed",
   "msfs2024.beyondATC.pill.toolbarTitle": "In-Sim Toolbar",
@@ -159,6 +159,7 @@
   "msfs2024.telemetry.button.getSimlink": "Get Mac Simlink",
 
   "msfs2024.vPilot.title": "VATSIM · vPilot (Built-in Audio for VATSIM)",
+  "msfs2024.vPilot.description": "vPilot allow you to sign onto the VATSIM network and talk to actual virtual controllers. You must have a VATSIM account and abide by all VATSIM rules. This application is not associated with VATSIM in any official capacity, but the developer flies on it sometimes.",
   "msfs2024.vPilot.pill.clientTitle": "Client",
   "msfs2024.vPilot.pill.clientInstalled": "vPilot {version}",
   "msfs2024.vPilot.pill.clientNotInstalled": "Not Installed",
