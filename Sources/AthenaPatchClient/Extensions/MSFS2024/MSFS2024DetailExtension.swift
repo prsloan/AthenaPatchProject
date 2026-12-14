@@ -46,16 +46,24 @@ struct MSFS2024DetailExtension: GameDetailExtension {
     }
 
     func diagnosticActions(for entry: LibraryEntry) -> AnyView? {
-        AnyView(
-            Button("Analyze Wine Log") {
-                Task { await viewModel.scanLatestLog(for: entry) }
-            }
-            .buttonStyle(.bordered)
-        )
+        AnyView(MSFSAnalyzeWineLogButton(entry: entry, viewModel: viewModel))
     }
 
     func diagnosticResultView(for entry: LibraryEntry) -> AnyView? {
         AnyView(MSFSLogResultContainer(entryId: entry.id, viewModel: viewModel))
+    }
+}
+
+private struct MSFSAnalyzeWineLogButton: View {
+    let entry: LibraryEntry
+    let viewModel: MSFS2024DetailViewModel
+    @Environment(\.copy) private var copy
+
+    var body: some View {
+        Button(copy(Copy.msfs2024.diagnostics.analyzeWineLog)) {
+            Task { await viewModel.scanLatestLog(for: entry) }
+        }
+        .buttonStyle(.bordered)
     }
 }
 

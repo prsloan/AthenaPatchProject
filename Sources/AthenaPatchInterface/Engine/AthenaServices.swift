@@ -26,6 +26,8 @@ public struct AthenaLocations: Equatable, Sendable {
 
     /// Declarative `*.json` game manifests.
     public var gamesDirectory: URL { root.appendingPathComponent("games", isDirectory: true) }
+    /// Centralized copy catalogs (`locales/<lang>/*.json`).
+    public var localesDirectory: URL { root.appendingPathComponent("locales", isDirectory: true) }
     /// Locally compiled payloads. Present only in a source checkout; preferred over the cache when it exists.
     public var runtimeBuildDirectory: URL { root.appendingPathComponent("runtime/build", isDirectory: true) }
     /// Legacy bash installers used by `.legacyScript` manifests. Present only in a source checkout.
@@ -171,6 +173,8 @@ public struct AthenaServices: Sendable {
     public let readinessChecker: SystemReadinessChecker
     public let appInspector: AppInstallationInspector
     public let appSelfUpdater: AppSelfUpdater
+    /// Centralized copy catalog loaded from `locations.localesDirectory`.
+    public let copyCatalog: CopyCatalog
     /// Microsoft Flight Simulator 2024 helpers: graphics presets, flight mode, SimConnect, VATSIM Mode, vPilot.
     public let msfs2024: MSFS2024Service
     private let home: URL
@@ -189,6 +193,7 @@ public struct AthenaServices: Sendable {
         readinessChecker: SystemReadinessChecker,
         appInspector: AppInstallationInspector? = nil,
         appSelfUpdater: AppSelfUpdater? = nil,
+        copyCatalog: CopyCatalog? = nil,
         msfs2024: MSFS2024Service? = nil,
         home: URL = AthenaIdentity.homeDirectory()
     ) {
@@ -207,6 +212,7 @@ public struct AthenaServices: Sendable {
             payloadRepository: payloadRepository,
             inspector: resolvedInspector
         )
+        self.copyCatalog = copyCatalog ?? CopyCatalog.loadBestEffort(from: locations.localesDirectory)
         self.msfs2024 = msfs2024 ?? MSFS2024Service(
             profileStore: engine.profileStore,
             hookManager: hookManager,

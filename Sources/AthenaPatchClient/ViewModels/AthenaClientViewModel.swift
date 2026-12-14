@@ -110,6 +110,10 @@ final class AthenaClientViewModel: GameExtensionHost {
             if lastError != nil, warningBanner != nil { warningBanner = nil }
         }
     }
+    /// Why `locales/` could not be loaded, shown in the error banner until dismissed. Kept apart
+    /// from `lastError` because every successful operation clears that, including the library scan
+    /// at launch, and this stays true for the whole session.
+    var copyCatalogIssue: String?
     private(set) var readinessChecks: [ReadinessCheck] = []
     private(set) var hookStatus: AthenaHookStatus = .notProtonMissing
     /// Which runtime hooks are installed, which decides the activation token shown and written.
@@ -190,6 +194,10 @@ final class AthenaClientViewModel: GameExtensionHost {
         self.services = services
         self.skipAutomaticRemoteUpdateCheck = skipAutomaticRemoteUpdateCheck
         self.lastError = startupIssue
+        self.copyCatalogIssue = Self.describeCopyFailure(services)
+        if let copyCatalogIssue {
+            FileHandle.standardError.write(Data((copyCatalogIssue + "\n").utf8))
+        }
     }
 
     /// Wires the live services, keeping every valid manifest and reporting any that failed to load
@@ -201,6 +209,14 @@ final class AthenaClientViewModel: GameExtensionHost {
             services: AthenaServices(locations: locations, catalog: loaded.catalog),
             startupIssue: Self.describe(loaded.issues, gamesDirectory: locations.gamesDirectory)
         )
+    }
+
+    /// A broken `locales/` file does not blank the UI (every key carries its English text), but the
+    /// person who edited it needs to know their change was not picked up.
+    private static func describeCopyFailure(_ services: AthenaServices) -> String? {
+        guard let reason = services.copyCatalog.loadFailure else { return nil }
+        return "Could not load the copy catalog from \(services.locations.localesDirectory.path), "
+            + "so the built-in English text is shown. \(reason)"
     }
 
     private static func describe(_ issues: [CatalogLoadIssue], gamesDirectory: URL) -> String? {

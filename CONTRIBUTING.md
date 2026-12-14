@@ -56,6 +56,11 @@ bash runtime/tests/engine_profile_e2e/run.sh
 # 3. Declarative game manifest schema validation
 python3 scripts/validate-manifests.py
 
+# UI copy lives in locales/en/*.json. After editing it, regenerate the typed Swift keys;
+# --check (run by CI) fails when the generated files are stale.
+python3 scripts/generate-copy.py
+python3 scripts/generate-copy.py --check
+
 # 4. Build local runtime payloads into gitignored runtime/build/ (optional, requires llvm-mingw for Windows DLLs)
 bash scripts/build-engine.sh
 bash scripts/build-fh6-d3d12.sh

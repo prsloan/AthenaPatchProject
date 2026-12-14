@@ -1,0 +1,2 @@
+# Collapse generated typed copy catalogs in GitHub PR diffs so reviewers focus on locales/en/*.json.
+Sources/AthenaPatchInterface/Localization/Generated/*.swift linguist-generated=true
