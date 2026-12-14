@@ -19,6 +19,7 @@ cask "athena-patch-client" do
 
   zap trash: [
     "~/Library/Application Support/AthenaPatch",
+    "~/Library/LaunchAgents/com.prsloan.athena-patch.telemetry-bridge.plist",
     "~/Library/LaunchAgents/com.prsloan.athena-patch.update-checker.plist",
     "~/Library/Preferences/com.prsloan.athena-patch-client.plist",
   ]

@@ -6,11 +6,12 @@ import SwiftUI
 
 struct MSFSLogSummaryView: View {
     let summary: MSFSLogSummary
+    @Environment(\.copy) private var copy
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("NotProton / MoltenVK Telemetry", systemImage: "chart.xyaxis.line")
+                Label(copy(Copy.msfs2024.runnerDiagnostics.logSummary.title), systemImage: "chart.xyaxis.line")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AthenaTheme.gold)
                 Spacer()

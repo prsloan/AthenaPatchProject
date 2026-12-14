@@ -32,6 +32,8 @@ private struct MSFSStatusPayload: Codable {
     let telemetryEFBUDPEnabled: Bool
     let telemetryGDL90Enabled: Bool
     let telemetryTargetHost: String
+    let telemetryDaemonEnabled: Bool
+    let telemetryDaemonRunning: Bool
 }
 
 enum MSFSCommand {
@@ -45,7 +47,7 @@ enum MSFSCommand {
       \(AthenaIdentity.cliName) msfs log [--json]
       \(AthenaIdentity.cliName) msfs fsltl <install [--force]|remove>
       \(AthenaIdentity.cliName) msfs beyondatc <install <installer.exe>|toolbar <path>|launch|stop>
-      \(AthenaIdentity.cliName) msfs telemetry <run|status|config [--simlink on|off] [--efb on|off] [--gdl90 on|off] [--target <ipv4|broadcast>]>
+      \(AthenaIdentity.cliName) msfs telemetry <run [--watch]|status|daemon <status|enable|disable>|config [--simlink on|off] [--efb on|off] [--gdl90 on|off] [--target <ipv4|broadcast>]>
       \(AthenaIdentity.cliName) msfs vpilot <install|launch|stop>
     """
 
@@ -93,7 +95,9 @@ enum MSFSCommand {
                     telemetrySimlinkEnabled: status.telemetry.config.simlinkEnabled,
                     telemetryEFBUDPEnabled: status.telemetry.config.efbUDPEnabled,
                     telemetryGDL90Enabled: status.telemetry.config.gdl90Enabled,
-                    telemetryTargetHost: status.telemetry.config.targetHost
+                    telemetryTargetHost: status.telemetry.config.targetHost,
+                    telemetryDaemonEnabled: status.telemetryDaemon.isEnabled,
+                    telemetryDaemonRunning: status.telemetryDaemon.isRunning
                 ))
             } else {
                 print("\(entry.manifest.title): \(entry.isOwnedAndInstalled ? "installed" : "not installed")")
@@ -105,6 +109,7 @@ enum MSFSCommand {
                 print("  FSLTL Base Models:  \(describe(status.fsltl))")
                 print("  BeyondATC:          \(describe(status.beyondATC))")
                 print("  Telemetry Bridge:   \(describe(status.telemetry))")
+                print("  Telemetry Daemon:   \(describe(status.telemetryDaemon))")
                 print("  vPilot:             \(describe(status.vPilot))")
             }
 
@@ -235,6 +240,7 @@ enum MSFSCommand {
             switch argument {
             case "status":
                 let state = msfs.telemetryBridge.inspect()
+                let daemon = msfs.telemetryDaemonStatus()
                 if wantsJSON {
                     try printJSON(state.config)
                 } else {
@@ -244,6 +250,31 @@ enum MSFSCommand {
                     print("  EFB XGPS/XATT output:  \(state.config.efbUDPEnabled ? "on (UDP 49002)" : "off")")
                     print("  FAA GDL90 output:      \(state.config.gdl90Enabled ? "on (UDP 4000)" : "off")")
                     print("  UDP target:            \(state.config.targetHost.isEmpty ? "LAN broadcast" : state.config.targetHost)")
+                    print("  Background daemon:     \(describe(daemon))")
+                }
+
+            case "daemon":
+                let daemonAction = positional.dropFirst(2).first ?? "status"
+                switch daemonAction {
+                case "status":
+                    let daemon = msfs.telemetryDaemonStatus()
+                    if wantsJSON {
+                        try printJSON(daemon)
+                    } else {
+                        print("MSFS 2024 Telemetry Bridge Daemon: \(describe(daemon))")
+                        print("  Plist: \(daemon.plistPath)")
+                        print("  Log:   \(daemon.logPath)")
+                    }
+                case "enable":
+                    let res = try await msfs.enableTelemetryDaemon(for: entry)
+                    print(res.message)
+                    if !res.succeeded { exit(1) }
+                case "disable":
+                    let res = try await msfs.disableTelemetryDaemon()
+                    print(res.message)
+                    if !res.succeeded { exit(1) }
+                default:
+                    failUsage()
                 }
 
             case "config":
@@ -272,11 +303,16 @@ enum MSFSCommand {
                 print("Saved telemetry bridge config: \(describe(TelemetryBridgeState(simlinkAppInstalled: NavigraphSimlinkClient.isSimlinkAppInstalled(), config: saved))).")
 
             case "run":
+                let watchMode = args.contains("--watch")
                 let cfg = msfs.telemetryBridgeConfig()
                 let simPort = msfs.simConnectState(for: entry).port
-                print("Starting MSFS 2024 Telemetry & EFB Bridge (SimConnect 127.0.0.1:\(simPort))...")
+                print("Starting MSFS 2024 Telemetry & EFB Bridge\(watchMode ? " [watch daemon mode]" : "") (SimConnect 127.0.0.1:\(simPort))...")
                 print("  Outputs: \(describe(TelemetryBridgeState(simlinkAppInstalled: NavigraphSimlinkClient.isSimlinkAppInstalled(), config: cfg)))")
-                print("  Press Ctrl-C to stop.")
+                if watchMode {
+                    print("  Standby: waiting for MSFS 2024 SimConnect TCP on 127.0.0.1:\(simPort) before opening bridge sockets...")
+                } else {
+                    print("  Press Ctrl-C to stop.")
+                }
                 fflush(stdout)
                 final class PrintTracker: @unchecked Sendable {
                     let lock = NSLock()
@@ -285,7 +321,7 @@ enum MSFSCommand {
                     var lastPrint = Date.distantPast
                 }
                 let tracker = PrintTracker()
-                try await msfs.runTelemetryBridge(for: entry) { state in
+                try await msfs.runTelemetryBridge(for: entry, waitForSimConnect: watchMode) { state in
                     tracker.lock.lock()
                     defer { tracker.lock.unlock() }
                     if state.simConnectConnected != tracker.simConnected {
@@ -385,6 +421,11 @@ enum MSFSCommand {
         let target = state.config.targetHost.isEmpty ? "LAN broadcast" : state.config.targetHost
         if outputs.isEmpty { return "all outputs disabled" }
         return "\(outputs.joined(separator: ", ")) -> \(target)"
+    }
+
+    private static func describe(_ state: TelemetryBridgeAgentStatus) -> String {
+        guard state.isEnabled else { return "disabled (opt-in)" }
+        return state.isRunning ? "enabled, running (watching SimConnect)" : "enabled (launchd registered)"
     }
 
     private static func describe(_ state: BeyondATCState) -> String {

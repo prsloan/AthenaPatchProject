@@ -5,6 +5,7 @@ import AthenaPatchInterface
 import SwiftUI
 
 struct SidebarView: View {
+    @Environment(\.copy) private var copy
     @Bindable var viewModel: AthenaClientViewModel
 
     var body: some View {
@@ -32,24 +33,24 @@ struct SidebarView: View {
                     }
                 } header: {
                     HStack(spacing: 4) {
-                        Text("Library (\(viewModel.filteredEntries.count))")
+                        Text(copy(Copy.app.sidebar.libraryHeader(count: String(viewModel.filteredEntries.count))))
                         Button {
                             Task { await viewModel.rescanLibrary() }
                         } label: {
-                            Text("(Rescan: ⌘R)")
+                            Text(copy(Copy.app.sidebar.rescanShortcut))
                                 .foregroundStyle(AthenaTheme.muted)
                         }
                         .buttonStyle(.plain)
                         .disabled(viewModel.isBusy)
-                        .help("Rescan Steam libraries, readiness, and profiles (⌘R)")
+                        .help(copy(Copy.app.sidebar.rescanHelp))
                         Spacer(minLength: 0)
                     }
                 }
 
-                Section("System") {
+                Section(copy(Copy.app.sidebar.systemSection)) {
                     Label {
                         HStack(spacing: 6) {
-                            Text("System Readiness")
+                            Text(copy(Copy.app.sidebar.systemReadiness))
                             Spacer()
                             readinessBlip
                         }
@@ -83,7 +84,7 @@ struct SidebarView: View {
             Circle()
                 .fill(AthenaTheme.muted.opacity(0.5))
                 .frame(width: 8, height: 8)
-                .help("Checking host readiness…")
+                .help(copy(Copy.app.sidebar.readiness.checking))
         } else if missingCount > 0 {
             HStack(spacing: 5) {
                 Text("\(attentionCount)")
@@ -91,7 +92,7 @@ struct SidebarView: View {
                     .foregroundStyle(AthenaTheme.crimson)
                 statusDot(color: AthenaTheme.crimson)
             }
-            .help("\(missingCount) required component(s) missing — click to inspect")
+            .help(copy(Copy.app.sidebar.readiness.missingHelp(count: String(missingCount))))
         } else if warningCount > 0 {
             HStack(spacing: 5) {
                 Text("\(warningCount)")
@@ -99,10 +100,10 @@ struct SidebarView: View {
                     .foregroundStyle(AthenaTheme.amber)
                 statusDot(color: AthenaTheme.amber)
             }
-            .help("\(warningCount) readiness warning(s) — click to review")
+            .help(copy(Copy.app.sidebar.readiness.warningHelp(count: String(warningCount))))
         } else {
             statusDot(color: AthenaTheme.emerald)
-                .help("All \(checks.count) host readiness checks passed")
+                .help(copy(Copy.app.sidebar.readiness.allPassedHelp(count: String(checks.count))))
         }
     }
 
@@ -118,10 +119,10 @@ struct SidebarView: View {
             AthenaOwlMarkView(size: 36, withSquircleBackdrop: true)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Athena Patch")
+                Text(copy(Copy.app.sidebar.brandTitle))
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.white)
-                Text("v\(AthenaIdentity.version)")
+                Text(copy(Copy.app.sidebar.versionBadge(version: AthenaIdentity.version)))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(AthenaTheme.muted)
             }
@@ -135,7 +136,7 @@ struct SidebarView: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(AthenaTheme.muted)
                     .font(.caption)
-                TextField("Filter games…", text: $viewModel.searchText)
+                TextField(copy(Copy.app.sidebar.filterPlaceholder), text: $viewModel.searchText)
                     .textFieldStyle(.plain)
                     .font(.callout)
             }
@@ -155,7 +156,7 @@ struct SidebarView: View {
                     Image(systemName: "sparkles")
                         .font(.caption)
                         .foregroundStyle(AthenaTheme.gold)
-                    Text("Show unowned")
+                    Text(copy(Copy.app.sidebar.showUnowned))
                         .font(.caption.weight(.medium))
                 }
             }
@@ -176,11 +177,17 @@ struct SidebarView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
                 Spacer()
-                Text("macOS \(hw.macOSMajor).\(hw.macOSMinor)")
+                Text(copy(Copy.app.sidebar.hardwareOS(
+                    major: String(hw.macOSMajor),
+                    minor: String(hw.macOSMinor)
+                )))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(AthenaTheme.muted)
             }
-            Text("\(hw.logicalCores) cores · \(hw.memoryGB) GB unified memory")
+            Text(copy(Copy.app.sidebar.hardwareSummary(
+                cores: String(hw.logicalCores),
+                memoryGB: String(hw.memoryGB)
+            )))
                 .font(.caption2)
                 .foregroundStyle(AthenaTheme.muted)
         }

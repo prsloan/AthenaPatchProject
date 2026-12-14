@@ -6,6 +6,7 @@ import SwiftUI
 
 /// Shown instead of the patch controls when the game is not installed.
 struct UnownedDiscoveryCard: View {
+    @Environment(\.copy) private var copy
     let entry: LibraryEntry
     let viewModel: AthenaClientViewModel
 
@@ -14,11 +15,14 @@ struct UnownedDiscoveryCard: View {
             HStack {
                 Image(systemName: "bag.fill")
                     .foregroundStyle(AthenaTheme.gold)
-                Text("Not installed in your Steam library")
+                Text(copy(Copy.gamedetail.unowned.title))
                     .font(.headline)
                     .foregroundStyle(.white)
             }
-            Text("Athena Patch already has a verified profile and \(entry.recommendedProfile.profile.values.count) tuned settings ready for your \(viewModel.hardware.chipBrand). Once installed via Steam, Athena Patch will detect it automatically.")
+            Text(copy(Copy.gamedetail.unowned.description(
+                count: String(entry.recommendedProfile.profile.values.count),
+                chipBrand: viewModel.hardware.chipBrand
+            )))
                 .font(.callout)
                 .foregroundStyle(AthenaTheme.muted)
 
@@ -27,7 +31,7 @@ struct UnownedDiscoveryCard: View {
                     Button {
                         viewModel.openURL(clientURL)
                     } label: {
-                        Label("Open in Steam Store", systemImage: "arrow.up.forward.app")
+                        Label(copy(Copy.gamedetail.unowned.openSteamStore), systemImage: "arrow.up.forward.app")
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(AthenaTheme.gold)
@@ -37,7 +41,7 @@ struct UnownedDiscoveryCard: View {
                     Button {
                         viewModel.openURL(webURL)
                     } label: {
-                        Label("View on Web", systemImage: "safari")
+                        Label(copy(Copy.gamedetail.unowned.viewOnWeb), systemImage: "safari")
                     }
                     .buttonStyle(.bordered)
                 }
@@ -49,11 +53,12 @@ struct UnownedDiscoveryCard: View {
 
 /// In-game settings and performance tips from the manifest.
 struct GameTipsCard: View {
+    @Environment(\.copy) private var copy
     let entry: LibraryEntry
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Recommended In-Game & Performance Tips", systemImage: "lightbulb.fill")
+            Label(copy(Copy.gamedetail.tips.title), systemImage: "lightbulb.fill")
                 .font(.headline)
                 .foregroundStyle(AthenaTheme.gold)
             ForEach(entry.manifest.tips, id: \.self) { tip in
@@ -70,16 +75,37 @@ struct GameTipsCard: View {
     }
 }
 
-/// Hardware the fix was validated on, and upstream credits.
+/// Technical implementation details, hardware the fix was validated on, and upstream credits.
 struct HardwareAndCreditsCard: View {
+    @Environment(\.copy) private var copy
     let entry: LibraryEntry
     let viewModel: AthenaClientViewModel
 
     var body: some View {
+        let technicalDetails = entry.manifest.technicalSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasTechnical = technicalDetails.map { !$0.isEmpty } ?? false
+        let hasHardware = !entry.manifest.testedHardware.isEmpty
+        let hasCredits = !entry.manifest.credits.isEmpty
+
         VStack(alignment: .leading, spacing: 12) {
-            if !entry.manifest.testedHardware.isEmpty {
+            if let details = technicalDetails, hasTechnical {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Validated Hardware")
+                    Text(copy(Copy.gamedetail.info.technicalDetails))
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text(details)
+                        .font(.caption)
+                        .foregroundStyle(AthenaTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if hasHardware {
+                if hasTechnical {
+                    Divider().overlay(AthenaTheme.border)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(copy(Copy.gamedetail.info.validatedHardware))
                         .font(.headline)
                         .foregroundStyle(.white)
                     ForEach(entry.manifest.testedHardware, id: \.self) { hw in
@@ -90,10 +116,12 @@ struct HardwareAndCreditsCard: View {
                 }
             }
 
-            if !entry.manifest.credits.isEmpty {
-                Divider().overlay(AthenaTheme.border)
+            if hasCredits {
+                if hasTechnical || hasHardware {
+                    Divider().overlay(AthenaTheme.border)
+                }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Upstream Credits")
+                    Text(copy(Copy.gamedetail.info.upstreamCredits))
                         .font(.headline)
                         .foregroundStyle(.white)
                     ForEach(entry.manifest.credits, id: \.name) { credit in

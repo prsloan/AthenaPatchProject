@@ -147,6 +147,10 @@ public struct BeyondATCManager: Sendable {
         RosettaWineRunner.find(homeDirectory: homeDirectory, fs: fs)
     }
 
+    public func checkRunning() -> Bool {
+        runningCheck()
+    }
+
     public func inspect(msfsPrefix: URL?) -> BeyondATCState {
         let runner = findRosettaWineRunner()
         let installed = fs.fileExists(at: executableURL)

@@ -53,6 +53,7 @@ extension View {
 }
 
 struct StatusBadge: View {
+    @Environment(\.copy) private var copy
     let status: FixStatus
     var needsSetup: Bool = false
     var hasUpdate: Bool = false
@@ -75,13 +76,13 @@ struct StatusBadge: View {
     private var label: String {
         switch status {
         case .installed:
-            if needsSetup { return "Needs Setup" }
-            if hasUpdate { return isLocalDevBuild ? "Dev Build" : "Update" }
-            return "Patched"
-        case .partiallyInstalled: return "Partial"
-        case .notInstalled: return "Unpatched"
-        case .unowned: return "Not Owned"
-        case .error: return "Error"
+            if needsSetup { return copy(Copy.common.status.needsSetup) }
+            if hasUpdate { return copy(isLocalDevBuild ? Copy.common.status.devBuild : Copy.common.status.update) }
+            return copy(Copy.common.status.patched)
+        case .partiallyInstalled: return copy(Copy.common.status.partial)
+        case .notInstalled: return copy(Copy.common.status.unpatched)
+        case .unowned: return copy(Copy.common.status.notOwned)
+        case .error: return copy(Copy.common.label.error)
         }
     }
 
@@ -101,8 +102,10 @@ struct StatusBadge: View {
 
 /// Marks a Steam setting that already matches what the game needs.
 struct ConfiguredBadge: View {
+    @Environment(\.copy) private var copy
+
     var body: some View {
-        Text("Configured")
+        Text(copy(Copy.common.label.configured))
             .font(.caption2.weight(.semibold))
             .foregroundStyle(AthenaTheme.emerald)
             .padding(.horizontal, 8)
@@ -113,12 +116,13 @@ struct ConfiguredBadge: View {
 
 /// The primary action on a card that can write a Steam setting for the user.
 struct ConfigureInSteamButton: View {
+    @Environment(\.copy) private var copy
     let isDisabled: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Label("Configure in Steam", systemImage: "wand.and.stars")
+            Label(copy(Copy.common.action.configureInSteam), systemImage: "wand.and.stars")
                 .font(.caption.weight(.semibold))
         }
         .buttonStyle(.borderedProminent)
@@ -152,15 +156,25 @@ struct WarningBanner: View {
 }
 
 struct SupportTierBadge: View {
+    @Environment(\.copy) private var copy
     let tier: SupportTier
 
     var body: some View {
-        Text(tier.rawValue.capitalized)
+        Text(label)
             .font(.caption2.weight(.semibold))
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .foregroundStyle(tint)
             .background(Capsule().strokeBorder(tint.opacity(0.55), lineWidth: 1))
+    }
+
+    private var label: String {
+        switch tier {
+        case .verified: return copy(Copy.common.supportTier.verified)
+        case .playable: return copy(Copy.common.supportTier.playable)
+        case .testing: return copy(Copy.common.supportTier.testing)
+        case .experimental: return copy(Copy.common.supportTier.experimental)
+        }
     }
 
     private var tint: Color {

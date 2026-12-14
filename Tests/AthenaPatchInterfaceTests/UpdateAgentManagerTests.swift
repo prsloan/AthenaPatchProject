@@ -99,10 +99,52 @@ final class UpdateAgentManagerTests: XCTestCase {
         XCTAssertEqual(bootstrapFails.calls.last?.prefix(3), ["/bin/launchctl", "load", "-w"])
 
         let allFail = RecordingRunner { $0.first == "bootout" ? 0 : 5 }
-        let failed = try await UpdateAgentManager(home: tmpDir, runner: allFail, userID: 501)
-            .enable(cliExecutablePath: "/opt/homebrew/bin/athena-patch")
+        let failedMgr = UpdateAgentManager(home: tmpDir, runner: allFail, userID: 501)
+        _ = try await failedMgr.disable(unloadWithLaunchctl: false)
+        let failed = try await failedMgr.enable(cliExecutablePath: "/opt/homebrew/bin/athena-patch")
         XCTAssertFalse(failed.succeeded)
         XCTAssertTrue(failed.message.contains("bootstrap exit 5"), failed.message)
+        XCTAssertFalse(failedMgr.status().isEnabled, "a failed first enable must clean up its plist")
+    }
+
+    func testFailedReEnableKeepsThePlistThatWasAlreadyInstalled() async throws {
+        let working = UpdateAgentManager(home: tmpDir, runner: RecordingRunner(), userID: 501)
+        _ = try await working.enable(cliExecutablePath: "/opt/homebrew/bin/athena-patch")
+        XCTAssertTrue(working.status().isEnabled)
+
+        // bootout succeeds but launchd refuses every load, as it can while the old job is still stopping.
+        let allFail = RecordingRunner { $0.first == "bootout" ? 0 : 5 }
+        let mgr = UpdateAgentManager(home: tmpDir, runner: allFail, userID: 501)
+        let failed = try await mgr.enable(cliExecutablePath: "/opt/homebrew/bin/athena-patch")
+
+        XCTAssertFalse(failed.succeeded)
+        XCTAssertTrue(failed.message.contains("next login"), failed.message)
+        XCTAssertTrue(mgr.status().isEnabled, "a job the user had enabled must not be dropped by a failed re-enable")
+        XCTAssertEqual(
+            allFail.calls.filter { $0.contains("bootstrap") }.count, 2,
+            "bootstrap is retried once, because bootout can return before the old job is gone"
+        )
+    }
+
+    func testDisableFallsBackToPlainUnloadWithoutAPersistentDisableOverride() async throws {
+        let mgr = UpdateAgentManager(home: tmpDir, runner: RecordingRunner(), userID: 501)
+        _ = try await mgr.enable(cliExecutablePath: "/opt/homebrew/bin/athena-patch")
+
+        let bootoutFails = RecordingRunner { $0.first == "bootout" ? 3 : 0 }
+        _ = try await UpdateAgentManager(home: tmpDir, runner: bootoutFails, userID: 501).disable()
+        XCTAssertEqual(bootoutFails.calls.last, ["/bin/launchctl", "unload", mgr.plistURL.path])
+    }
+
+    func testScratchHomeWritesThePlistButNeverCallsLaunchctl() async throws {
+        let runner = RecordingRunner()
+        let mgr = UpdateAgentManager(home: tmpDir, runner: runner, userID: 501, registersWithLaunchd: false)
+
+        let enabled = try await mgr.enable(cliExecutablePath: "/opt/homebrew/bin/athena-patch")
+        XCTAssertTrue(enabled.succeeded, enabled.message)
+        XCTAssertTrue(mgr.status().isEnabled)
+        _ = try await mgr.disable()
+        XCTAssertFalse(mgr.status().isEnabled)
+        XCTAssertTrue(runner.calls.isEmpty, "a scratch home must leave the user's real launchd job alone")
     }
 
     func testLastReportRoundTripsAndIsKeptApartFromTheJobsStdout() throws {

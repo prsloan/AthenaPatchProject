@@ -5,6 +5,7 @@ import AthenaPatchInterface
 import SwiftUI
 
 struct ProfileEditorCard: View {
+    @Environment(\.copy) private var copy
     let entry: LibraryEntry
     /// The game's UI extension, which may contribute extra quick toggles.
     let detailExtension: (any GameDetailExtension)?
@@ -24,10 +25,10 @@ struct ProfileEditorCard: View {
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Live Runtime Profile (.env)")
+                    Text(copy(Copy.gamedetail.profile.title))
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("Loaded automatically by the Athena runtime hook before D3DMetal starts — edit anytime without restarting Steam.")
+                    Text(copy(Copy.gamedetail.profile.description))
                         .font(.caption)
                         .foregroundStyle(AthenaTheme.muted)
                 }
@@ -37,13 +38,13 @@ struct ProfileEditorCard: View {
                         editingEnvKey = nil
                         Task { await viewModel.resetProfileToDefaults(for: entry) }
                     } label: {
-                        Label("Reset to Defaults", systemImage: "arrow.counterclockwise")
+                        Label(copy(Copy.gamedetail.profile.resetDefaults), systemImage: "arrow.counterclockwise")
                             .font(.caption)
                     }
                     .buttonStyle(.bordered)
                     .tint(AthenaTheme.gold)
                     .disabled(viewModel.isBusy)
-                    .help("Restore this game's .env profile to the standard Athena Patch defaults")
+                    .help(copy(Copy.gamedetail.profile.resetDefaultsHelp))
                 }
                 if appId > 0 {
                     let url = viewModel.profileURL(for: appId)
@@ -51,19 +52,19 @@ struct ProfileEditorCard: View {
                         let hw = viewModel.hardware
                         let header = "Athena Patch .env for \(entry.manifest.title) (AppID \(appId)) on \(hw.chipBrand) (macOS \(hw.macOSMajor).\(hw.macOSMinor), \(hw.memoryGB) GB)"
                         let envText = entry.activeProfile?.serializeEnv(headerComment: header) ?? ""
-                        viewModel.copyToClipboard(envText, label: ".env profile")
+                        viewModel.copyToClipboard(envText, label: copy(Copy.gamedetail.profile.copyEnvClipboardLabel))
                     } label: {
-                        Label("Copy .env", systemImage: "doc.on.doc")
+                        Label(copy(Copy.gamedetail.profile.copyEnv), systemImage: "doc.on.doc")
                             .font(.caption)
                     }
                     .buttonStyle(.bordered)
                     .disabled(entry.activeProfile == nil)
-                    .help("Copy active .env settings to paste into a GitHub issue or troubleshooting report")
+                    .help(copy(Copy.gamedetail.profile.copyEnvHelp))
 
                     Button {
                         Finder.reveal(url)
                     } label: {
-                        Label("Reveal .env", systemImage: "doc.text")
+                        Label(copy(Copy.gamedetail.profile.revealEnv), systemImage: "doc.text")
                             .font(.caption)
                     }
                     .buttonStyle(.bordered)
@@ -74,14 +75,14 @@ struct ProfileEditorCard: View {
             if appId > 0 {
                 HStack(spacing: 16) {
                     quickBoolToggle(
-                        title: "Metal Performance HUD",
+                        title: copy(Copy.gamedetail.profile.toggleMetalHUD),
                         key: "MTL_HUD_ENABLED",
                         appId: appId,
                         isOn: activeValues["MTL_HUD_ENABLED"] == "1"
                     )
                     if entry.manifest.graphicsBackend.localizedCaseInsensitiveContains("D3DMetal") {
                         quickBoolToggle(
-                            title: "Disable Ray Tracing (DXR Off)",
+                            title: copy(Copy.gamedetail.profile.toggleDisableDXR),
                             key: "D3DM_SUPPORT_DXR",
                             appId: appId,
                             isOn: activeValues["D3DM_SUPPORT_DXR"] == "0",
@@ -103,9 +104,10 @@ struct ProfileEditorCard: View {
             Divider().overlay(AthenaTheme.border)
 
             DisclosureGroup(
-                showEnvVariables
-                    ? "Hide Environment Variables (\(sortedKeys.count))"
-                    : "Edit Environment Variables (\(sortedKeys.count))",
+                copy(showEnvVariables
+                    ? Copy.gamedetail.profile.hideEnvVars(count: String(sortedKeys.count))
+                    : Copy.gamedetail.profile.editEnvVars(count: String(sortedKeys.count))
+                ),
                 isExpanded: $showEnvVariables
             ) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -123,7 +125,7 @@ struct ProfileEditorCard: View {
                                         .frame(minWidth: 230, alignment: .leading)
 
                                     if editingEnvKey == key {
-                                        TextField("value", text: $editingEnvValue)
+                                        TextField(copy(Copy.gamedetail.profile.valuePlaceholder), text: $editingEnvValue)
                                             .textFieldStyle(.roundedBorder)
                                             .font(.caption.monospaced())
                                             .onSubmit {
@@ -136,22 +138,22 @@ struct ProfileEditorCard: View {
                                             editingEnvKey = nil
                                             Task { await viewModel.setProfileValue(val, forKey: key, appId: appId) }
                                         } label: {
-                                            Label("Save \(key)", systemImage: "checkmark.circle.fill")
+                                            Label(copy(Copy.gamedetail.profile.saveKey(key: key)), systemImage: "checkmark.circle.fill")
                                                 .labelStyle(.iconOnly)
                                                 .foregroundStyle(AthenaTheme.emerald)
                                         }
                                         .buttonStyle(.plain)
-                                        .help("Save \(key)")
+                                        .help(copy(Copy.gamedetail.profile.saveKey(key: key)))
 
                                         Button {
                                             editingEnvKey = nil
                                         } label: {
-                                            Label("Cancel editing \(key)", systemImage: "xmark.circle")
+                                            Label(copy(Copy.gamedetail.profile.cancelEditKey(key: key)), systemImage: "xmark.circle")
                                                 .labelStyle(.iconOnly)
                                                 .foregroundStyle(AthenaTheme.muted)
                                         }
                                         .buttonStyle(.plain)
-                                        .help("Cancel editing \(key)")
+                                        .help(copy(Copy.gamedetail.profile.cancelEditKey(key: key)))
                                     } else {
                                         Text(activeValues[key].map { $0.isEmpty ? "\"\"" : $0 } ?? "")
                                             .font(.caption.monospaced())
@@ -162,23 +164,23 @@ struct ProfileEditorCard: View {
                                             editingEnvKey = key
                                             editingEnvValue = activeValues[key] ?? ""
                                         } label: {
-                                            Label("Edit \(key)", systemImage: "pencil")
+                                            Label(copy(Copy.gamedetail.profile.editKey(key: key)), systemImage: "pencil")
                                                 .labelStyle(.iconOnly)
                                                 .font(.caption)
                                                 .foregroundStyle(AthenaTheme.muted)
                                         }
                                         .buttonStyle(.plain)
-                                        .help("Edit \(key)")
+                                        .help(copy(Copy.gamedetail.profile.editKey(key: key)))
 
                                         Button {
                                             Task { await viewModel.setProfileValue(nil, forKey: key, appId: appId) }
                                         } label: {
-                                            Label("Remove \(key)", systemImage: "xmark.circle.fill")
+                                            Label(copy(Copy.gamedetail.profile.removeKey(key: key)), systemImage: "xmark.circle.fill")
                                                 .labelStyle(.iconOnly)
                                                 .foregroundStyle(AthenaTheme.muted)
                                         }
                                         .buttonStyle(.plain)
-                                        .help("Remove \(key)")
+                                        .help(copy(Copy.gamedetail.profile.removeKey(key: key)))
                                     }
                                 }
                                 .padding(.horizontal, 10)
@@ -193,18 +195,18 @@ struct ProfileEditorCard: View {
 
                     if appId > 0 {
                         HStack(spacing: 8) {
-                            TextField("ENV_KEY", text: $newEnvKey)
+                            TextField(copy(Copy.gamedetail.profile.keyPlaceholder), text: $newEnvKey)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.caption.monospaced())
                                 .frame(maxWidth: 220)
-                            TextField("value", text: $newEnvValue)
+                            TextField(copy(Copy.gamedetail.profile.valuePlaceholder), text: $newEnvValue)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.caption.monospaced())
-                            Button("Set") {
+                            Button(copy(Copy.gamedetail.profile.setButton)) {
                                 let k = newEnvKey.trimmingCharacters(in: .whitespaces)
                                 let v = newEnvValue
                                 guard GameProfile.isValidEnvKey(k) else {
-                                    viewModel.lastError = "Invalid environment variable key '\(k)'."
+                                    viewModel.lastError = copy(Copy.gamedetail.profile.invalidKeyError(key: k))
                                     return
                                 }
                                 newEnvKey = ""
@@ -227,12 +229,12 @@ struct ProfileEditorCard: View {
 
     private var emptyProfileMessage: String {
         if entry.recommendedProfile.profile.values.isEmpty {
-            return "No runtime variables are required for \(entry.manifest.title). Use the options above or fields below to add optional overrides."
+            return copy(Copy.gamedetail.profile.emptyNoVarsRequired(title: entry.manifest.title))
         }
         if entry.fixStatus == .installed {
-            return "No runtime variables are currently set."
+            return copy(Copy.gamedetail.profile.emptyNoneSet)
         }
-        return "No active .env profile yet. Click \"Apply Latest Patch\" above to generate one for your Mac."
+        return copy(Copy.gamedetail.profile.emptyNotPatched)
     }
 
     /// Says that `.env` settings will not reach the game, once Steam's config shows its Launch
@@ -246,9 +248,12 @@ struct ProfileEditorCard: View {
 
         let token = viewModel.runtimeHookActivationToken
         let remedy = minimalLine?.contains(token) == true
-            ? "configure Minimal Steam Launch Options below"
-            : "add \(token) before \(SteamConfigManager.launchCommandPlaceholder) in Steam Launch Options"
-        return "Steam Launch Options do not activate the Athena runtime hook yet — Metal HUD and .env toggles will not take effect in-game until you \(remedy)."
+            ? copy(Copy.gamedetail.profile.inactiveHookRemedyBelow)
+            : copy(Copy.gamedetail.profile.inactiveHookRemedyManual(
+                token: token,
+                placeholder: SteamConfigManager.launchCommandPlaceholder
+            ))
+        return copy(Copy.gamedetail.profile.inactiveHookWarning(remedy: remedy))
     }
 
     private func quickBoolToggle(

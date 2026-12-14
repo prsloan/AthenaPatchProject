@@ -8,6 +8,7 @@ struct MSFSRunnerAndDevModeCard: View {
     let entry: LibraryEntry
     let viewModel: MSFS2024DetailViewModel
     @AppStorage("athena.msfs2024.devMode") private var devModeEnabled: Bool = false
+    @Environment(\.copy) private var copy
 
     private static let unloadedInspection = RunnerStackInspection(
         runnerCloneExists: false,
@@ -31,23 +32,23 @@ struct MSFSRunnerAndDevModeCard: View {
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("MSFS 2024 Runner Stack & Diagnostics", systemImage: "airplane.circle.fill")
+                Label(copy(Copy.msfs2024.runnerDiagnostics.title), systemImage: "airplane.circle.fill")
                     .font(.headline)
                     .foregroundStyle(.white)
                 Spacer()
-                Toggle("Dev Mode", isOn: $devModeEnabled)
+                Toggle(copy(Copy.msfs2024.runnerDiagnostics.devModeToggle), isOn: $devModeEnabled)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(devModeEnabled ? AthenaTheme.gold : AthenaTheme.muted)
-                    .help("Show MoltenVK/Wine diagnostic switches and frame/memory log analyzers.")
+                    .help(copy(Copy.msfs2024.runnerDiagnostics.devModeHelp))
             }
 
             HStack(spacing: 10) {
                 let runnerPillValue: String = {
-                    if !inspection.runnerCloneExists { return "Launch once in Steam" }
-                    if !inspection.isRunnerSupported { return "Unsupported Runner" }
-                    return "Ready"
+                    if !inspection.runnerCloneExists { return copy(Copy.msfs2024.runnerDiagnostics.pill.runnerLaunchOnce) }
+                    if !inspection.isRunnerSupported { return copy(Copy.msfs2024.runnerDiagnostics.pill.runnerUnsupported) }
+                    return copy(Copy.common.status.ready)
                 }()
                 let runnerPillTint: Color = {
                     if !inspection.runnerCloneExists { return AthenaTheme.amber }
@@ -55,42 +56,49 @@ struct MSFSRunnerAndDevModeCard: View {
                     return AthenaTheme.emerald
                 }()
                 AthenaStatusPill(
-                    title: "Runner Clone",
+                    title: copy(Copy.msfs2024.runnerDiagnostics.pill.runnerCloneTitle),
                     value: runnerPillValue,
                     tint: runnerPillTint
                 )
 
                 let aarch64Mat = inspection.materializedDirectories["lib/aarch64"] ?? false
                 AthenaStatusPill(
-                    title: "lib/aarch64",
-                    value: aarch64Mat ? "APFS Isolated" : "Auto-clones on Apply",
+                    title: copy(Copy.msfs2024.runnerDiagnostics.pill.aarch64Title),
+                    value: copy(aarch64Mat ? Copy.msfs2024.runnerDiagnostics.pill.aarch64Isolated : Copy.msfs2024.runnerDiagnostics.pill.aarch64AutoClone),
                     tint: aarch64Mat ? AthenaTheme.emerald : AthenaTheme.muted
                 )
 
                 let cacheFmt = inspection.moltenVKCacheFormat ?? "hb5"
                 AthenaStatusPill(
-                    title: "MoltenVK \(cacheFmt) Cache",
-                    value: "\(inspection.activeCacheFileCount) active / \(inspection.savedCacheFileCount) saved",
+                    title: copy(Copy.msfs2024.runnerDiagnostics.pill.cacheTitle(format: cacheFmt)),
+                    value: copy(Copy.msfs2024.runnerDiagnostics.pill.cacheValue(
+                        active: String(inspection.activeCacheFileCount),
+                        saved: String(inspection.savedCacheFileCount)
+                    )),
                     tint: inspection.activeCacheFileCount > 0 ? AthenaTheme.emerald : AthenaTheme.muted
                 )
 
                 AthenaStatusPill(
-                    title: "Flight Mode",
-                    value: diagActive ? "Diagnostic" : "Clean Flying",
+                    title: copy(Copy.msfs2024.runnerDiagnostics.pill.flightModeTitle),
+                    value: copy(diagActive ? Copy.msfs2024.runnerDiagnostics.pill.flightModeDiagnostic : Copy.msfs2024.runnerDiagnostics.pill.flightModeClean),
                     tint: diagActive ? AthenaTheme.amber : AthenaTheme.violet
                 )
             }
             .redacted(reason: isLoaded ? [] : .placeholder)
 
             if inspection.isGameRunning {
-                WarningBanner(text: "FlightSimulator2024.exe is currently running. Quit the simulator before applying or restoring runner stack files.")
+                WarningBanner(text: copy(Copy.msfs2024.runnerDiagnostics.warning.gameRunning))
             }
 
             if inspection.runnerCloneExists && !inspection.isRunnerSupported {
                 let active = inspection.activeRunnerName ?? "unknown"
                 let supported = (entry.manifest.runnerStack?.runnerVariants ?? []).map(\.label).joined(separator: ", ")
                 WarningBanner(
-                    text: "Active NotProton runner (\(active)) is not yet supported for \(entry.manifest.title). Supported: \(supported). Switch Steam Compatibility to a supported runner before applying."
+                    text: copy(Copy.msfs2024.runnerDiagnostics.warning.unsupportedRunner(
+                        active: active,
+                        title: entry.manifest.title,
+                        supported: supported
+                    ))
                 )
             }
 
@@ -99,18 +107,18 @@ struct MSFSRunnerAndDevModeCard: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("Developer & Telemetry Switches")
+                        Text(copy(Copy.msfs2024.runnerDiagnostics.devSwitches.title))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(AthenaTheme.gold)
                         Spacer()
-                        Button("Clean Flying Mode") {
+                        Button(copy(Copy.msfs2024.runnerDiagnostics.devSwitches.cleanFlying)) {
                             Task { await viewModel.applyFlightMode(diagnostic: false, for: entry) }
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(viewModel.isBusy)
 
-                        Button("Enable Diagnostic Counters") {
+                        Button(copy(Copy.msfs2024.runnerDiagnostics.devSwitches.enableDiagnostic)) {
                             Task { await viewModel.applyFlightMode(diagnostic: true, for: entry) }
                         }
                         .buttonStyle(.borderedProminent)
@@ -121,17 +129,17 @@ struct MSFSRunnerAndDevModeCard: View {
                     }
 
                     HStack(spacing: 16) {
-                        devToggle("Metal HUD", key: "MTL_HUD_ENABLED", onVal: "1", offVal: nil, appId: appId, env: env)
-                        devToggle("1s FPS/Mem Stats", key: "HB_MVK_BARRIERSTAT", onVal: "1", offVal: nil, appId: appId, env: env)
-                        devToggle("Fault Counters", key: "HB_FAULTSTAT", onVal: "1", offVal: nil, appId: appId, env: env)
-                        devToggle("Verbose MVK Log", key: "MVK_CONFIG_LOG_LEVEL", onVal: "2", offVal: "1", appId: appId, env: env)
+                        devToggle(copy(Copy.msfs2024.runnerDiagnostics.devSwitches.metalHUD), key: "MTL_HUD_ENABLED", onVal: "1", offVal: nil, appId: appId, env: env)
+                        devToggle(copy(Copy.msfs2024.runnerDiagnostics.devSwitches.fpsMemStats), key: "HB_MVK_BARRIERSTAT", onVal: "1", offVal: nil, appId: appId, env: env)
+                        devToggle(copy(Copy.msfs2024.runnerDiagnostics.devSwitches.faultCounters), key: "HB_FAULTSTAT", onVal: "1", offVal: nil, appId: appId, env: env)
+                        devToggle(copy(Copy.msfs2024.runnerDiagnostics.devSwitches.verboseMVKLog), key: "MVK_CONFIG_LOG_LEVEL", onVal: "2", offVal: "1", appId: appId, env: env)
                     }
 
                     HStack(spacing: 10) {
                         Button {
                             Task { await viewModel.scanLatestLog(for: entry) }
                         } label: {
-                            Label("Read Latest Wine Log", systemImage: "doc.text.magnifyingglass")
+                            Label(copy(Copy.msfs2024.runnerDiagnostics.button.readWineLog), systemImage: "doc.text.magnifyingglass")
                                 .font(.caption)
                         }
                         .buttonStyle(.bordered)
@@ -140,7 +148,7 @@ struct MSFSRunnerAndDevModeCard: View {
                             Button {
                                 Finder.reveal(path: cacheDir)
                             } label: {
-                                Label("Reveal MVK Cache", systemImage: "folder")
+                                Label(copy(Copy.msfs2024.runnerDiagnostics.button.revealMVKCache), systemImage: "folder")
                                     .font(.caption)
                             }
                             .buttonStyle(.bordered)

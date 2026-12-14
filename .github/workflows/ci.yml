@@ -38,5 +38,10 @@ jobs:
       - name: Validate declarative game manifests
         run: python3 scripts/validate-manifests.py
 
+      - name: Validate copy catalogs and check the generated Swift keys are current
+        run: |
+          python3 scripts/test-generate-copy.py
+          python3 scripts/generate-copy.py --check
+
       - name: Run legacy FH6 options tests
         run: python3 legacy/fixes/test-fh6-options.py

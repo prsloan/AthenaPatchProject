@@ -7,9 +7,30 @@ import SwiftUI
 
 @main
 struct AthenaPatchClientApp: App {
-    @State private var viewModel = AthenaClientViewModel()
+    @State private var viewModel: AthenaClientViewModel
+    #if DEBUG
+    @State private var devSession: DevScenarioSession?
+    @State private var sceneIdentity = UUID()
+    #endif
 
     init() {
+        #if DEBUG
+        if let initialScenario = DevScenario.fromProcessLaunch(),
+           let session = try? DevScenarioBuilder.createSession(for: initialScenario) {
+            _devSession = State(initialValue: session)
+            _viewModel = State(initialValue: AthenaClientViewModel(
+                services: session.services,
+                startupIssue: session.startupIssue,
+                skipAutomaticRemoteUpdateCheck: true
+            ))
+        } else {
+            _devSession = State(initialValue: nil)
+            _viewModel = State(initialValue: AthenaClientViewModel())
+        }
+        #else
+        _viewModel = State(initialValue: AthenaClientViewModel())
+        #endif
+
         // A packaged .app gets its Dock icon, activation policy and focus from Info.plist and
         // LaunchServices. Only a bare SwiftPM executable (`swift run AthenaPatchClient`) has no
         // bundle, and would otherwise start as a background process with no Dock icon or focus.
@@ -21,7 +42,27 @@ struct AthenaPatchClientApp: App {
 
     var body: some Scene {
         WindowGroup(AthenaIdentity.clientName) {
+            #if DEBUG
+            RootContentView(
+                viewModel: viewModel,
+                activeScenario: devSession?.scenario,
+                onSelectScenario: { selectDevScenario($0) }
+            )
+            .id(sceneIdentity)
+            .environment(\.copy, CopyReader(catalog: viewModel.services.copyCatalog))
+            .frame(minWidth: 960, minHeight: 640)
+            .preferredColorScheme(.dark)
+            .toolbarBackground(AthenaTheme.canvas, for: .windowToolbar)
+            .toolbarBackground(.visible, for: .windowToolbar)
+            .task(id: sceneIdentity) {
+                await viewModel.bootstrap()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                devSession?.cleanup()
+            }
+            #else
             RootContentView(viewModel: viewModel)
+                .environment(\.copy, CopyReader(catalog: viewModel.services.copyCatalog))
                 .frame(minWidth: 960, minHeight: 640)
                 .preferredColorScheme(.dark)
                 .toolbarBackground(AthenaTheme.canvas, for: .windowToolbar)
@@ -29,32 +70,94 @@ struct AthenaPatchClientApp: App {
                 .task {
                     await viewModel.bootstrap()
                 }
+            #endif
         }
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unifiedCompact)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("Check for Updates…") {
+                Button(viewModel.services.copyCatalog.text(Copy.app.menu.checkForUpdates)) {
                     Task { await viewModel.checkForRemoteUpdates(presentDialog: true) }
                 }
                 .disabled(viewModel.isBusy)
             }
             CommandGroup(after: .sidebar) {
-                Button("Rescan Library") {
+                Button(viewModel.services.copyCatalog.text(Copy.app.menu.rescanLibrary)) {
                     Task { await viewModel.rescanLibrary() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(viewModel.isBusy)
             }
+            #if DEBUG
+            CommandMenu("Dev Scenarios") {
+                Button {
+                    selectDevScenario(nil)
+                } label: {
+                    if devSession == nil {
+                        Label("Live System (Real Mac)", systemImage: "checkmark")
+                    } else {
+                        Text("Live System (Real Mac)")
+                    }
+                }
+                Divider()
+                ForEach(DevScenario.allCases) { scenario in
+                    Button {
+                        selectDevScenario(scenario)
+                    } label: {
+                        if devSession?.scenario == scenario {
+                            Label(scenario.title, systemImage: "checkmark")
+                        } else {
+                            Text(scenario.title)
+                        }
+                    }
+                }
+            }
+            #endif
         }
     }
+
+    #if DEBUG
+    private func selectDevScenario(_ scenario: DevScenario?) {
+        devSession?.cleanup()
+        if let scenario {
+            do {
+                let session = try DevScenarioBuilder.createSession(for: scenario)
+                devSession = session
+                viewModel = AthenaClientViewModel(
+                    services: session.services,
+                    startupIssue: session.startupIssue,
+                    skipAutomaticRemoteUpdateCheck: true
+                )
+            } catch {
+                devSession = nil
+                let fallback = AthenaClientViewModel()
+                fallback.lastError = "Failed to build dev scenario '\(scenario.rawValue)': \(error.localizedDescription)"
+                viewModel = fallback
+            }
+        } else {
+            devSession = nil
+            viewModel = AthenaClientViewModel()
+        }
+        sceneIdentity = UUID()
+    }
+    #endif
 }
 
 private struct RootContentView: View {
+    @Environment(\.copy) private var copy
     @Bindable var viewModel: AthenaClientViewModel
+    #if DEBUG
+    var activeScenario: DevScenario? = nil
+    var onSelectScenario: ((DevScenario?) -> Void)? = nil
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
+            #if DEBUG
+            if let scenario = activeScenario {
+                devScenarioBannerBar(scenario: scenario)
+            }
+            #endif
             appUpdateBannerBar
             bannerBar
 
@@ -94,6 +197,47 @@ private struct RootContentView: View {
         }
     }
 
+    #if DEBUG
+    private func devScenarioBannerBar(scenario: DevScenario) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "flask.fill")
+                .foregroundStyle(AthenaTheme.gold)
+            Text("Dev Scenario:")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(AthenaTheme.gold)
+            Text(scenario.title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+            Text("— Isolated temp sandbox (live Mac untouched)")
+                .font(.caption2)
+                .foregroundStyle(AthenaTheme.muted)
+                .lineLimit(1)
+            Spacer()
+            if let onSelectScenario {
+                Menu("Switch Scenario") {
+                    ForEach(DevScenario.allCases) { item in
+                        Button(item.title) {
+                            onSelectScenario(item)
+                        }
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .font(.caption.weight(.semibold))
+                .fixedSize()
+
+                Button("Exit to Live") {
+                    onSelectScenario(nil)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(AthenaTheme.violet.opacity(0.28))
+    }
+    #endif
+
     @ViewBuilder
     private var appUpdateBannerBar: some View {
         if let install = viewModel.installationReport,
@@ -102,10 +246,14 @@ private struct RootContentView: View {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                     .foregroundStyle(AthenaTheme.gold)
-                Text("\(AthenaIdentity.clientName) v\(diskVersion) is installed on disk (you are running v\(install.runningVersion)). Relaunch to finish updating.")
+                Text(copy(Copy.app.updateBanner.relaunchRequired(
+                    clientName: AthenaIdentity.clientName,
+                    diskVersion: diskVersion,
+                    runningVersion: install.runningVersion
+                )))
                     .font(.caption.weight(.medium))
                 Spacer()
-                Button("Relaunch Now") {
+                Button(copy(Copy.common.action.relaunchNow)) {
                     Task { await viewModel.relaunchForDiskUpdate() }
                 }
                 .buttonStyle(.borderedProminent)
@@ -123,17 +271,21 @@ private struct RootContentView: View {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.down.circle.fill")
                     .foregroundStyle(AthenaTheme.gold)
-                Text("\(AthenaIdentity.clientName) v\(appUpdate.latestVersion) is available (you have v\(appUpdate.currentVersion)).")
+                Text(copy(Copy.app.updateBanner.updateAvailable(
+                    clientName: AthenaIdentity.clientName,
+                    latestVersion: appUpdate.latestVersion,
+                    currentVersion: appUpdate.currentVersion
+                )))
                     .font(.caption.weight(.medium))
                 Spacer()
                 if let url = URL(string: appUpdate.releaseURL) {
-                    Button("Release Notes") {
+                    Button(copy(Copy.common.action.releaseNotes)) {
                         viewModel.openURL(url)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
-                Button("Update & Relaunch") {
+                Button(copy(Copy.common.action.updateAndRelaunch)) {
                     Task { await viewModel.installAppUpdate(appUpdate) }
                 }
                 .buttonStyle(.borderedProminent)
@@ -141,7 +293,7 @@ private struct RootContentView: View {
                 .tint(AthenaTheme.gold)
                 .foregroundStyle(.black)
                 .disabled(viewModel.isBusy)
-                Button("Dismiss") {
+                Button(copy(Copy.common.action.dismiss)) {
                     viewModel.dismissedAppUpdateTag = appUpdate.releaseTag
                 }
                 .buttonStyle(.plain)
@@ -158,13 +310,13 @@ private struct RootContentView: View {
     private var updateDialogTitle: String {
         switch viewModel.updateCheckDialog {
         case .upToDate:
-            return "You're Up to Date"
+            return copy(Copy.app.updateDialog.upToDateTitle)
         case .appUpdateAvailable(let update):
-            return "Update Available (v\(update.latestVersion))"
+            return copy(Copy.app.updateDialog.updateAvailableTitle(latestVersion: update.latestVersion))
         case .relaunchRequired(_, let diskVersion):
-            return "Relaunch for v\(diskVersion)"
+            return copy(Copy.app.updateDialog.relaunchTitle(diskVersion: diskVersion))
         case .failed:
-            return "Update Check Failed"
+            return copy(Copy.app.updateDialog.failedTitle)
         case nil:
             return ""
         }
@@ -173,11 +325,23 @@ private struct RootContentView: View {
     private var updateDialogMessage: String {
         switch viewModel.updateCheckDialog {
         case .upToDate(let version, let tag):
-            return "\(AthenaIdentity.clientName) v\(version) is currently the newest version available (\(tag))."
+            return copy(Copy.app.updateDialog.upToDateMessage(
+                clientName: AthenaIdentity.clientName,
+                version: version,
+                releaseTag: tag
+            ))
         case .appUpdateAvailable(let update):
-            return "\(AthenaIdentity.clientName) v\(update.latestVersion) is available — you are currently running v\(update.currentVersion). Existing patched games will stay untouched until you choose to update them."
+            return copy(Copy.app.updateDialog.updateAvailableMessage(
+                clientName: AthenaIdentity.clientName,
+                latestVersion: update.latestVersion,
+                currentVersion: update.currentVersion
+            ))
         case .relaunchRequired(let running, let disk):
-            return "\(AthenaIdentity.clientName) v\(disk) is already installed on disk, while this window is still running v\(running). Relaunch to switch to v\(disk)."
+            return copy(Copy.app.updateDialog.relaunchMessage(
+                clientName: AthenaIdentity.clientName,
+                diskVersion: disk,
+                runningVersion: running
+            ))
         case .failed(let message):
             return message
         case nil:
@@ -189,29 +353,29 @@ private struct RootContentView: View {
     private var updateDialogActions: some View {
         switch viewModel.updateCheckDialog {
         case .appUpdateAvailable(let update):
-            Button("Update & Relaunch") {
+            Button(copy(Copy.common.action.updateAndRelaunch)) {
                 viewModel.updateCheckDialog = nil
                 Task { await viewModel.installAppUpdate(update) }
             }
             if let url = URL(string: update.releaseURL) {
-                Button("Release Notes") {
+                Button(copy(Copy.common.action.releaseNotes)) {
                     viewModel.updateCheckDialog = nil
                     viewModel.openURL(url)
                 }
             }
-            Button("Later", role: .cancel) {
+            Button(copy(Copy.common.action.later), role: .cancel) {
                 viewModel.updateCheckDialog = nil
             }
         case .relaunchRequired:
-            Button("Relaunch Now") {
+            Button(copy(Copy.common.action.relaunchNow)) {
                 viewModel.updateCheckDialog = nil
                 Task { await viewModel.relaunchForDiskUpdate() }
             }
-            Button("Later", role: .cancel) {
+            Button(copy(Copy.common.action.later), role: .cancel) {
                 viewModel.updateCheckDialog = nil
             }
         case .upToDate, .failed, nil:
-            Button("OK", role: .cancel) {
+            Button(copy(Copy.common.action.ok), role: .cancel) {
                 viewModel.updateCheckDialog = nil
             }
         }
@@ -219,13 +383,19 @@ private struct RootContentView: View {
 
     @ViewBuilder
     private var bannerBar: some View {
-        if let err = viewModel.lastError {
+        if let err = viewModel.lastError ?? viewModel.copyCatalogIssue {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.octagon.fill")
                 Text(err)
                     .font(.caption.weight(.medium))
                 Spacer()
-                Button("Dismiss") { viewModel.lastError = nil }
+                Button(copy(Copy.common.action.dismiss)) {
+                    if viewModel.lastError != nil {
+                        viewModel.lastError = nil
+                    } else {
+                        viewModel.copyCatalogIssue = nil
+                    }
+                }
                     .buttonStyle(.plain)
                     .font(.caption.bold())
             }
@@ -241,7 +411,7 @@ private struct RootContentView: View {
                     .font(.caption.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button("Dismiss") { viewModel.warningBanner = nil }
+                Button(copy(Copy.common.action.dismiss)) { viewModel.warningBanner = nil }
                     .buttonStyle(.plain)
                     .font(.caption.bold())
                     .foregroundStyle(AthenaTheme.amber)
@@ -257,7 +427,7 @@ private struct RootContentView: View {
                 Text(msg)
                     .font(.caption.weight(.medium))
                 Spacer()
-                Button("Dismiss") { viewModel.statusBanner = nil }
+                Button(copy(Copy.common.action.dismiss)) { viewModel.statusBanner = nil }
                     .buttonStyle(.plain)
                     .font(.caption)
                     .foregroundStyle(AthenaTheme.muted)
