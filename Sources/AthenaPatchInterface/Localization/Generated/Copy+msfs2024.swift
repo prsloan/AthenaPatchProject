@@ -262,7 +262,7 @@ extension Copy {
 
         public enum vPilot {
             public static let title = CopyText(key: "msfs2024.vPilot.title", english: "VATSIM · vPilot (Built-in Audio for VATSIM)")
-            public static let description = CopyText(key: "msfs2024.vPilot.description", english: "Pilot client for flying online with live human ATC on the VATSIM network. Athena Patch installs vPilot in its own isolated Wine prefix with SimConnect TCP and Audio for VATSIM voice support pre-configured.")
+            public static let description = CopyText(key: "msfs2024.vPilot.description", english: "vPilot allow you to sign onto the VATSIM network and talk to actual virtual controllers. You must have a VATSIM account and abide by all VATSIM rules. This application is not associated with VATSIM in any official capacity, but the developer flies on it sometimes.")
 
             public enum pill {
                 public static let clientTitle = CopyText(key: "msfs2024.vPilot.pill.clientTitle", english: "Client")
