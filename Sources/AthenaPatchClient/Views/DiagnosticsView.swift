@@ -6,6 +6,7 @@ import AthenaPatchInterface
 import SwiftUI
 
 struct DiagnosticsView: View {
+    @Environment(\.copy) private var copy
     let viewModel: AthenaClientViewModel
     @State private var confirmRevert = false
 
@@ -19,13 +20,13 @@ struct DiagnosticsView: View {
             .padding(24)
         }
         .background(AthenaTheme.canvas)
-        .alert("Revert Athena-Managed Patches?", isPresented: $confirmRevert) {
-            Button("Cancel", role: .cancel) {}
-            Button("Revert Managed Patches", role: .destructive) {
+        .alert(copy(Copy.app.diagnostics.rollback.alertTitle), isPresented: $confirmRevert) {
+            Button(copy(Copy.common.action.cancel), role: .cancel) {}
+            Button(copy(Copy.app.diagnostics.rollback.alertConfirm), role: .destructive) {
                 Task { await viewModel.revertManagedPatches() }
             }
         } message: {
-            Text("This removes game payloads and .env profiles applied by Athena Patch Interface. Patches installed by third-party tools (such as MacGameFix) are not modified.")
+            Text(copy(Copy.app.diagnostics.rollback.alertMessage))
         }
     }
 
@@ -33,10 +34,10 @@ struct DiagnosticsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label("Host System Readiness", systemImage: "checkmark.shield.fill")
+                    Label(copy(Copy.app.diagnostics.readiness.title), systemImage: "checkmark.shield.fill")
                         .font(.headline)
                         .foregroundStyle(AthenaTheme.gold)
-                    Text("Checks installed CrossOver / NotProton runners and whether your Athena runtime hook is up to date.")
+                    Text(copy(Copy.app.diagnostics.readiness.description))
                         .font(.caption)
                         .foregroundStyle(AthenaTheme.muted)
                 }
@@ -57,7 +58,7 @@ struct DiagnosticsView: View {
                 Button {
                     Task { await viewModel.refreshReadiness() }
                 } label: {
-                    Label("Re-check", systemImage: "arrow.clockwise")
+                    Label(copy(Copy.app.diagnostics.readiness.recheck), systemImage: "arrow.clockwise")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
@@ -95,7 +96,7 @@ struct DiagnosticsView: View {
                                 Button {
                                     Task { await viewModel.relaunchForDiskUpdate() }
                                 } label: {
-                                    Label("Relaunch Now", systemImage: "arrow.triangle.2.circlepath")
+                                    Label(copy(Copy.common.action.relaunchNow), systemImage: "arrow.triangle.2.circlepath")
                                         .font(.caption.weight(.semibold))
                                 }
                                 .buttonStyle(.borderedProminent)
@@ -107,7 +108,7 @@ struct DiagnosticsView: View {
                                 Button {
                                     viewModel.openURL(url)
                                 } label: {
-                                    Label("Download", systemImage: "arrow.up.right.square")
+                                    Label(copy(Copy.app.diagnostics.readiness.download), systemImage: "arrow.up.right.square")
                                         .font(.caption)
                                 }
                                 .buttonStyle(.bordered)
@@ -131,7 +132,7 @@ struct DiagnosticsView: View {
                                                 Task { await viewModel.cleanupDuplicateBundle(extra) }
                                             } label: {
                                                 Label(
-                                                    extra.isMountedVolume ? "Eject DMG" : "Move to Trash",
+                                                    copy(extra.isMountedVolume ? Copy.app.diagnostics.readiness.ejectDMG : Copy.app.diagnostics.readiness.moveToTrash),
                                                     systemImage: extra.isMountedVolume ? "eject.fill" : "trash"
                                                 )
                                                 .font(.caption2.weight(.semibold))
@@ -171,11 +172,13 @@ struct DiagnosticsView: View {
 
     private var installHookButtonTitle: String {
         if let remote = viewModel.remoteHookUpdate {
-            return remote.isLocalDevBuild ? "Restore Release Hook" : "Update Athena Hook"
+            return copy(remote.isLocalDevBuild
+                ? Copy.app.diagnostics.readiness.restoreReleaseHook
+                : Copy.app.diagnostics.readiness.updateHook)
         }
         switch viewModel.hookStatus {
-        case .updateAvailable: return "Update Athena Hook"
-        default: return "Install Athena Hook"
+        case .updateAvailable: return copy(Copy.app.diagnostics.readiness.updateHook)
+        default: return copy(Copy.app.diagnostics.readiness.installHook)
         }
     }
 
@@ -183,10 +186,10 @@ struct DiagnosticsView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label("App Updates & Background Checks", systemImage: "arrow.down.to.line.circle.fill")
+                    Label(copy(Copy.app.diagnostics.updates.title), systemImage: "arrow.down.to.line.circle.fill")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("Check for newer Athena Patch releases (or use Check for Updates… in the app menu). Game patches are fetched automatically when you apply or update a game.")
+                    Text(copy(Copy.app.diagnostics.updates.description))
                         .font(.caption)
                         .foregroundStyle(AthenaTheme.muted)
                 }
@@ -195,7 +198,10 @@ struct DiagnosticsView: View {
                     Button {
                         Task { await viewModel.installAppUpdate(appUpdate) }
                     } label: {
-                        Label("Update to v\(appUpdate.latestVersion)", systemImage: "arrow.down.circle.fill")
+                        Label(
+                            copy(Copy.app.diagnostics.updates.updateToVersion(version: appUpdate.latestVersion)),
+                            systemImage: "arrow.down.circle.fill"
+                        )
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.borderedProminent)
@@ -206,7 +212,7 @@ struct DiagnosticsView: View {
                 Button {
                     Task { await viewModel.checkForRemoteUpdates() }
                 } label: {
-                    Label("Check for Updates", systemImage: "magnifyingglass")
+                    Label(copy(Copy.common.action.checkForUpdates), systemImage: "magnifyingglass")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
@@ -223,10 +229,10 @@ struct DiagnosticsView: View {
                     }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Daily Background Update Checker (launchd)")
+                        Text(copy(Copy.app.diagnostics.updates.backgroundTitle))
                             .font(.callout.weight(.medium))
                             .foregroundStyle(.white)
-                        Text("Runs headless `athena-patch check-updates --json` daily with zero GUI memory footprint when closed.")
+                        Text(copy(Copy.app.diagnostics.updates.backgroundDescription))
                             .font(.caption2)
                             .foregroundStyle(AthenaTheme.muted)
                     }
@@ -241,12 +247,16 @@ struct DiagnosticsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if let appUpdate {
                         HStack(spacing: 8) {
-                            Text("App update available: v\(appUpdate.currentVersion) → v\(appUpdate.latestVersion) (\(appUpdate.releaseTag))")
+                            Text(copy(Copy.app.diagnostics.updates.appAvailable(
+                                currentVersion: appUpdate.currentVersion,
+                                latestVersion: appUpdate.latestVersion,
+                                releaseTag: appUpdate.releaseTag
+                            )))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(AthenaTheme.gold)
                             Spacer()
                             if let url = URL(string: appUpdate.releaseURL) {
-                                Button("Release Notes") {
+                                Button(copy(Copy.common.action.releaseNotes)) {
                                     viewModel.openURL(url)
                                 }
                                 .buttonStyle(.plain)
@@ -258,21 +268,42 @@ struct DiagnosticsView: View {
                         let devCount = report.updates.filter(\.isLocalDevBuild).count
                         let updateCount = report.updates.count - devCount
                         let headline: String = if report.updates.isEmpty {
-                            "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is up to date with \(report.releaseTag)."
+                            copy(Copy.app.diagnostics.updates.upToDate(
+                                clientName: AthenaIdentity.clientName,
+                                version: AthenaIdentity.version,
+                                releaseTag: report.releaseTag
+                            ))
                         } else if updateCount == 0 {
-                            "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is current; \(devCount) deployed local dev build(s) differ from \(report.releaseTag):"
+                            copy(Copy.app.diagnostics.updates.devBuildsOnly(
+                                clientName: AthenaIdentity.clientName,
+                                version: AthenaIdentity.version,
+                                devCount: String(devCount),
+                                releaseTag: report.releaseTag
+                            ))
                         } else if devCount == 0 {
-                            "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is current; \(updateCount) optional game/hook patch update(s) in \(report.releaseTag):"
+                            copy(Copy.app.diagnostics.updates.patchUpdatesOnly(
+                                clientName: AthenaIdentity.clientName,
+                                version: AthenaIdentity.version,
+                                updateCount: String(updateCount),
+                                releaseTag: report.releaseTag
+                            ))
                         } else {
-                            "\(AthenaIdentity.clientName) v\(AthenaIdentity.version) is current; \(updateCount) patch update(s) and \(devCount) local dev build(s) differ from \(report.releaseTag):"
+                            copy(Copy.app.diagnostics.updates.mixedUpdates(
+                                clientName: AthenaIdentity.clientName,
+                                version: AthenaIdentity.version,
+                                updateCount: String(updateCount),
+                                devCount: String(devCount),
+                                releaseTag: report.releaseTag
+                            ))
                         }
                         Text(headline)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(report.updates.isEmpty ? AthenaTheme.emerald : AthenaTheme.amber)
                     }
                     ForEach(report.updates, id: \.fileName) { item in
-                        let suffix = item.isLocalDevBuild ? " [local dev build]" : ""
-                        Text("• \(item.targetTitle) (\(item.fileName)): \(item.installedSha256Prefix ?? "none") → \(item.latestSha256Prefix)\(suffix)")
+                        let suffix = item.isLocalDevBuild ? copy(Copy.app.diagnostics.updates.localDevSuffix) : ""
+                        let installedHash = item.installedSha256Prefix ?? copy(Copy.common.label.none)
+                        Text("• \(item.targetTitle) (\(item.fileName)): \(installedHash) → \(item.latestSha256Prefix)\(suffix)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(AthenaTheme.muted)
                     }
@@ -291,20 +322,20 @@ struct DiagnosticsView: View {
     private var managedRollbackCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Athena-Managed Cleanup", systemImage: "arrow.uturn.backward.circle.fill")
+                Label(copy(Copy.app.diagnostics.rollback.title), systemImage: "arrow.uturn.backward.circle.fill")
                     .font(.headline)
                     .foregroundStyle(.white)
                 Spacer()
                 Button(role: .destructive) {
                     confirmRevert = true
                 } label: {
-                    Label("Revert Athena-Managed Patches", systemImage: "trash")
+                    Label(copy(Copy.app.diagnostics.rollback.button), systemImage: "trash")
                 }
                 .buttonStyle(.bordered)
                 .disabled(viewModel.isBusy)
             }
 
-            Text("Restores backed-up files and deletes .env profiles for games patched by Athena Patch Interface. Third-party tools installed alongside Athena (such as MacGameFix) are left untouched.")
+            Text(copy(Copy.app.diagnostics.rollback.description))
                 .font(.caption)
                 .foregroundStyle(AthenaTheme.muted)
         }

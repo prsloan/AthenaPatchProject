@@ -55,14 +55,14 @@ extension GameSetupIssue {
         }
     }
 
-    var summary: String {
+    var copyText: CopyText {
         switch self {
         case .notProtonNotReady(let reason):
-            return "NotProton cannot load Athena's plugins yet. \(reason)"
+            return Copy.gamedetail.setup.issueNotProton(reason: reason)
         case .hookNotInstalled:
-            return "The Athena runtime hook is not installed in NotProton's plugins folder. Finish Setup installs it."
+            return Copy.gamedetail.setup.issueHook
         case .launchOptionsMissing(let missingTokens, _):
-            return "Steam Launch Options are missing \(missingTokens.joined(separator: " ")). Quit Steam and click Finish Setup, or copy the line from Minimal Steam Launch Options below into the game's Properties → Launch Options in Steam."
+            return Copy.gamedetail.setup.issueLaunchOptions(missingTokens: missingTokens.joined(separator: " "))
         }
     }
 }
@@ -489,6 +489,10 @@ final class AthenaClientViewModel: GameExtensionHost {
 
     func setError(_ message: String?) {
         lastError = message
+    }
+
+    func copyText(_ text: CopyText) -> String {
+        services.copyCatalog.text(text)
     }
 
     // MARK: - Fix and profile actions

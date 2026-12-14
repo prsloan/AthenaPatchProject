@@ -32,6 +32,15 @@ final class CopyCatalogTests: XCTestCase {
             "SimConnect Ready :50500"
         )
         XCTAssertEqual(catalog.text(Copy.common.action.openFolder), "Open Folder")
+        XCTAssertEqual(catalog.text(Copy.app.sidebar.systemReadiness), "System Readiness")
+        XCTAssertEqual(
+            catalog.text(Copy.gamedetail.hero.steamAppId(appId: "2537590")),
+            "Steam AppID 2537590"
+        )
+        XCTAssertEqual(
+            catalog.text(Copy.forzatech.metric.msValue(ms: "12.5")),
+            "12.5 ms"
+        )
 
         // The generated keys carry the same English as the catalog they were generated from, and
         // a multi-placeholder key takes its arguments in the order the text uses them.

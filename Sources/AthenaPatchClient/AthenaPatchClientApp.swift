@@ -76,13 +76,13 @@ struct AthenaPatchClientApp: App {
         .windowToolbarStyle(.unifiedCompact)
         .commands {
             CommandGroup(after: .appInfo) {
-                Button("Check for Updates…") {
+                Button(viewModel.services.copyCatalog.text(Copy.app.menu.checkForUpdates)) {
                     Task { await viewModel.checkForRemoteUpdates(presentDialog: true) }
                 }
                 .disabled(viewModel.isBusy)
             }
             CommandGroup(after: .sidebar) {
-                Button("Rescan Library") {
+                Button(viewModel.services.copyCatalog.text(Copy.app.menu.rescanLibrary)) {
                     Task { await viewModel.rescanLibrary() }
                 }
                 .keyboardShortcut("r", modifiers: .command)
@@ -144,6 +144,7 @@ struct AthenaPatchClientApp: App {
 }
 
 private struct RootContentView: View {
+    @Environment(\.copy) private var copy
     @Bindable var viewModel: AthenaClientViewModel
     #if DEBUG
     var activeScenario: DevScenario? = nil
@@ -245,10 +246,14 @@ private struct RootContentView: View {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                     .foregroundStyle(AthenaTheme.gold)
-                Text("\(AthenaIdentity.clientName) v\(diskVersion) is installed on disk (you are running v\(install.runningVersion)). Relaunch to finish updating.")
+                Text(copy(Copy.app.updateBanner.relaunchRequired(
+                    clientName: AthenaIdentity.clientName,
+                    diskVersion: diskVersion,
+                    runningVersion: install.runningVersion
+                )))
                     .font(.caption.weight(.medium))
                 Spacer()
-                Button("Relaunch Now") {
+                Button(copy(Copy.common.action.relaunchNow)) {
                     Task { await viewModel.relaunchForDiskUpdate() }
                 }
                 .buttonStyle(.borderedProminent)
@@ -266,17 +271,21 @@ private struct RootContentView: View {
             HStack(spacing: 10) {
                 Image(systemName: "arrow.down.circle.fill")
                     .foregroundStyle(AthenaTheme.gold)
-                Text("\(AthenaIdentity.clientName) v\(appUpdate.latestVersion) is available (you have v\(appUpdate.currentVersion)).")
+                Text(copy(Copy.app.updateBanner.updateAvailable(
+                    clientName: AthenaIdentity.clientName,
+                    latestVersion: appUpdate.latestVersion,
+                    currentVersion: appUpdate.currentVersion
+                )))
                     .font(.caption.weight(.medium))
                 Spacer()
                 if let url = URL(string: appUpdate.releaseURL) {
-                    Button("Release Notes") {
+                    Button(copy(Copy.common.action.releaseNotes)) {
                         viewModel.openURL(url)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
-                Button("Update & Relaunch") {
+                Button(copy(Copy.common.action.updateAndRelaunch)) {
                     Task { await viewModel.installAppUpdate(appUpdate) }
                 }
                 .buttonStyle(.borderedProminent)
@@ -284,7 +293,7 @@ private struct RootContentView: View {
                 .tint(AthenaTheme.gold)
                 .foregroundStyle(.black)
                 .disabled(viewModel.isBusy)
-                Button("Dismiss") {
+                Button(copy(Copy.common.action.dismiss)) {
                     viewModel.dismissedAppUpdateTag = appUpdate.releaseTag
                 }
                 .buttonStyle(.plain)
@@ -301,13 +310,13 @@ private struct RootContentView: View {
     private var updateDialogTitle: String {
         switch viewModel.updateCheckDialog {
         case .upToDate:
-            return "You're Up to Date"
+            return copy(Copy.app.updateDialog.upToDateTitle)
         case .appUpdateAvailable(let update):
-            return "Update Available (v\(update.latestVersion))"
+            return copy(Copy.app.updateDialog.updateAvailableTitle(latestVersion: update.latestVersion))
         case .relaunchRequired(_, let diskVersion):
-            return "Relaunch for v\(diskVersion)"
+            return copy(Copy.app.updateDialog.relaunchTitle(diskVersion: diskVersion))
         case .failed:
-            return "Update Check Failed"
+            return copy(Copy.app.updateDialog.failedTitle)
         case nil:
             return ""
         }
@@ -316,11 +325,23 @@ private struct RootContentView: View {
     private var updateDialogMessage: String {
         switch viewModel.updateCheckDialog {
         case .upToDate(let version, let tag):
-            return "\(AthenaIdentity.clientName) v\(version) is currently the newest version available (\(tag))."
+            return copy(Copy.app.updateDialog.upToDateMessage(
+                clientName: AthenaIdentity.clientName,
+                version: version,
+                releaseTag: tag
+            ))
         case .appUpdateAvailable(let update):
-            return "\(AthenaIdentity.clientName) v\(update.latestVersion) is available — you are currently running v\(update.currentVersion). Existing patched games will stay untouched until you choose to update them."
+            return copy(Copy.app.updateDialog.updateAvailableMessage(
+                clientName: AthenaIdentity.clientName,
+                latestVersion: update.latestVersion,
+                currentVersion: update.currentVersion
+            ))
         case .relaunchRequired(let running, let disk):
-            return "\(AthenaIdentity.clientName) v\(disk) is already installed on disk, while this window is still running v\(running). Relaunch to switch to v\(disk)."
+            return copy(Copy.app.updateDialog.relaunchMessage(
+                clientName: AthenaIdentity.clientName,
+                diskVersion: disk,
+                runningVersion: running
+            ))
         case .failed(let message):
             return message
         case nil:
@@ -332,29 +353,29 @@ private struct RootContentView: View {
     private var updateDialogActions: some View {
         switch viewModel.updateCheckDialog {
         case .appUpdateAvailable(let update):
-            Button("Update & Relaunch") {
+            Button(copy(Copy.common.action.updateAndRelaunch)) {
                 viewModel.updateCheckDialog = nil
                 Task { await viewModel.installAppUpdate(update) }
             }
             if let url = URL(string: update.releaseURL) {
-                Button("Release Notes") {
+                Button(copy(Copy.common.action.releaseNotes)) {
                     viewModel.updateCheckDialog = nil
                     viewModel.openURL(url)
                 }
             }
-            Button("Later", role: .cancel) {
+            Button(copy(Copy.common.action.later), role: .cancel) {
                 viewModel.updateCheckDialog = nil
             }
         case .relaunchRequired:
-            Button("Relaunch Now") {
+            Button(copy(Copy.common.action.relaunchNow)) {
                 viewModel.updateCheckDialog = nil
                 Task { await viewModel.relaunchForDiskUpdate() }
             }
-            Button("Later", role: .cancel) {
+            Button(copy(Copy.common.action.later), role: .cancel) {
                 viewModel.updateCheckDialog = nil
             }
         case .upToDate, .failed, nil:
-            Button("OK", role: .cancel) {
+            Button(copy(Copy.common.action.ok), role: .cancel) {
                 viewModel.updateCheckDialog = nil
             }
         }
@@ -368,7 +389,7 @@ private struct RootContentView: View {
                 Text(err)
                     .font(.caption.weight(.medium))
                 Spacer()
-                Button("Dismiss") {
+                Button(copy(Copy.common.action.dismiss)) {
                     if viewModel.lastError != nil {
                         viewModel.lastError = nil
                     } else {
@@ -390,7 +411,7 @@ private struct RootContentView: View {
                     .font(.caption.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button("Dismiss") { viewModel.warningBanner = nil }
+                Button(copy(Copy.common.action.dismiss)) { viewModel.warningBanner = nil }
                     .buttonStyle(.plain)
                     .font(.caption.bold())
                     .foregroundStyle(AthenaTheme.amber)
@@ -406,7 +427,7 @@ private struct RootContentView: View {
                 Text(msg)
                     .font(.caption.weight(.medium))
                 Spacer()
-                Button("Dismiss") { viewModel.statusBanner = nil }
+                Button(copy(Copy.common.action.dismiss)) { viewModel.statusBanner = nil }
                     .buttonStyle(.plain)
                     .font(.caption)
                     .foregroundStyle(AthenaTheme.muted)

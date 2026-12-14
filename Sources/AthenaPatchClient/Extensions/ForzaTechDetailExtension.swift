@@ -22,17 +22,20 @@ final class ForzaTechDetailViewModel {
 
     func scanLatestStallLog(for entry: LibraryEntry) {
         guard let latest = StallLogParser.findLatestStallLog(for: entry) else {
-            host?.setStatus("No stall probe logs found for \(entry.manifest.title). Enable Stall Correlation Probe (MGF_FH6_STALL_LOG=1) and run a session first.")
+            host?.setStatus(host?.copyText(Copy.forzatech.status.noStallLogs(title: entry.manifest.title)))
             return
         }
         do {
             let content = try String(contentsOf: latest, encoding: .utf8)
             let summary = StallLogParser.parse(content)
             stallResultsByGame[entry.id] = GameStallResult(sourcePath: latest.path, summary: summary)
-            host?.setStatus("Loaded stall correlation log \(latest.lastPathComponent).")
+            host?.setStatus(host?.copyText(Copy.forzatech.status.loadedStallLog(fileName: latest.lastPathComponent)))
             host?.setError(nil)
         } catch {
-            host?.setError("Could not read \(latest.lastPathComponent): \(error.localizedDescription)")
+            host?.setError(host?.copyText(Copy.forzatech.status.readError(
+                fileName: latest.lastPathComponent,
+                reason: error.localizedDescription
+            )))
         }
     }
 }
@@ -45,31 +48,48 @@ struct ForzaTechDetailExtension: GameDetailExtension {
     func quickToggles(for entry: LibraryEntry) -> AnyView? {
         guard let appId = entry.manifest.steamAppId, appId > 0 else { return nil }
         let isOn = entry.activeProfile?.values["MGF_FH6_STALL_LOG"] == "1"
-        return AnyView(
-            Toggle("Stall Correlation Probe", isOn: Binding(
-                get: { isOn },
-                set: { enabled in
-                    Task { await viewModel.setStallProbe(enabled: enabled, appId: appId) }
-                }
-            ))
-            .toggleStyle(.switch)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.white)
-            .controlSize(.small)
-        )
+        return AnyView(ForzaStallProbeToggle(appId: appId, isOn: isOn, viewModel: viewModel))
     }
 
     func diagnosticActions(for entry: LibraryEntry) -> AnyView? {
-        AnyView(
-            Button("Read Latest Stall Log") {
-                viewModel.scanLatestStallLog(for: entry)
-            }
-            .buttonStyle(.bordered)
-        )
+        AnyView(ForzaReadStallLogButton(entry: entry, viewModel: viewModel))
     }
 
     func diagnosticResultView(for entry: LibraryEntry) -> AnyView? {
         AnyView(ForzaStallResultContainer(entryId: entry.id, viewModel: viewModel))
+    }
+}
+
+private struct ForzaStallProbeToggle: View {
+    @Environment(\.copy) private var copy
+    let appId: UInt32
+    let isOn: Bool
+    let viewModel: ForzaTechDetailViewModel
+
+    var body: some View {
+        Toggle(copy(Copy.forzatech.toggle.stallProbe), isOn: Binding(
+            get: { isOn },
+            set: { enabled in
+                Task { await viewModel.setStallProbe(enabled: enabled, appId: appId) }
+            }
+        ))
+        .toggleStyle(.switch)
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.white)
+        .controlSize(.small)
+    }
+}
+
+private struct ForzaReadStallLogButton: View {
+    @Environment(\.copy) private var copy
+    let entry: LibraryEntry
+    let viewModel: ForzaTechDetailViewModel
+
+    var body: some View {
+        Button(copy(Copy.forzatech.button.readStallLog)) {
+            viewModel.scanLatestStallLog(for: entry)
+        }
+        .buttonStyle(.bordered)
     }
 }
 
@@ -85,13 +105,14 @@ private struct ForzaStallResultContainer: View {
 }
 
 private struct ForzaStallSummaryCard: View {
+    @Environment(\.copy) private var copy
     let stall: GameStallResult
 
     var body: some View {
         let s = stall.summary
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("Stall Correlation Summary", systemImage: "gauge.with.dots.needle.67percent")
+                Label(copy(Copy.forzatech.summary.title), systemImage: "gauge.with.dots.needle.67percent")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AthenaTheme.gold)
                 Spacer()
@@ -106,12 +127,24 @@ private struct ForzaStallSummaryCard: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 14) {
-                metric(label: "Uptime", value: "\(Int(s.uptimeSeconds))s")
-                metric(label: "D3D Calls", value: "\(s.totalD3DCalls)")
-                metric(label: "Worst D3D Gap", value: String(format: "%.1f ms", s.worstD3DGapMs))
-                metric(label: "Worst Rosetta", value: String(format: "%.1f ms", s.worstRosettaStopMs))
-                metric(label: "Worst Sched", value: String(format: "%.1f ms", s.worstSchedStallMs))
-                metric(label: "Gaps ≥200ms", value: "\(s.totalGapsAbove200ms)")
+                metric(
+                    label: copy(Copy.forzatech.metric.uptime),
+                    value: copy(Copy.forzatech.metric.secondsValue(seconds: String(Int(s.uptimeSeconds))))
+                )
+                metric(label: copy(Copy.forzatech.metric.d3dCalls), value: "\(s.totalD3DCalls)")
+                metric(
+                    label: copy(Copy.forzatech.metric.worstD3DGap),
+                    value: copy(Copy.forzatech.metric.msValue(ms: String(format: "%.1f", s.worstD3DGapMs)))
+                )
+                metric(
+                    label: copy(Copy.forzatech.metric.worstRosetta),
+                    value: copy(Copy.forzatech.metric.msValue(ms: String(format: "%.1f", s.worstRosettaStopMs)))
+                )
+                metric(
+                    label: copy(Copy.forzatech.metric.worstSched),
+                    value: copy(Copy.forzatech.metric.msValue(ms: String(format: "%.1f", s.worstSchedStallMs)))
+                )
+                metric(label: copy(Copy.forzatech.metric.gapsAbove200ms), value: "\(s.totalGapsAbove200ms)")
             }
 
             if !s.countsByHint.isEmpty {

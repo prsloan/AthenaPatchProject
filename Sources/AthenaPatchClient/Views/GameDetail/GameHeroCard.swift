@@ -5,6 +5,7 @@ import AthenaPatchInterface
 import SwiftUI
 
 struct GameHeroCard: View {
+    @Environment(\.copy) private var copy
     let entry: LibraryEntry
     let viewModel: AthenaClientViewModel
 
@@ -32,7 +33,7 @@ struct GameHeroCard: View {
                     HStack(spacing: 12) {
                         Label(entry.manifest.graphicsBackend, systemImage: "cube.transparent")
                         if let appId = entry.manifest.steamAppId {
-                            Label("Steam AppID \(String(appId))", systemImage: "gamecontroller")
+                            Label(copy(Copy.gamedetail.hero.steamAppId(appId: String(appId))), systemImage: "gamecontroller")
                         }
                         Label(entry.manifest.strategy.rawValue, systemImage: "wrench.and.screwdriver")
                     }
@@ -52,7 +53,7 @@ struct GameHeroCard: View {
                     Image(systemName: "wand.and.stars")
                         .font(.caption)
                         .foregroundStyle(AthenaTheme.gold)
-                    Text("Matched rules for your \(viewModel.hardware.chipBrand):")
+                    Text(copy(Copy.gamedetail.hero.matchedRules(chipBrand: viewModel.hardware.chipBrand)))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(AthenaTheme.muted)
                     ForEach(entry.recommendedProfile.appliedRuleIds, id: \.self) { ruleId in
@@ -86,11 +87,11 @@ struct GameHeroCard: View {
 
     private func setupIncompleteCallout(issues: [GameSetupIssue]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Label("Setup incomplete before launching", systemImage: "exclamationmark.triangle.fill")
+            Label(copy(Copy.gamedetail.setup.incompleteTitle), systemImage: "exclamationmark.triangle.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(AthenaTheme.amber)
             ForEach(issues, id: \.id) { issue in
-                Text("• \(issue.summary)")
+                Text("• \(copy(issue.copyText))")
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.9))
                     .fixedSize(horizontal: false, vertical: true)
@@ -115,7 +116,8 @@ struct GameHeroCard: View {
         isLocalDevBuild: Bool
     ) -> some View {
         let remoteDetail = remoteUpdates.map { item in
-            "\(item.fileName): \(item.installedSha256Prefix ?? "none") → \(item.latestSha256Prefix) (\(item.releaseTag))"
+            let installed = item.installedSha256Prefix ?? copy(Copy.common.label.none)
+            return "\(item.fileName): \(installed) → \(item.latestSha256Prefix) (\(item.releaseTag))"
         }.joined(separator: ", ")
 
         HStack(spacing: 10) {
@@ -124,7 +126,7 @@ struct GameHeroCard: View {
                 Button {
                     Task { await viewModel.applyRecommended(for: entry) }
                 } label: {
-                    Label("Apply Latest Patch", systemImage: "sparkles")
+                    Label(copy(Copy.gamedetail.hero.applyLatestPatch), systemImage: "sparkles")
                         .font(.callout.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
@@ -137,7 +139,7 @@ struct GameHeroCard: View {
                         Task { await viewModel.applyReleasePayloads(for: entry) }
                     } label: {
                         Label(
-                            isLocalDevBuild ? "Restore Release Patch" : "Update Patch",
+                            copy(isLocalDevBuild ? Copy.gamedetail.hero.restoreReleasePatch : Copy.gamedetail.hero.updatePatch),
                             systemImage: isLocalDevBuild ? "arrow.counterclockwise.circle.fill" : "arrow.down.circle.fill"
                         )
                         .font(.callout.weight(.semibold))
@@ -146,17 +148,17 @@ struct GameHeroCard: View {
                     .tint(isLocalDevBuild ? AthenaTheme.gold : AthenaTheme.amber)
                     .foregroundStyle(.black)
                     .disabled(viewModel.isBusy)
-                    .help(
+                    .help(copy(
                         isLocalDevBuild
-                            ? "Deployed files match a local dev build that differs from canonical release: \(remoteDetail)"
-                            : "Update available in canonical release: \(remoteDetail)"
-                    )
+                            ? Copy.gamedetail.hero.helpLocalDevBuild(detail: remoteDetail)
+                            : Copy.gamedetail.hero.helpReleaseUpdate(detail: remoteDetail)
+                    ))
                 } else if setupIssues.isEmpty {
                     // With setup left over, the Finish Setup button below takes this badge's place.
                     HStack(spacing: 6) {
                         Image(systemName: "checkmark.seal.fill")
                             .foregroundStyle(AthenaTheme.emerald)
-                        Text("Up to Date")
+                        Text(copy(Copy.gamedetail.hero.upToDate))
                             .font(.callout.weight(.semibold))
                             .foregroundStyle(AthenaTheme.emerald)
                     }
@@ -172,21 +174,24 @@ struct GameHeroCard: View {
                 Button {
                     Task { await viewModel.applyRecommended(for: entry, resetProfileToDefaults: true) }
                 } label: {
-                    Label("Sync Standard Profile (\(changedKeys.count))", systemImage: "arrow.triangle.2.circlepath")
+                    Label(
+                        copy(Copy.gamedetail.hero.syncStandardProfile(count: String(changedKeys.count))),
+                        systemImage: "arrow.triangle.2.circlepath"
+                    )
                         .font(.callout.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(AthenaTheme.gold)
                 .foregroundStyle(.black)
                 .disabled(viewModel.isBusy)
-                .help("Differs from standard defaults on: \(changedKeys.joined(separator: ", "))")
+                .help(copy(Copy.gamedetail.hero.helpProfileDrifted(keys: changedKeys.joined(separator: ", "))))
 
                 if !remoteUpdates.isEmpty {
                     Button {
                         Task { await viewModel.applyReleasePayloads(for: entry) }
                     } label: {
                         Label(
-                            isLocalDevBuild ? "Restore Release Patch" : "Update Patch",
+                            copy(isLocalDevBuild ? Copy.gamedetail.hero.restoreReleasePatch : Copy.gamedetail.hero.updatePatch),
                             systemImage: isLocalDevBuild ? "arrow.counterclockwise.circle.fill" : "arrow.down.circle.fill"
                         )
                         .font(.callout.weight(.semibold))
@@ -200,7 +205,7 @@ struct GameHeroCard: View {
                 Button {
                     Task { await viewModel.applyRecommended(for: entry) }
                 } label: {
-                    Label("Update Available", systemImage: "arrow.down.circle.fill")
+                    Label(copy(Copy.gamedetail.hero.updateAvailable), systemImage: "arrow.down.circle.fill")
                         .font(.callout.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
@@ -213,7 +218,7 @@ struct GameHeroCard: View {
                 Button {
                     Task { await viewModel.applyRecommended(for: entry) }
                 } label: {
-                    Label("Repair Fix", systemImage: "wrench.and.screwdriver.fill")
+                    Label(copy(Copy.gamedetail.hero.repairFix), systemImage: "wrench.and.screwdriver.fill")
                         .font(.callout.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
@@ -231,7 +236,7 @@ struct GameHeroCard: View {
                 Button {
                     Task { await viewModel.finishSetup(for: entry) }
                 } label: {
-                    Label("Finish Setup", systemImage: "exclamationmark.triangle.fill")
+                    Label(copy(Copy.gamedetail.hero.finishSetup), systemImage: "exclamationmark.triangle.fill")
                         .font(.callout.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
@@ -244,22 +249,22 @@ struct GameHeroCard: View {
                 Button(role: .destructive) {
                     confirmingRestore = true
                 } label: {
-                    Label("Restore Stock", systemImage: "arrow.uturn.backward")
+                    Label(copy(Copy.gamedetail.hero.restoreStock), systemImage: "arrow.uturn.backward")
                         .font(.callout)
                 }
                 .buttonStyle(.bordered)
                 .disabled(viewModel.isBusy)
                 // Restoring removes the fix and deletes the saved profile, so ask first.
                 .confirmationDialog(
-                    "Restore \(entry.manifest.title) to stock?",
+                    copy(Copy.gamedetail.hero.restoreDialogTitle(title: entry.manifest.title)),
                     isPresented: $confirmingRestore
                 ) {
-                    Button("Restore Stock and Delete Profile", role: .destructive) {
+                    Button(copy(Copy.gamedetail.hero.restoreDialogConfirm), role: .destructive) {
                         Task { await viewModel.restore(for: entry, deleteProfile: true) }
                     }
-                    Button("Cancel", role: .cancel) {}
+                    Button(copy(Copy.common.action.cancel), role: .cancel) {}
                 } message: {
-                    Text("This removes the installed fix files and deletes this game's saved .env profile. You can apply the patch again at any time.")
+                    Text(copy(Copy.gamedetail.hero.restoreDialogMessage))
                 }
             }
 
@@ -269,7 +274,7 @@ struct GameHeroCard: View {
                 Button {
                     Finder.reveal(dir)
                 } label: {
-                    Label("Reveal Folder", systemImage: "folder")
+                    Label(copy(Copy.gamedetail.hero.revealFolder), systemImage: "folder")
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)

@@ -120,6 +120,7 @@ struct GameDetailView: View {
 /// Compact green summary disclosure for one-time setup cards (compat tool, payloads, Steam launch options)
 /// once a game is patched and healthy. Always expands automatically if any setup action is needed.
 private struct HealthySetupDisclosureCard: View {
+    @Environment(\.copy) private var copy
     let entry: LibraryEntry
     let snapshot: GameDetailSnapshot
     let viewModel: AthenaClientViewModel
@@ -140,7 +141,7 @@ private struct HealthySetupDisclosureCard: View {
                         .frame(width: 12)
                     Image(systemName: "checkmark.seal.fill")
                         .foregroundStyle(AthenaTheme.emerald)
-                    Text("Setup & Installation")
+                    Text(copy(Copy.gamedetail.setup.title))
                         .font(.headline)
                         .foregroundStyle(.white)
                     Spacer()
@@ -149,10 +150,10 @@ private struct HealthySetupDisclosureCard: View {
                             summaryPill(label)
                         }
                         if !entry.manifest.allPayloads.isEmpty {
-                            summaryPill("Payloads OK")
+                            summaryPill(copy(Copy.gamedetail.setup.payloadsOK))
                         }
                         if case .configured = snapshot.launchOptionsReport?.status {
-                            summaryPill("Launch Options OK")
+                            summaryPill(copy(Copy.gamedetail.setup.launchOptionsOK))
                         }
                     }
                 }
