@@ -51,6 +51,7 @@ jobs:
           bash runtime/tests/profile_loader/run.sh
           bash runtime/tests/resampledmo/run.sh
           bash runtime/tests/engine_profile_e2e/run.sh
+          bash runtime/tests/winemac_hooks/run.sh
           python3 scripts/validate-manifests.py
           python3 scripts/test-generate-copy.py
           python3 scripts/generate-copy.py --check

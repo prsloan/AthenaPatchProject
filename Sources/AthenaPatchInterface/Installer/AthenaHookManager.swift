@@ -157,7 +157,7 @@ public struct AthenaHookManager: Sendable {
     }
 
     public var pluginsDirectory: URL {
-        notProtonDirectory.appendingPathComponent("plugins", isDirectory: true)
+        NotProtonRequirement.pluginsDirectory(home: home)
     }
 
     public var installedDylibURL: URL {
@@ -169,15 +169,15 @@ public struct AthenaHookManager: Sendable {
     }
 
     public var builtDylibURL: URL {
-        let primary = runtimeBuildDirectory.appendingPathComponent(Self.dylibName)
-        if fs.fileExists(at: primary) { return primary }
-        if let fallback = fallbackCacheDirectory {
-            let cached = fallback.appendingPathComponent(Self.dylibName)
-            if fs.fileExists(at: cached) { return cached }
-        }
+        let resolver = PayloadSourceResolver(
+            runtimeDirectory: runtimeBuildDirectory,
+            fallbackRuntimeDirectory: fallbackCacheDirectory,
+            fs: fs
+        )
+        if let athenaDylib = resolver.existingURL(forSource: Self.dylibName) { return athenaDylib }
         let legacy = runtimeBuildDirectory.appendingPathComponent(Self.legacyDylibName)
         if fs.fileExists(at: legacy) { return legacy }
-        return primary
+        return resolver.url(forSource: Self.dylibName)
     }
 
     /// Generates the canonical NotProton plugin descriptor for Athena Patch.
@@ -193,7 +193,7 @@ public struct AthenaHookManager: Sendable {
         improves = 2483190 Loads Athena Patch .env profile, fixes online sessions and timer thread spin.
         on = 1
         inject = 1
-        requires = Library/Application Support/notproton/plugins/\(dylibName)
+        \(NotProtonRequirement.requiresLine(forPluginFile: dylibName))
         tools = notproton-*
 
         """
@@ -594,7 +594,7 @@ public struct AthenaHookManager: Sendable {
     public static func renderGameProfileConf(for manifest: GameManifest, profile: GameProfile) -> String {
         let appId = manifest.steamAppId ?? profile.appId
         let token = profileConfToken(for: appId)
-        let prelaunchRelPath = "Library/Application Support/notproton/plugins/\(prelaunchScriptFileName(for: appId))"
+        let prelaunchRelPath = NotProtonRequirement.pluginRelativePath(forFile: prelaunchScriptFileName(for: appId))
         var lines: [String] = [
             "# Managed by Athena Patch Interface from profiles/\(appId).env. Do not edit manually.",
             "[\(token)]",
@@ -605,7 +605,7 @@ public struct AthenaHookManager: Sendable {
             "tools = notproton-fex-*",
             "on = 1",
             "inject = 1",
-            "requires = Library/Application Support/notproton/plugins/\(dylibName)",
+            NotProtonRequirement.requiresLine(forPluginFile: dylibName),
             "prelaunch = \(prelaunchRelPath)",
         ]
 

@@ -13,8 +13,9 @@ echo "==> [2/5] Native C ASan/UBSan tests (profile_loader + resampledmo)"
 bash runtime/tests/profile_loader/run.sh
 bash runtime/tests/resampledmo/run.sh
 
-echo "==> [3/5] Universal athena-engine.dylib build + dyld E2E profile test"
+echo "==> [3/5] Universal athena-engine.dylib & athena-winemac.dylib builds + native tests"
 bash runtime/tests/engine_profile_e2e/run.sh
+bash runtime/tests/winemac_hooks/run.sh
 
 echo "==> [4/5] Declarative game manifest & locale copy catalog validation"
 python3 scripts/validate-manifests.py

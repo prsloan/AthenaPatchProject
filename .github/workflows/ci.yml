@@ -35,6 +35,9 @@ jobs:
       - name: Build universal athena-engine.dylib and run dyld E2E profile test
         run: bash runtime/tests/engine_profile_e2e/run.sh
 
+      - name: Build universal athena-winemac.dylib and run Objective-C hook tests
+        run: bash runtime/tests/winemac_hooks/run.sh
+
       - name: Validate declarative game manifests
         run: python3 scripts/validate-manifests.py
 

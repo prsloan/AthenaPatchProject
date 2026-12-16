@@ -124,12 +124,18 @@ public struct SteamConfigManager: Sendable {
     public static func minimalLaunchOptions(for manifest: GameManifest, useAthenaHook: Bool = false) -> String {
         let env = manifest.defaultEnv
         var tokens: [String] = []
+        // Carries an on/off switch over as `KEY=1` when the manifest turns it on, once.
+        func appendSwitchIfOn(_ key: String) {
+            let token = "\(key)=1"
+            if env[key] == "1", !tokens.contains(token) {
+                tokens.append(token)
+            }
+        }
         if env["STEAM_DYLD_INSERT_LIBRARIES"] == "" {
             tokens.append("STEAM_DYLD_INSERT_LIBRARIES=\"\"")
         }
-        if env["WINEMSYNC"] == "1" {
-            tokens.append("WINEMSYNC=1")
-        }
+        appendSwitchIfOn("WINEMSYNC")
+        appendSwitchIfOn("NOTPROTON_RETINA")
         if let winedebug = env["NOTPROTON_ENV_WINEDEBUG"], !winedebug.isEmpty {
             tokens.append("NOTPROTON_ENV_WINEDEBUG=\(winedebug)")
         }
@@ -140,17 +146,12 @@ public struct SteamConfigManager: Sendable {
             }
         }
         if let appId = manifest.steamAppId {
-            let perGameToken = AthenaHookManager.profileConfToken(for: appId)
-            if env[perGameToken] == "1", !tokens.contains("\(perGameToken)=1") {
-                tokens.append("\(perGameToken)=1")
-            }
+            appendSwitchIfOn(AthenaHookManager.profileConfToken(for: appId))
         }
         if env[AthenaHookManager.legacyEnvToken] == "1" || env[AthenaHookManager.envToken] == "1" {
             tokens.append(runtimeHookActivationToken(useAthenaHook: useAthenaHook))
         }
-        if env["NOTPROTON_ROSETTA_TRAP_BOOST"] == "1" {
-            tokens.append("NOTPROTON_ROSETTA_TRAP_BOOST=1")
-        }
+        appendSwitchIfOn("NOTPROTON_ROSETTA_TRAP_BOOST")
         tokens.append(launchCommandPlaceholder)
         return tokens.joined(separator: " ")
     }

@@ -3,6 +3,20 @@
   "title": "Athena Patch Game Manifest",
   "type": "object",
   "required": ["id", "title", "executable", "supportTier", "graphicsBackend", "summary", "strategy"],
+  "$defs": {
+    "filePayload": {
+      "type": "object",
+      "required": ["source", "destination"],
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "destination": { "type": "string", "minLength": 1 },
+        "targetScope": { "type": ["string", "null"], "enum": ["gameDirectory", "notProtonRunner", "winePrefix", "notProtonPlugin", null] },
+        "forwardOriginalTo": { "type": ["string", "null"], "minLength": 1 },
+        "backupOriginal": { "type": ["boolean", "null"] },
+        "sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" }
+      }
+    }
+  },
   "properties": {
     "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
     "title": { "type": "string", "minLength": 1 },
@@ -36,18 +50,7 @@
               "payloadArchive": { "type": ["string", "null"], "minLength": 1 },
               "payloads": {
                 "type": "array",
-                "items": {
-                  "type": "object",
-                  "required": ["source", "destination"],
-                  "properties": {
-                    "source": { "type": "string", "minLength": 1 },
-                    "destination": { "type": "string", "minLength": 1 },
-                    "targetScope": { "type": ["string", "null"], "enum": ["gameDirectory", "notProtonRunner", "winePrefix", null] },
-                    "forwardOriginalTo": { "type": ["string", "null"], "minLength": 1 },
-                    "backupOriginal": { "type": ["boolean", "null"] },
-                    "sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" }
-                  }
-                }
+                "items": { "$ref": "#/$defs/filePayload" }
               }
             }
           }
@@ -70,23 +73,20 @@
         "patches": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "overrides": { "type": ["string", "null"] },
         "env": { "type": "object", "additionalProperties": { "type": "string" } },
-        "injectAthenaEngine": { "type": ["boolean", "null"] }
+        "injectAthenaEngine": { "type": ["boolean", "null"] },
+        "injectDylib": { "type": ["string", "null"], "pattern": "^(?!.*\\.\\.)[^/]+\\.dylib$" }
+      },
+      "not": {
+        "required": ["injectAthenaEngine", "injectDylib"],
+        "properties": {
+          "injectAthenaEngine": { "const": true },
+          "injectDylib": { "type": "string" }
+        }
       }
     },
     "payloads": {
       "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["source", "destination"],
-        "properties": {
-          "source": { "type": "string", "minLength": 1 },
-          "destination": { "type": "string", "minLength": 1 },
-          "targetScope": { "type": ["string", "null"], "enum": ["gameDirectory", "notProtonRunner", "winePrefix", null] },
-          "forwardOriginalTo": { "type": ["string", "null"], "minLength": 1 },
-          "backupOriginal": { "type": ["boolean", "null"] },
-          "sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" }
-        }
-      }
+      "items": { "$ref": "#/$defs/filePayload" }
     },
     "defaultEnv": {
       "type": "object",

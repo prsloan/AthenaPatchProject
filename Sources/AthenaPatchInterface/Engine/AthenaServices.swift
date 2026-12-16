@@ -250,7 +250,11 @@ public struct AthenaServices: Sendable {
             ),
             .runnerStack: runnerStack,
             .legacyScript: LegacyScriptStrategy(scriptsDirectory: locations.legacyScriptsDirectory),
-            .notProtonPlugin: NotProtonPluginStrategy(home: home),
+            .notProtonPlugin: NotProtonPluginStrategy(
+                home: home,
+                runtimeDirectory: runtimeDir,
+                fallbackRuntimeDirectory: cacheDir
+            ),
         ])
         let hookManager = AthenaHookManager(
             runtimeBuildDirectory: runtimeDir,
@@ -305,7 +309,9 @@ public struct AthenaServices: Sendable {
             for: entry.manifest,
             installation: entry.installation,
             runtimeDirectory: locations.runtimeBuildDirectory,
-            fallbackRuntimeDirectory: locations.payloadCacheDirectory
+            fallbackRuntimeDirectory: locations.payloadCacheDirectory,
+            notProtonLaunchersDirectory: RunnerStackStrategy.defaultNotProtonLaunchersDirectory(home: home),
+            notProtonPluginsDirectory: NotProtonRequirement.pluginsDirectory(home: home)
         )
     }
 
@@ -390,7 +396,11 @@ public struct AthenaServices: Sendable {
             ),
             .runnerStack: releaseRunnerStack,
             .legacyScript: LegacyScriptStrategy(scriptsDirectory: locations.legacyScriptsDirectory),
-            .notProtonPlugin: NotProtonPluginStrategy(home: home),
+            .notProtonPlugin: NotProtonPluginStrategy(
+                home: home,
+                runtimeDirectory: cacheDir,
+                fallbackRuntimeDirectory: cacheDir
+            ),
         ])
         let releaseEngine = AthenaEngine(
             catalog: engine.catalog,

@@ -45,6 +45,28 @@ final class NotProtonRequirementTests: XCTestCase {
         "{\"dylibHashes\":[\"0538acbd\"],\"builtAt\":1796613600,\"version\":\"\(version)\"}"
     }
 
+    // MARK: - Plugins folder
+
+    func testPluginsFolderAndDescriptorPathsShareOneLocation() {
+        XCTAssertEqual(
+            NotProtonRequirement.pluginsDirectory(home: home).path,
+            "/fake-home/Library/Application Support/notproton/plugins"
+        )
+        XCTAssertEqual(
+            NotProtonRequirement.pluginRelativePath(forFile: "athena-engine.dylib"),
+            "Library/Application Support/notproton/plugins/athena-engine.dylib"
+        )
+        XCTAssertEqual(
+            NotProtonRequirement.requiresLine(forPluginFile: "athena-engine.dylib"),
+            "requires = Library/Application Support/notproton/plugins/athena-engine.dylib"
+        )
+        // The descriptor path is the plugins folder, written relative to the home directory.
+        XCTAssertEqual(
+            home.appendingPathComponent(NotProtonRequirement.pluginRelativePath(forFile: "x.conf")).path,
+            NotProtonRequirement.pluginsDirectory(home: home).appendingPathComponent("x.conf").path
+        )
+    }
+
     // MARK: - Version parsing and ordering
 
     func testVersionParsingReadsTheLeadingDottedNumberAndIgnoresTheRest() {
