@@ -141,7 +141,7 @@ enum DevScenarioBuilder {
         let notProtonDir = sandboxHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
         let runnersDir = notProtonDir.appendingPathComponent("runners", isDirectory: true)
         let launchersDir = notProtonDir.appendingPathComponent("launchers", isDirectory: true)
-        let pluginsDir = notProtonDir.appendingPathComponent("plugins", isDirectory: true)
+        let pluginsDir = NotProtonRequirement.pluginsDirectory(home: sandboxHome)
         let compatToolsDir = steamRoot.appendingPathComponent("compatibilitytools.d", isDirectory: true)
         let steamappsDir = steamRoot.appendingPathComponent("steamapps", isDirectory: true)
         let msfsInstallDir = steamappsDir.appendingPathComponent("common/MSFS2024", isDirectory: true)
@@ -390,7 +390,11 @@ enum DevScenarioBuilder {
             ),
             .runnerStack: runnerStack,
             .legacyScript: LegacyScriptStrategy(scriptsDirectory: locations.legacyScriptsDirectory),
-            .notProtonPlugin: NotProtonPluginStrategy(home: sandboxHome),
+            .notProtonPlugin: NotProtonPluginStrategy(
+                home: sandboxHome,
+                runtimeDirectory: runtimeDir,
+                fallbackRuntimeDirectory: cacheDir
+            ),
         ])
         let hookManager = AthenaHookManager(
             runtimeBuildDirectory: runtimeDir,

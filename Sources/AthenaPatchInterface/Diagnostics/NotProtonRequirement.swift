@@ -150,8 +150,28 @@ public enum NotProtonRequirement {
         let version: String?
     }
 
+    /// NotProton's folder, relative to the user's home. NotProton resolves the paths in a plugin
+    /// descriptor (`requires =`, `prelaunch =`) against the home directory, so they start with this.
+    static let homeRelativePath = "Library/Application Support/notproton"
+    static let pluginsDirectoryName = "plugins"
+
     public static func notProtonDirectory(home: URL = AthenaIdentity.homeDirectory()) -> URL {
-        home.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        home.appendingPathComponent(homeRelativePath, isDirectory: true)
+    }
+
+    /// The shared folder NotProton loads plugin descriptors (`.conf`) and their dylibs from.
+    public static func pluginsDirectory(home: URL = AthenaIdentity.homeDirectory()) -> URL {
+        notProtonDirectory(home: home).appendingPathComponent(pluginsDirectoryName, isDirectory: true)
+    }
+
+    /// The home-relative path a plugin descriptor uses to name `fileName` in the plugins folder.
+    public static func pluginRelativePath(forFile fileName: String) -> String {
+        "\(homeRelativePath)/\(pluginsDirectoryName)/\(fileName)"
+    }
+
+    /// The descriptor line that makes a plugin depend on `fileName` in the plugins folder.
+    public static func requiresLine(forPluginFile fileName: String) -> String {
+        "requires = \(pluginRelativePath(forFile: fileName))"
     }
 
     public static func pluginHostURL(home: URL = AthenaIdentity.homeDirectory()) -> URL {

@@ -34,6 +34,20 @@ final class FixStrategiesTests: XCTestCase {
         }
     }
 
+    /// Makes `home` look like NotProton `version` is installed there: the plugin host, its version
+    /// file, and a plugins folder. Call it again to change the version.
+    private func provisionNotProton(inHome home: URL, version: String) throws {
+        let notProtonDir = NotProtonRequirement.notProtonDirectory(home: home)
+        try FileManager.default.createDirectory(
+            at: NotProtonRequirement.pluginsDirectory(home: home),
+            withIntermediateDirectories: true
+        )
+        try Data("macho-host".utf8)
+            .write(to: notProtonDir.appendingPathComponent(NotProtonRequirement.pluginHostFileName))
+        try Data("\(version)\n".utf8)
+            .write(to: notProtonDir.appendingPathComponent(NotProtonRequirement.dylibVersionFileName))
+    }
+
     func testDeclarativeStrategyFullInstallIdempotencyAndRestoreLifecycle() async throws {
         let payloadBytes = Data("ATHENA-PROXY-V1".utf8)
         let originalGameBytes = Data("STOCK-GAME-D3D12".utf8)
@@ -322,9 +336,8 @@ final class FixStrategiesTests: XCTestCase {
 
     func testNotProtonPluginStrategyLifecycleAndIsolation() async throws {
         let fakeHome = tmpDir.appendingPathComponent("home", isDirectory: true)
-        let npDir = fakeHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
-        let pluginsDir = npDir.appendingPathComponent("plugins", isDirectory: true)
-        let strategy = NotProtonPluginStrategy(home: fakeHome)
+        let pluginsDir = NotProtonRequirement.pluginsDirectory(home: fakeHome)
+        let strategy = NotProtonPluginStrategy(home: fakeHome, runtimeDirectory: runtimeDir)
 
         let pluginConfig = NotProtonPluginConfig(
             fileName: "athena-4150720.conf",
@@ -360,9 +373,7 @@ final class FixStrategiesTests: XCTestCase {
         }
 
         // 2. Outdated NotProton (< 1.3.0) reports an actionable error and refuses install
-        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
-        try Data("macho-host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
-        try Data("1.2.9\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+        try provisionNotProton(inHome: fakeHome, version: "1.2.9")
         if case .error(let msg) = await strategy.status(for: manifest, installation: install) {
             XCTAssertTrue(msg.contains("Update NotProton to 1.3.0+"), msg)
         } else {
@@ -374,7 +385,7 @@ final class FixStrategiesTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: strategy.installedConfURL(for: pluginConfig).path))
 
         // 3. Provision supported NotProton 1.3.0 with a pre-existing third-party plugin
-        try Data("1.3.0\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+        try provisionNotProton(inHome: fakeHome, version: "1.3.0")
         let thirdPartyConf = pluginsDir.appendingPathComponent("40-unreal-video.conf")
         try Data("[NOTPROTON_UNREAL_VIDEO]\nlabel = Third party\n".utf8).write(to: thirdPartyConf)
 
@@ -478,15 +489,54 @@ final class FixStrategiesTests: XCTestCase {
         XCTAssertFalse(fs.fileExists(at: gameDir.appendingPathComponent("mgvf-own-decoder-first.txt")))
     }
 
-    func testNotProtonPluginStrategyWithDylibPayloadAndSharedRestore() async throws {
-        let fakeHome = tmpDir.appendingPathComponent("home-dylib", isDirectory: true)
-        let npDir = fakeHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
-        let pluginsDir = npDir.appendingPathComponent("plugins", isDirectory: true)
-        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
-        try Data("macho-host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
-        try Data("1.3.1\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+    // MARK: - NotProton plugin that ships its own dylib (Overwatch's shape)
 
-        let pluginConfig = NotProtonPluginConfig(
+    /// A `.notProtonPlugin` manifest whose `.conf` injects a dylib delivered as a plugin payload,
+    /// with the strategy that installs it into a scratch home running a supported NotProton.
+    private struct DylibPluginFixture {
+        static let dylibName = "athena-winemac.dylib"
+        static let builtDylib = Data("ATHENA-WINEMAC-V1".utf8)
+
+        let strategy: NotProtonPluginStrategy
+        let manifest: GameManifest
+        let config: NotProtonPluginConfig
+        let installation: InstalledGame
+        let pluginsDir: URL
+        /// Where the build puts the dylib the strategy installs from.
+        let sourceDylibURL: URL
+        let installedDylibURL: URL
+        let installedConfURL: URL
+
+        func stageBuiltDylib(_ contents: Data = DylibPluginFixture.builtDylib) throws {
+            try contents.write(to: sourceDylibURL)
+        }
+
+        func install() async -> FixOperationResult {
+            await strategy.install(manifest: manifest, installation: installation)
+        }
+
+        func restore() async -> FixOperationResult {
+            await strategy.restore(manifest: manifest, installation: installation)
+        }
+
+        func status() async -> FixStatus {
+            await strategy.status(for: manifest, installation: installation)
+        }
+
+        /// Another plugin's descriptor that depends on the same dylib.
+        func writeConfSharingTheDylib(named confName: String) throws -> URL {
+            let confURL = pluginsDir.appendingPathComponent(confName)
+            let conf = "[NOTPROTON_OTHER]\n\(NotProtonRequirement.requiresLine(forPluginFile: Self.dylibName))\n"
+            try Data(conf.utf8).write(to: confURL)
+            return confURL
+        }
+    }
+
+    private func makeDylibPluginFixture() throws -> DylibPluginFixture {
+        let fakeHome = tmpDir.appendingPathComponent("home-dylib", isDirectory: true)
+        try provisionNotProton(inHome: fakeHome, version: "1.3.1")
+
+        let config = NotProtonPluginConfig(
             fileName: "athena-2357570.conf",
             pluginId: "NOTPROTON_ATHENA_2357570",
             label: "Overwatch Input & Display Fixes (Athena WineMac)",
@@ -498,11 +548,11 @@ final class FixStrategiesTests: XCTestCase {
                 "ATHENA_WINEMAC_FAST_KEYS": "1",
                 "D3DM_ENABLE_METALFX": "1",
             ],
-            injectDylib: "athena-winemac.dylib"
+            injectDylib: DylibPluginFixture.dylibName
         )
-        let dylibPayload = FilePayload(
-            source: "athena-winemac.dylib",
-            destination: "athena-winemac.dylib",
+        let payload = FilePayload(
+            source: DylibPluginFixture.dylibName,
+            destination: DylibPluginFixture.dylibName,
             targetScope: .notProtonPlugin
         )
         let manifest = GameManifest(
@@ -514,69 +564,307 @@ final class FixStrategiesTests: XCTestCase {
             graphicsBackend: "D3DMetal 4 (D3D12 · MetalFX)",
             summary: "Overwatch input & display fix",
             strategy: .notProtonPlugin,
-            payloads: [dylibPayload],
+            payloads: [payload],
             defaultEnv: ["NOTPROTON_RETINA": "1"],
-            notProtonPlugin: pluginConfig
+            notProtonPlugin: config
         )
         try manifest.validate()
 
-        // Launch options include both NOTPROTON_RETINA=1 and NOTPROTON_ATHENA_2357570=1.
-        let launchOpts = SteamConfigManager.minimalLaunchOptions(for: manifest)
-        XCTAssertEqual(launchOpts, "NOTPROTON_RETINA=1 NOTPROTON_ATHENA_2357570=1 %command%")
-
-        let install = InstalledGame(steamAppId: 2357570, name: manifest.title, installDirectory: gameDir)
         let strategy = NotProtonPluginStrategy(home: fakeHome, runtimeDirectory: runtimeDir)
+        return DylibPluginFixture(
+            strategy: strategy,
+            manifest: manifest,
+            config: config,
+            installation: InstalledGame(steamAppId: 2357570, name: manifest.title, installDirectory: gameDir),
+            pluginsDir: strategy.pluginsDirectory,
+            sourceDylibURL: runtimeDir.appendingPathComponent(DylibPluginFixture.dylibName),
+            installedDylibURL: strategy.installedPayloadURL(for: payload),
+            installedConfURL: strategy.installedConfURL(for: config)
+        )
+    }
 
-        // 1. Missing payload source fails cleanly without writing conf
-        let missingRes = await strategy.install(manifest: manifest, installation: install)
-        XCTAssertFalse(missingRes.succeeded)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: strategy.installedConfURL(for: pluginConfig).path))
+    private func fileExists(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path)
+    }
 
-        // 2. Stage source dylib and install
-        let dylibV1 = Data("ATHENA-WINEMAC-V1".utf8)
-        let srcURL = runtimeDir.appendingPathComponent("athena-winemac.dylib")
-        try dylibV1.write(to: srcURL)
+    func testDylibPluginLaunchOptionsKeepTheRetinaSwitchAndThePluginToken() throws {
+        let fixture = try makeDylibPluginFixture()
 
-        let installRes = await strategy.install(manifest: manifest, installation: install)
-        XCTAssertTrue(installRes.succeeded, installRes.message)
-        let installedStatus = await strategy.status(for: manifest, installation: install)
-        XCTAssertEqual(installedStatus, .installed)
+        XCTAssertEqual(
+            SteamConfigManager.minimalLaunchOptions(for: fixture.manifest),
+            "NOTPROTON_RETINA=1 NOTPROTON_ATHENA_2357570=1 %command%"
+        )
+    }
 
-        let dstDylib = strategy.installedPayloadURL(for: dylibPayload)
-        XCTAssertEqual(try Data(contentsOf: dstDylib), dylibV1)
+    func testDylibPluginInstallFailsWithoutItsPayloadAndWritesNoConf() async throws {
+        let fixture = try makeDylibPluginFixture()
 
-        let confText = try String(contentsOf: strategy.installedConfURL(for: pluginConfig), encoding: .utf8)
+        let result = await fixture.install()
+
+        XCTAssertFalse(result.succeeded)
+        XCTAssertTrue(result.message.contains(DylibPluginFixture.dylibName), result.message)
+        XCTAssertFalse(fileExists(fixture.installedConfURL))
+        let status = await fixture.status()
+        XCTAssertEqual(status, .notInstalled)
+    }
+
+    func testDylibPluginInstallCopiesTheDylibAndRendersAnInjectingConf() async throws {
+        let fixture = try makeDylibPluginFixture()
+        try fixture.stageBuiltDylib()
+
+        let result = await fixture.install()
+
+        XCTAssertTrue(result.succeeded, result.message)
+        let status = await fixture.status()
+        XCTAssertEqual(status, .installed)
+        XCTAssertEqual(try Data(contentsOf: fixture.installedDylibURL), DylibPluginFixture.builtDylib)
+
+        let confText = try String(contentsOf: fixture.installedConfURL, encoding: .utf8)
         XCTAssertTrue(confText.contains("inject = 1"))
         XCTAssertTrue(confText.contains("requires = Library/Application Support/notproton/plugins/athena-winemac.dylib"))
         XCTAssertTrue(confText.contains("env = ATHENA_WINEMAC_FAST_KEYS=1"))
         XCTAssertTrue(confText.contains("env = D3DM_ENABLE_METALFX=1"))
+    }
 
-        // 3. Updating source dylib marks status .partiallyInstalled
-        let dylibV2 = Data("ATHENA-WINEMAC-V2".utf8)
-        try dylibV2.write(to: srcURL)
-        let driftedStatus = await strategy.status(for: manifest, installation: install)
-        if case .partiallyInstalled(let reason) = driftedStatus {
-            XCTAssertTrue(reason.contains("athena-winemac.dylib"), reason)
-        } else {
-            XCTFail("Expected .partiallyInstalled when newer dylib is available, got \(driftedStatus)")
+    func testDylibPluginInstallRejectsADylibThatFailsItsPinnedChecksum() async throws {
+        let fixture = try makeDylibPluginFixture()
+        try fixture.stageBuiltDylib()
+        let pinnedPayload = FilePayload(
+            source: DylibPluginFixture.dylibName,
+            destination: DylibPluginFixture.dylibName,
+            targetScope: .notProtonPlugin,
+            sha256: String(repeating: "0", count: 64)
+        )
+        let pinnedManifest = GameManifest(
+            id: fixture.manifest.id,
+            title: fixture.manifest.title,
+            steamAppId: fixture.manifest.steamAppId,
+            executable: fixture.manifest.executable,
+            supportTier: fixture.manifest.supportTier,
+            graphicsBackend: fixture.manifest.graphicsBackend,
+            summary: fixture.manifest.summary,
+            strategy: .notProtonPlugin,
+            payloads: [pinnedPayload],
+            notProtonPlugin: fixture.config
+        )
+
+        let result = await fixture.strategy.install(manifest: pinnedManifest, installation: fixture.installation)
+
+        XCTAssertFalse(result.succeeded)
+        XCTAssertTrue(result.message.contains("Checksum mismatch"), result.message)
+        XCTAssertFalse(fileExists(fixture.installedDylibURL))
+        XCTAssertFalse(fileExists(fixture.installedConfURL))
+    }
+
+    func testDylibPluginStatusReportsANewerBuildOfTheDylib() async throws {
+        let fixture = try makeDylibPluginFixture()
+        try fixture.stageBuiltDylib()
+        let installResult = await fixture.install()
+        XCTAssertTrue(installResult.succeeded, installResult.message)
+
+        try fixture.stageBuiltDylib(Data("ATHENA-WINEMAC-V2".utf8))
+
+        let status = await fixture.status()
+        XCTAssertEqual(
+            status,
+            .partiallyInstalled(reason: "athena-winemac.dylib differs from the available build")
+        )
+    }
+
+    func testDylibPluginStatusReportsAMissingConfWhenOnlyTheDylibIsInstalled() async throws {
+        let fixture = try makeDylibPluginFixture()
+        try fixture.stageBuiltDylib()
+        let installResult = await fixture.install()
+        XCTAssertTrue(installResult.succeeded, installResult.message)
+
+        try FileManager.default.removeItem(at: fixture.installedConfURL)
+
+        let status = await fixture.status()
+        XCTAssertEqual(status, .partiallyInstalled(reason: "athena-2357570.conf is missing"))
+    }
+
+    func testDylibPluginRestoreKeepsADylibAnotherConfRequires() async throws {
+        let fixture = try makeDylibPluginFixture()
+        try fixture.stageBuiltDylib()
+        let installResult = await fixture.install()
+        XCTAssertTrue(installResult.succeeded, installResult.message)
+        _ = try fixture.writeConfSharingTheDylib(named: "athena-2537590-winemac.conf")
+
+        let result = await fixture.restore()
+
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertFalse(fileExists(fixture.installedConfURL))
+        XCTAssertTrue(fileExists(fixture.installedDylibURL))
+    }
+
+    func testDylibPluginRestoreRemovesTheConfAndAnUnreferencedDylib() async throws {
+        let fixture = try makeDylibPluginFixture()
+        try fixture.stageBuiltDylib()
+        let installResult = await fixture.install()
+        XCTAssertTrue(installResult.succeeded, installResult.message)
+
+        let result = await fixture.restore()
+
+        XCTAssertTrue(result.succeeded, result.message)
+        XCTAssertFalse(fileExists(fixture.installedConfURL))
+        XCTAssertFalse(fileExists(fixture.installedDylibURL))
+        let status = await fixture.status()
+        XCTAssertEqual(status, .notInstalled)
+    }
+
+    // MARK: - Injected dylib configuration
+
+    private func pluginConfig(injectAthenaEngine: Bool? = nil, injectDylib: String? = nil) -> NotProtonPluginConfig {
+        NotProtonPluginConfig(
+            fileName: "athena-1.conf",
+            pluginId: "NOTPROTON_ATHENA_1",
+            label: "Label",
+            description: "Description",
+            injectAthenaEngine: injectAthenaEngine,
+            injectDylib: injectDylib
+        )
+    }
+
+    private func pluginManifest(_ config: NotProtonPluginConfig) -> GameManifest {
+        GameManifest(
+            id: "plugin-game",
+            title: "Plugin Game",
+            steamAppId: 1,
+            executable: "Game.exe",
+            supportTier: .testing,
+            graphicsBackend: "D3DMetal",
+            summary: "Summary",
+            strategy: .notProtonPlugin,
+            notProtonPlugin: config
+        )
+    }
+
+    func testInjectedDylibNameIsTheNamedDylibOrElseAthenaEngine() {
+        XCTAssertEqual(pluginConfig(injectDylib: "athena-winemac.dylib").injectedDylibName, "athena-winemac.dylib")
+        XCTAssertEqual(pluginConfig(injectAthenaEngine: true).injectedDylibName, AthenaHookManager.dylibName)
+        XCTAssertEqual(
+            pluginConfig(injectAthenaEngine: false, injectDylib: "athena-winemac.dylib").injectedDylibName,
+            "athena-winemac.dylib"
+        )
+        XCTAssertNil(pluginConfig().injectedDylibName)
+        XCTAssertNil(pluginConfig(injectAthenaEngine: false).injectedDylibName)
+        XCTAssertNil(pluginConfig(injectDylib: "  ").injectedDylibName)
+    }
+
+    func testRenderedConfRequiresExactlyTheInjectedDylib() {
+        let engineConfig = pluginConfig(injectAthenaEngine: true)
+        let engineConf = NotProtonPluginStrategy.renderConf(for: pluginManifest(engineConfig), config: engineConfig)
+        XCTAssertTrue(engineConf.contains(
+            "inject = 1\nrequires = Library/Application Support/notproton/plugins/athena-engine.dylib\n"
+        ), engineConf)
+
+        let patchOnlyConfig = NotProtonPluginConfig(
+            fileName: "athena-1.conf",
+            pluginId: "NOTPROTON_ATHENA_1",
+            label: "Label",
+            description: "Description",
+            patches: ["a.dll/x86_64: 00=01"]
+        )
+        let patchOnlyConf = NotProtonPluginStrategy.renderConf(for: pluginManifest(patchOnlyConfig), config: patchOnlyConfig)
+        XCTAssertFalse(patchOnlyConf.contains("inject"), patchOnlyConf)
+        XCTAssertFalse(patchOnlyConf.contains("requires"), patchOnlyConf)
+    }
+
+    func testManifestRejectsADescriptorThatAsksForBothInjectedDylibs() {
+        let manifest = pluginManifest(pluginConfig(injectAthenaEngine: true, injectDylib: "athena-winemac.dylib"))
+
+        XCTAssertThrowsError(try manifest.validate()) { error in
+            XCTAssertEqual(
+                (error as? ManifestValidationError)?.issues,
+                ["notProtonPlugin must set only one of injectDylib or injectAthenaEngine"]
+            )
+        }
+    }
+
+    func testInjectDylibMustBeAPlainDylibFileName() throws {
+        try pluginManifest(pluginConfig(injectDylib: "athena-winemac.dylib")).validate()
+
+        for badName in ["sub/athena.dylib", "../athena.dylib", "a..dylib", "athena.so", "athena"] {
+            XCTAssertFalse(NotProtonPluginConfig.isPlainDylibFileName(badName), badName)
+            XCTAssertThrowsError(try pluginManifest(pluginConfig(injectDylib: badName)).validate(), badName) { error in
+                XCTAssertEqual(
+                    (error as? ManifestValidationError)?.issues,
+                    ["notProtonPlugin.injectDylib '\(badName)' must be a plain .dylib filename"]
+                )
+            }
+        }
+    }
+
+    // MARK: - Shared payload helpers
+
+    func testPayloadSourceResolverPrefersTheRuntimeBuildThenTheCache() throws {
+        let cacheDir = tmpDir.appendingPathComponent("cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let resolver = PayloadSourceResolver(runtimeDirectory: runtimeDir, fallbackRuntimeDirectory: cacheDir)
+        let payload = FilePayload(source: "hook.dylib", destination: "hook.dylib")
+        let builtURL = runtimeDir.appendingPathComponent("hook.dylib")
+        let cachedURL = cacheDir.appendingPathComponent("hook.dylib")
+
+        // In neither place: nothing exists, and the runtime path names what is missing.
+        XCTAssertNil(resolver.existingSourceURL(for: payload))
+        XCTAssertEqual(resolver.sourceURL(for: payload), builtURL)
+
+        // Only downloaded: the cache copy is used.
+        try Data("cached".utf8).write(to: cachedURL)
+        XCTAssertEqual(resolver.existingSourceURL(for: payload), cachedURL)
+        XCTAssertEqual(resolver.sourceURL(for: payload), cachedURL)
+
+        // Built locally as well: the runtime build wins.
+        try Data("built".utf8).write(to: builtURL)
+        XCTAssertEqual(resolver.existingSourceURL(for: payload), builtURL)
+        XCTAssertEqual(resolver.sourceURL(for: payload), builtURL)
+
+        // Without a cache directory only the runtime build counts.
+        try FileManager.default.removeItem(at: builtURL)
+        let buildOnlyResolver = PayloadSourceResolver(runtimeDirectory: runtimeDir)
+        XCTAssertNil(buildOnlyResolver.existingSourceURL(for: payload))
+    }
+
+    func testPinnedChecksumComparisonIgnoresCaseAndPassesWhenNothingIsPinned() {
+        let hash = String(repeating: "ab", count: 32)
+        let pinned = FilePayload(source: "a", destination: "a", sha256: hash.uppercased())
+
+        XCTAssertTrue(pinned.matchesPinnedChecksum(hash))
+        XCTAssertTrue(pinned.matchesPinnedChecksum(hash.uppercased()))
+        XCTAssertFalse(pinned.matchesPinnedChecksum(String(repeating: "cd", count: 32)))
+        XCTAssertTrue(FilePayload(source: "a", destination: "a").matchesPinnedChecksum(hash))
+    }
+
+    func testOnlyAPluginPayloadHasADestinationWithoutAnInstalledGame() {
+        let pluginsDir = tmpDir.appendingPathComponent("plugins", isDirectory: true)
+        let manifest = pluginManifest(pluginConfig(injectDylib: "hook.dylib"))
+
+        func destination(for scope: PayloadTargetScope, installation: InstalledGame?) -> URL? {
+            RunnerStackStrategy.destinationURL(
+                for: FilePayload(source: "hook.dylib", destination: "hook.dylib", targetScope: scope),
+                manifest: manifest,
+                installation: installation,
+                notProtonLaunchersDirectory: tmpDir.appendingPathComponent("launchers", isDirectory: true),
+                notProtonPluginsDirectory: pluginsDir
+            )
         }
 
-        // 4. Restore keeps shared dylib if another .conf still requires it
-        let otherConf = pluginsDir.appendingPathComponent("athena-2537590-winemac.conf")
-        try Data("[NOTPROTON_OTHER]\nrequires = Library/Application Support/notproton/plugins/athena-winemac.dylib\n".utf8)
-            .write(to: otherConf)
-        let restoreShared = await strategy.restore(manifest: manifest, installation: install)
-        XCTAssertTrue(restoreShared.succeeded, restoreShared.message)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: strategy.installedConfURL(for: pluginConfig).path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: dstDylib.path))
+        XCTAssertEqual(
+            destination(for: .notProtonPlugin, installation: nil),
+            pluginsDir.appendingPathComponent("hook.dylib")
+        )
+        XCTAssertNil(destination(for: .gameDirectory, installation: nil))
+        XCTAssertNil(destination(for: .notProtonRunner, installation: nil))
+        XCTAssertNil(destination(for: .winePrefix, installation: nil))
 
-        // 5. Reinstall, remove other conf, and restore removes both conf and unreferenced dylib
-        let reinstall = await strategy.install(manifest: manifest, installation: install)
-        XCTAssertTrue(reinstall.succeeded, reinstall.message)
-        try FileManager.default.removeItem(at: otherConf)
-        let restoreFinal = await strategy.restore(manifest: manifest, installation: install)
-        XCTAssertTrue(restoreFinal.succeeded, restoreFinal.message)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: strategy.installedConfURL(for: pluginConfig).path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dstDylib.path))
+        let installation = InstalledGame(steamAppId: 1, name: "Plugin Game", installDirectory: gameDir)
+        XCTAssertEqual(
+            destination(for: .gameDirectory, installation: installation),
+            gameDir.appendingPathComponent("hook.dylib")
+        )
+        XCTAssertEqual(
+            destination(for: .notProtonRunner, installation: installation),
+            tmpDir.appendingPathComponent("launchers/1/runner/hook.dylib")
+        )
     }
 }

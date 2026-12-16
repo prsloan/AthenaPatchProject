@@ -311,8 +311,7 @@ public struct AthenaServices: Sendable {
             runtimeDirectory: locations.runtimeBuildDirectory,
             fallbackRuntimeDirectory: locations.payloadCacheDirectory,
             notProtonLaunchersDirectory: RunnerStackStrategy.defaultNotProtonLaunchersDirectory(home: home),
-            notProtonPluginsDirectory: NotProtonRequirement.notProtonDirectory(home: home)
-                .appendingPathComponent("plugins", isDirectory: true)
+            notProtonPluginsDirectory: NotProtonRequirement.pluginsDirectory(home: home)
         )
     }
 

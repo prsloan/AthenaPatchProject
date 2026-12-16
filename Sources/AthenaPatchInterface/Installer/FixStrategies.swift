@@ -7,8 +7,7 @@ import Foundation
 /// Performs atomic inode-safe copies, preserves original game files with `.athena-original` backups,
 /// and verifies payloads by SHA-256 so re-installing or restoring is idempotent and reversible.
 public struct DeclarativeManifestStrategy: FixStrategy {
-    private let runtimeDirectory: URL
-    private let fallbackRuntimeDirectory: URL?
+    private let sourceResolver: PayloadSourceResolver
     private let fs: FileSystemProtocol
 
     public static let backupSuffix = ".athena-original"
@@ -18,21 +17,18 @@ public struct DeclarativeManifestStrategy: FixStrategy {
         fallbackRuntimeDirectory: URL? = nil,
         fs: FileSystemProtocol = LocalFileSystem()
     ) {
-        self.runtimeDirectory = runtimeDirectory
-        self.fallbackRuntimeDirectory = fallbackRuntimeDirectory
+        self.sourceResolver = PayloadSourceResolver(
+            runtimeDirectory: runtimeDirectory,
+            fallbackRuntimeDirectory: fallbackRuntimeDirectory,
+            fs: fs
+        )
         self.fs = fs
     }
 
     /// Resolves a payload's source URL, preferring `runtimeDirectory` (dev build) and falling back
     /// to `fallbackRuntimeDirectory` (downloaded verified payload cache).
     public func resolveSourceURL(for payload: FilePayload) -> URL {
-        let primary = runtimeDirectory.appendingPathComponent(payload.source)
-        if fs.fileExists(at: primary) { return primary }
-        if let fallback = fallbackRuntimeDirectory {
-            let cached = fallback.appendingPathComponent(payload.source)
-            if fs.fileExists(at: cached) { return cached }
-        }
-        return primary
+        sourceResolver.sourceURL(for: payload)
     }
 
     /// Resolves the backup path for a payload: either its explicit PE-forwarder target
@@ -118,7 +114,7 @@ public struct DeclarativeManifestStrategy: FixStrategy {
             }
             do {
                 let srcHash = try fs.sha256Hex(at: src)
-                if let expected = payload.sha256, expected.lowercased() != srcHash.lowercased() {
+                if let expected = payload.sha256, !payload.matchesPinnedChecksum(srcHash) {
                     return FixOperationResult(
                         succeeded: false,
                         message: "Checksum mismatch for \(payload.source): expected \(expected), got \(srcHash)"

@@ -64,8 +64,7 @@ public struct RunnerStackInspection: Equatable, Sendable {
 
 /// Manages multi-binary per-game NotProton runner clone + Wine prefix stacks (e.g., MSFS 2024 FEX).
 public struct RunnerStackStrategy: FixStrategy {
-    private let runtimeDirectory: URL
-    private let fallbackRuntimeDirectory: URL?
+    private let sourceResolver: PayloadSourceResolver
     private let notProtonLaunchersDirectory: URL
     private let darwinUserCacheDirectory: URL?
     private let fs: FileSystemProtocol
@@ -99,8 +98,11 @@ public struct RunnerStackStrategy: FixStrategy {
         processRunner: ProcessRunning = SystemProcessRunner(),
         isProcessRunning: @escaping @Sendable (String) -> Bool = { RunnerStackStrategy.defaultIsProcessRunning(pattern: $0) }
     ) {
-        self.runtimeDirectory = runtimeDirectory
-        self.fallbackRuntimeDirectory = fallbackRuntimeDirectory
+        self.sourceResolver = PayloadSourceResolver(
+            runtimeDirectory: runtimeDirectory,
+            fallbackRuntimeDirectory: fallbackRuntimeDirectory,
+            fs: fs
+        )
         self.notProtonLaunchersDirectory = notProtonLaunchersDirectory
         self.darwinUserCacheDirectory = darwinUserCacheDirectory
         self.fs = fs
@@ -110,24 +112,27 @@ public struct RunnerStackStrategy: FixStrategy {
 
     /// Resolves the live destination URL for any `FilePayload` across `.gameDirectory`, `.notProtonRunner`,
     /// `.winePrefix`, and `.notProtonPlugin`.
+    ///
+    /// Only `.notProtonPlugin` resolves without an `installation`: NotProton's plugins folder is
+    /// shared, while every other scope belongs to one installed game.
     public static func destinationURL(
         for payload: FilePayload,
         manifest: GameManifest,
-        installation: InstalledGame,
+        installation: InstalledGame?,
         notProtonLaunchersDirectory: URL = RunnerStackStrategy.defaultNotProtonLaunchersDirectory(),
-        notProtonPluginsDirectory: URL = NotProtonRequirement.notProtonDirectory().appendingPathComponent("plugins", isDirectory: true)
+        notProtonPluginsDirectory: URL = NotProtonRequirement.pluginsDirectory()
     ) -> URL? {
         switch payload.resolvedTargetScope {
         case .gameDirectory:
-            return installation.installDirectory.appendingPathComponent(payload.destination)
+            return installation?.installDirectory.appendingPathComponent(payload.destination)
         case .notProtonRunner:
-            guard let appId = manifest.steamAppId else { return nil }
+            guard installation != nil, let appId = manifest.steamAppId else { return nil }
             return notProtonLaunchersDirectory
                 .appendingPathComponent(String(appId), isDirectory: true)
                 .appendingPathComponent("runner", isDirectory: true)
                 .appendingPathComponent(payload.destination)
         case .winePrefix:
-            guard let pfx = installation.compatDataPrefix else { return nil }
+            guard let pfx = installation?.compatDataPrefix else { return nil }
             return pfx
                 .appendingPathComponent("drive_c", isDirectory: true)
                 .appendingPathComponent(payload.destination)
@@ -137,13 +142,14 @@ public struct RunnerStackStrategy: FixStrategy {
     }
 
     public func resolveSourceURL(for payload: FilePayload) -> URL {
-        let primary = runtimeDirectory.appendingPathComponent(payload.source)
-        if fs.fileExists(at: primary) { return primary }
-        if let fallback = fallbackRuntimeDirectory {
-            let cached = fallback.appendingPathComponent(payload.source)
-            if fs.fileExists(at: cached) { return cached }
-        }
-        return primary
+        sourceResolver.sourceURL(for: payload)
+    }
+
+    /// NotProton's shared plugins folder, the sibling of the launchers folder this strategy manages.
+    private var notProtonPluginsDirectory: URL {
+        notProtonLaunchersDirectory
+            .deletingLastPathComponent()
+            .appendingPathComponent(NotProtonRequirement.pluginsDirectoryName, isDirectory: true)
     }
 
     public func launcherDirectory(for appId: UInt32) -> URL {
@@ -283,7 +289,8 @@ public struct RunnerStackStrategy: FixStrategy {
                 for: payload,
                 manifest: manifest,
                 installation: installation,
-                notProtonLaunchersDirectory: notProtonLaunchersDirectory
+                notProtonLaunchersDirectory: notProtonLaunchersDirectory,
+                notProtonPluginsDirectory: notProtonPluginsDirectory
             ) else {
                 missingOrDiffers.append("\(payload.destination) unavailable")
                 continue
@@ -388,7 +395,7 @@ public struct RunnerStackStrategy: FixStrategy {
             }
             do {
                 let srcHash = try fs.sha256Hex(at: src).lowercased()
-                if let expected = payload.sha256, expected.lowercased() != srcHash {
+                if let expected = payload.sha256, !payload.matchesPinnedChecksum(srcHash) {
                     return FixOperationResult(
                         succeeded: false,
                         message: "Checksum mismatch for \(payload.source): expected \(expected.prefix(12)), got \(srcHash.prefix(12))."
@@ -421,7 +428,8 @@ public struct RunnerStackStrategy: FixStrategy {
                 for: payload,
                 manifest: manifest,
                 installation: installation,
-                notProtonLaunchersDirectory: notProtonLaunchersDirectory
+                notProtonLaunchersDirectory: notProtonLaunchersDirectory,
+                notProtonPluginsDirectory: notProtonPluginsDirectory
             ) else {
                 return FixOperationResult(
                     succeeded: false,
@@ -527,7 +535,8 @@ public struct RunnerStackStrategy: FixStrategy {
                 for: payload,
                 manifest: manifest,
                 installation: installation,
-                notProtonLaunchersDirectory: notProtonLaunchersDirectory
+                notProtonLaunchersDirectory: notProtonLaunchersDirectory,
+                notProtonPluginsDirectory: notProtonPluginsDirectory
             ) else { continue }
 
             // If destination is inside a still-symlinked materialized dir, it is already stock.
@@ -607,10 +616,7 @@ public struct RunnerStackStrategy: FixStrategy {
         case .gameDirectory: return installation.installDirectory
         case .notProtonRunner: return runnerDirectory(for: appId)
         case .winePrefix: return installation.compatDataPrefix?.appendingPathComponent("drive_c", isDirectory: true)
-        case .notProtonPlugin:
-            return notProtonLaunchersDirectory
-                .deletingLastPathComponent()
-                .appendingPathComponent("plugins", isDirectory: true)
+        case .notProtonPlugin: return notProtonPluginsDirectory
         }
     }
 

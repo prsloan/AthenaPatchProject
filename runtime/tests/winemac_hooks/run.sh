@@ -9,6 +9,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
+# shellcheck source=scripts/lib/universal-clang.sh
+source "$ROOT/scripts/lib/universal-clang.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -16,13 +18,12 @@ DYLIB="$WORK/athena-winemac.dylib"
 bash "$ROOT/scripts/build-winemac-hooks.sh" "$DYLIB" >/dev/null
 
 /usr/bin/clang \
-    -arch arm64 -arch x86_64 \
-    -mmacosx-version-min=15.0 \
-    -fobjc-arc -O2 -Wall -Wextra -Werror \
+    "${ATHENA_UNIVERSAL_FLAGS[@]}" \
+    -fobjc-arc \
     -framework Foundation -framework CoreGraphics \
     "$HERE/test-winemac-hooks.m" \
     -o "$WORK/test-winemac-hooks"
-/usr/bin/codesign -f -s - "$WORK/test-winemac-hooks" 2>/dev/null
+adhoc_sign "$WORK/test-winemac-hooks"
 
 if [[ "$(uname -m)" == "arm64" ]]; then
     arch -arm64 "$WORK/test-winemac-hooks" "$DYLIB"

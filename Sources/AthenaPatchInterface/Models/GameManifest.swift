@@ -163,6 +163,22 @@ public struct NotProtonPluginConfig: Codable, Equatable, Sendable {
     /// Typically paired with a `FilePayload` using `targetScope == .notProtonPlugin`.
     public let injectDylib: String?
 
+    /// The dylib this descriptor injects from NotProton's `plugins/` folder: `injectDylib`, or
+    /// `athena-engine.dylib` when `injectAthenaEngine` is set. `nil` when it injects nothing.
+    /// `GameManifest.validate()` rejects a descriptor that asks for both.
+    public var injectedDylibName: String? {
+        if let dylib = injectDylib, !dylib.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return dylib
+        }
+        return (injectAthenaEngine ?? false) ? AthenaHookManager.dylibName : nil
+    }
+
+    /// Whether `name` is a bare `.dylib` filename, with no directory part and no `..`, so it can
+    /// only ever name a file directly inside NotProton's `plugins/` folder.
+    public static func isPlainDylibFileName(_ name: String) -> Bool {
+        name.hasSuffix(".dylib") && !name.contains("/") && !name.contains("..")
+    }
+
     public init(
         fileName: String,
         pluginId: String,
@@ -217,6 +233,13 @@ public struct FilePayload: Codable, Equatable, Sendable {
     /// Resolved target root (defaults to `.gameDirectory` when omitted in JSON).
     public var resolvedTargetScope: PayloadTargetScope {
         targetScope ?? .gameDirectory
+    }
+
+    /// Whether `hash` (a SHA-256 hex digest) is the one the manifest pins, ignoring letter case.
+    /// A payload that pins nothing matches any hash.
+    public func matchesPinnedChecksum(_ hash: String) -> Bool {
+        guard let pinned = sha256 else { return true }
+        return pinned.lowercased() == hash.lowercased()
     }
 
     /// Whether the stock game ships an original file at `destination` that must be preserved on install.
@@ -513,15 +536,17 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
                 issues.append("notProtonPlugin.label must not be empty")
             }
             if let dylib = plugin.injectDylib {
-                if !dylib.hasSuffix(".dylib") || dylib.contains("/") || dylib.contains("..") {
+                if !NotProtonPluginConfig.isPlainDylibFileName(dylib) {
                     issues.append("notProtonPlugin.injectDylib '\(dylib)' must be a plain .dylib filename")
+                }
+                if plugin.injectAthenaEngine ?? false {
+                    issues.append("notProtonPlugin must set only one of injectDylib or injectAthenaEngine")
                 }
             }
             let hasEffect = !plugin.patches.isEmpty
                 || !plugin.env.isEmpty
                 || !(plugin.overrides ?? "").isEmpty
-                || (plugin.injectAthenaEngine ?? false)
-                || !(plugin.injectDylib ?? "").isEmpty
+                || plugin.injectedDylibName != nil
             if !hasEffect {
                 issues.append("notProtonPlugin must declare at least one patch, env, override, injectDylib, or injectAthenaEngine")
             }

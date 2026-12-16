@@ -8,19 +8,21 @@ import Foundation
 
 public struct NotProtonPluginStrategy: FixStrategy, Sendable {
     private let home: URL
-    private let runtimeDirectory: URL?
-    private let fallbackRuntimeDirectory: URL?
+    private let sourceResolver: PayloadSourceResolver
     private let fs: FileSystemProtocol
 
     public init(
         home: URL = AthenaIdentity.homeDirectory(),
-        runtimeDirectory: URL? = nil,
+        runtimeDirectory: URL,
         fallbackRuntimeDirectory: URL? = nil,
         fs: FileSystemProtocol = LocalFileSystem()
     ) {
         self.home = home
-        self.runtimeDirectory = runtimeDirectory
-        self.fallbackRuntimeDirectory = fallbackRuntimeDirectory
+        self.sourceResolver = PayloadSourceResolver(
+            runtimeDirectory: runtimeDirectory,
+            fallbackRuntimeDirectory: fallbackRuntimeDirectory,
+            fs: fs
+        )
         self.fs = fs
     }
 
@@ -29,7 +31,7 @@ public struct NotProtonPluginStrategy: FixStrategy, Sendable {
     }
 
     public var pluginsDirectory: URL {
-        notProtonDirectory.appendingPathComponent("plugins", isDirectory: true)
+        NotProtonRequirement.pluginsDirectory(home: home)
     }
 
     public func installedConfURL(for config: NotProtonPluginConfig) -> URL {
@@ -40,20 +42,12 @@ public struct NotProtonPluginStrategy: FixStrategy, Sendable {
         pluginsDirectory.appendingPathComponent(payload.destination)
     }
 
-    private func resolveSourceURL(for payload: FilePayload) -> URL? {
-        if let primaryDir = runtimeDirectory {
-            let primary = primaryDir.appendingPathComponent(payload.source)
-            if fs.fileExists(at: primary) { return primary }
-        }
-        if let fallbackDir = fallbackRuntimeDirectory {
-            let fallback = fallbackDir.appendingPathComponent(payload.source)
-            if fs.fileExists(at: fallback) { return fallback }
-        }
-        return nil
-    }
-
     private func pluginPayloads(in manifest: GameManifest) -> [FilePayload] {
         manifest.payloads.filter { $0.resolvedTargetScope == .notProtonPlugin }
+    }
+
+    private static func missingConfigMessage(for manifest: GameManifest) -> String {
+        "Manifest \(manifest.id) is missing its notProtonPlugin configuration."
     }
 
     /// Renders a deterministic, NotProton-schema-valid `.conf` descriptor for `manifest`.
@@ -83,12 +77,9 @@ public struct NotProtonPluginStrategy: FixStrategy, Sendable {
 
         lines.append("on = 1")
 
-        if let dylib = config.injectDylib, !dylib.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let dylibName = config.injectedDylibName {
             lines.append("inject = 1")
-            lines.append("requires = Library/Application Support/notproton/plugins/\(dylib)")
-        } else if config.injectAthenaEngine ?? false {
-            lines.append("inject = 1")
-            lines.append("requires = Library/Application Support/notproton/plugins/\(AthenaHookManager.dylibName)")
+            lines.append(NotProtonRequirement.requiresLine(forPluginFile: dylibName))
         }
 
         if let overrides = config.overrides, !overrides.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -110,100 +101,88 @@ public struct NotProtonPluginStrategy: FixStrategy, Sendable {
 
     public func status(for manifest: GameManifest, installation: InstalledGame) async -> FixStatus {
         guard let config = manifest.notProtonPlugin else {
-            return .error("Manifest \(manifest.id) is missing its notProtonPlugin configuration.")
+            return .error(Self.missingConfigMessage(for: manifest))
         }
         if let failure = NotProtonRequirement.probe(home: home, fs: fs).failureMessage {
             return .error(failure)
         }
 
-        let confURL = installedConfURL(for: config)
-        let confExists = fs.fileExists(at: confURL)
         let payloads = pluginPayloads(in: manifest)
-
-        var anyPayloadInstalled = false
-        var payloadIssues: [String] = []
-        for payload in payloads {
-            let dst = installedPayloadURL(for: payload)
-            guard fs.fileExists(at: dst) else {
-                payloadIssues.append("\(payload.destination) is not installed")
-                continue
-            }
-            anyPayloadInstalled = true
-            if let expectedSha = payload.sha256,
-               let actualSha = try? fs.sha256Hex(at: dst),
-               actualSha.lowercased() != expectedSha.lowercased() {
-                payloadIssues.append("\(payload.destination) checksum differs from manifest")
-            } else if let src = resolveSourceURL(for: payload),
-                      let srcSha = try? fs.sha256Hex(at: src),
-                      let dstSha = try? fs.sha256Hex(at: dst),
-                      srcSha != dstSha {
-                payloadIssues.append("\(payload.destination) differs from the available build")
-            }
+        guard fs.fileExists(at: installedConfURL(for: config)) else {
+            let anyPayloadInstalled = payloads.contains { fs.fileExists(at: installedPayloadURL(for: $0)) }
+            return anyPayloadInstalled
+                ? .partiallyInstalled(reason: "\(config.fileName) is missing")
+                : .notInstalled
         }
 
-        if !confExists && !anyPayloadInstalled {
-            return .notInstalled
+        var issues: [String] = []
+        if !installedConfMatches(manifest, config: config) {
+            issues.append("\(config.fileName) differs from the current manifest")
         }
-        if !confExists {
-            return .partiallyInstalled(reason: "\(config.fileName) is missing")
-        }
+        issues += payloads.compactMap { installedPayloadIssue(for: $0) }
+        return issues.isEmpty ? .installed : .partiallyInstalled(reason: issues.joined(separator: "; "))
+    }
 
-        let expected = Self.renderConf(for: manifest, config: config)
-        let confMatches: Bool
-        if let data = try? fs.readData(at: confURL),
-           let actual = String(data: data, encoding: .utf8),
-           actual == expected {
-            confMatches = true
-        } else {
-            confMatches = false
+    /// Whether the descriptor on disk is exactly what `manifest` renders today.
+    private func installedConfMatches(_ manifest: GameManifest, config: NotProtonPluginConfig) -> Bool {
+        guard let data = try? fs.readData(at: installedConfURL(for: config)),
+              let installedText = String(data: data, encoding: .utf8) else {
+            return false
         }
+        return installedText == Self.renderConf(for: manifest, config: config)
+    }
 
-        if !confMatches {
-            payloadIssues.insert("\(config.fileName) differs from the current manifest", at: 0)
+    /// What is wrong with the installed copy of `payload`, or `nil` when it is current.
+    private func installedPayloadIssue(for payload: FilePayload) -> String? {
+        let payloadURL = installedPayloadURL(for: payload)
+        guard fs.fileExists(at: payloadURL) else {
+            return "\(payload.destination) is not installed"
         }
-        if payloadIssues.isEmpty {
-            return .installed
+        guard let installedHash = try? fs.sha256Hex(at: payloadURL) else {
+            return nil
         }
-        return .partiallyInstalled(reason: payloadIssues.joined(separator: "; "))
+        if !payload.matchesPinnedChecksum(installedHash) {
+            return "\(payload.destination) checksum differs from manifest"
+        }
+        if let sourceURL = sourceResolver.existingSourceURL(for: payload),
+           let sourceHash = try? fs.sha256Hex(at: sourceURL),
+           sourceHash != installedHash {
+            return "\(payload.destination) differs from the available build"
+        }
+        return nil
     }
 
     public func install(manifest: GameManifest, installation: InstalledGame) async -> FixOperationResult {
         guard let config = manifest.notProtonPlugin else {
-            return FixOperationResult(
-                succeeded: false,
-                message: "Manifest \(manifest.id) is missing its notProtonPlugin configuration."
-            )
+            return FixOperationResult(succeeded: false, message: Self.missingConfigMessage(for: manifest))
         }
         if let failure = NotProtonRequirement.probe(home: home, fs: fs).failureMessage {
             return FixOperationResult(succeeded: false, message: failure)
         }
 
-        let payloads = pluginPayloads(in: manifest)
         do {
             try fs.createDirectory(at: pluginsDirectory)
-            for payload in payloads {
-                guard let src = resolveSourceURL(for: payload) else {
+            for payload in pluginPayloads(in: manifest) {
+                guard let sourceURL = sourceResolver.existingSourceURL(for: payload) else {
                     return FixOperationResult(
                         succeeded: false,
                         message: "Missing NotProton plugin payload '\(payload.source)'. Build or download payloads first."
                     )
                 }
-                if let expectedSha = payload.sha256 {
-                    let actualSha = try fs.sha256Hex(at: src)
-                    if actualSha.lowercased() != expectedSha.lowercased() {
+                if let pinnedHash = payload.sha256 {
+                    let sourceHash = try fs.sha256Hex(at: sourceURL)
+                    if !payload.matchesPinnedChecksum(sourceHash) {
                         return FixOperationResult(
                             succeeded: false,
-                            message: "Checksum mismatch for \(payload.source) (expected \(expectedSha.prefix(12)), got \(actualSha.prefix(12)))."
+                            message: "Checksum mismatch for \(payload.source) (expected \(pinnedHash.prefix(12)), got \(sourceHash.prefix(12)))."
                         )
                     }
                 }
-                let dst = installedPayloadURL(for: payload)
-                try fs.copyItem(from: src, to: dst)
+                try fs.copyItem(from: sourceURL, to: installedPayloadURL(for: payload))
             }
 
-            let content = Self.renderConf(for: manifest, config: config)
-            let dst = installedConfURL(for: config)
-            try fs.writeDataAtomically(Data(content.utf8), to: dst)
+            let confText = Self.renderConf(for: manifest, config: config)
+            try fs.writeDataAtomically(Data(confText.utf8), to: installedConfURL(for: config))
             return FixOperationResult(
                 succeeded: true,
                 message: "Installed NotProton plugin \(config.fileName). Enable '\(config.label)' in Steam → Properties → Compatibility (or add \(config.pluginId)=1 %command% to Launch Options)."
@@ -218,31 +197,28 @@ public struct NotProtonPluginStrategy: FixStrategy, Sendable {
 
     public func restore(manifest: GameManifest, installation: InstalledGame) async -> FixOperationResult {
         guard let config = manifest.notProtonPlugin else {
-            return FixOperationResult(
-                succeeded: false,
-                message: "Manifest \(manifest.id) is missing its notProtonPlugin configuration."
-            )
+            return FixOperationResult(succeeded: false, message: Self.missingConfigMessage(for: manifest))
         }
         let confURL = installedConfURL(for: config)
-        let payloads = pluginPayloads(in: manifest)
-        let hadConf = fs.fileExists(at: confURL)
+        let confExists = fs.fileExists(at: confURL)
 
         do {
-            if hadConf {
+            if confExists {
                 try fs.removeItem(at: confURL)
             }
 
-            var removedPayloads = 0
-            for payload in payloads {
-                let dst = installedPayloadURL(for: payload)
-                guard fs.fileExists(at: dst) else { continue }
-                if !isPluginFileReferencedByOtherConf(payload.destination, ignoringConf: config.fileName) {
-                    try fs.removeItem(at: dst)
-                    removedPayloads += 1
+            var removedPayloadCount = 0
+            for payload in pluginPayloads(in: manifest) {
+                let payloadURL = installedPayloadURL(for: payload)
+                guard fs.fileExists(at: payloadURL),
+                      !isRequiredByAnotherPlugin(payload.destination, excluding: config.fileName) else {
+                    continue
                 }
+                try fs.removeItem(at: payloadURL)
+                removedPayloadCount += 1
             }
 
-            if !hadConf && removedPayloads == 0 {
+            if !confExists && removedPayloadCount == 0 {
                 return FixOperationResult(
                     succeeded: true,
                     message: "NotProton plugin \(config.fileName) was not installed."
@@ -260,15 +236,19 @@ public struct NotProtonPluginStrategy: FixStrategy, Sendable {
         }
     }
 
-    private func isPluginFileReferencedByOtherConf(_ fileName: String, ignoringConf ignoredName: String) -> Bool {
+    /// Whether a descriptor other than `excludedConfName` still names `fileName` in a `requires`
+    /// line, in which case the file is shared and must stay.
+    private func isRequiredByAnotherPlugin(_ fileName: String, excluding excludedConfName: String) -> Bool {
         guard let entries = try? fs.contentsOfDirectory(at: pluginsDirectory) else { return false }
-        for url in entries where url.pathExtension == "conf" && url.lastPathComponent != ignoredName {
-            guard let data = try? fs.readData(at: url),
-                  let text = String(data: data, encoding: .utf8) else { continue }
-            for rawLine in text.split(whereSeparator: \.isNewline) {
-                let line = rawLine.trimmingCharacters(in: .whitespaces)
-                guard line.hasPrefix("requires") else { continue }
-                if line.hasSuffix("/\(fileName)") || line.hasSuffix("= \(fileName)") || line.hasSuffix("=\(fileName)") {
+        for confURL in entries where confURL.pathExtension == "conf" && confURL.lastPathComponent != excludedConfName {
+            guard let data = try? fs.readData(at: confURL),
+                  let confText = String(data: data, encoding: .utf8) else { continue }
+            for line in confText.split(whereSeparator: \.isNewline) {
+                let keyAndValue = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+                guard keyAndValue.count == 2,
+                      keyAndValue[0].trimmingCharacters(in: .whitespaces).hasPrefix("requires") else { continue }
+                let requiredPath = keyAndValue[1].trimmingCharacters(in: .whitespaces)
+                if requiredPath == fileName || requiredPath.hasSuffix("/\(fileName)") {
                     return true
                 }
             }

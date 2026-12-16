@@ -321,7 +321,7 @@ public final class AthenaEngine: Sendable {
         runtimeDirectory: URL,
         fallbackRuntimeDirectory: URL? = nil,
         notProtonLaunchersDirectory: URL = RunnerStackStrategy.defaultNotProtonLaunchersDirectory(),
-        notProtonPluginsDirectory: URL = NotProtonRequirement.notProtonDirectory().appendingPathComponent("plugins", isDirectory: true),
+        notProtonPluginsDirectory: URL = NotProtonRequirement.pluginsDirectory(),
         fs: FileSystemReading = LocalFileSystem()
     ) -> [PayloadAvailability] {
         let effectivePayloads: [FilePayload]
@@ -341,32 +341,21 @@ public final class AthenaEngine: Sendable {
         } else {
             effectivePayloads = manifest.allPayloads
         }
+        let sourceResolver = PayloadSourceResolver(
+            runtimeDirectory: runtimeDirectory,
+            fallbackRuntimeDirectory: fallbackRuntimeDirectory,
+            fs: fs
+        )
         return effectivePayloads.map { payload in
-            let primarySrc = runtimeDirectory.appendingPathComponent(payload.source)
-            let srcURL: URL
-            if fs.fileExists(at: primarySrc) {
-                srcURL = primarySrc
-            } else if let fallback = fallbackRuntimeDirectory,
-                      fs.fileExists(at: fallback.appendingPathComponent(payload.source)) {
-                srcURL = fallback.appendingPathComponent(payload.source)
-            } else {
-                srcURL = primarySrc
-            }
+            let srcURL = sourceResolver.sourceURL(for: payload)
             let srcExists = fs.fileExists(at: srcURL)
-            let dstURL: URL?
-            if payload.resolvedTargetScope == .notProtonPlugin {
-                dstURL = notProtonPluginsDirectory.appendingPathComponent(payload.destination)
-            } else {
-                dstURL = installation.flatMap { inst in
-                    RunnerStackStrategy.destinationURL(
-                        for: payload,
-                        manifest: manifest,
-                        installation: inst,
-                        notProtonLaunchersDirectory: notProtonLaunchersDirectory,
-                        notProtonPluginsDirectory: notProtonPluginsDirectory
-                    )
-                }
-            }
+            let dstURL = RunnerStackStrategy.destinationURL(
+                for: payload,
+                manifest: manifest,
+                installation: installation,
+                notProtonLaunchersDirectory: notProtonLaunchersDirectory,
+                notProtonPluginsDirectory: notProtonPluginsDirectory
+            )
 
             guard srcExists else {
                 return PayloadAvailability(

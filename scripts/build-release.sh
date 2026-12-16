@@ -157,8 +157,9 @@ bash "$ROOT/scripts/build-winemac-hooks.sh" "$OUT/athena-winemac.dylib"
 if [[ "$SIGN_ID" != "-" ]]; then
     # build-engine.sh and build-winemac-hooks.sh leave ad-hoc signatures; re-sign so the published
     # SHA-256 covers the Developer ID signatures that ship.
-    codesign --force --sign "$SIGN_ID" --timestamp "$OUT/athena-engine.dylib"
-    codesign --force --sign "$SIGN_ID" --timestamp "$OUT/athena-winemac.dylib"
+    for dylib in athena-engine.dylib athena-winemac.dylib; do
+        codesign --force --sign "$SIGN_ID" --timestamp "$OUT/$dylib"
+    done
 fi
 bash "$ROOT/scripts/build-fh6-d3d12.sh" "$OUT/d3d12-fh6.dll"
 bash "$ROOT/scripts/build-fh5-d3d12.sh" "$OUT/d3d12-fh5.dll"
@@ -352,11 +353,13 @@ source_inputs = {
         "runtime/engine-hooks",
         "legacy/fixes/d3dmetal-hookable",
         "scripts/build-engine.sh",
+        "scripts/lib/universal-clang.sh",
     ],
     "athena-winemac.dylib": [
         "runtime/winemac-hooks",
         "runtime/common/notproton_plugin.h",
         "scripts/build-winemac-hooks.sh",
+        "scripts/lib/universal-clang.sh",
     ],
     "d3d12-fh6.dll": [
         "runtime/d3d12-proxy/fh6",

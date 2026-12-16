@@ -19,6 +19,11 @@ TARGET_SCOPES = {"gameDirectory", "notProtonRunner", "winePrefix", "notProtonPlu
 CHIPS = {"m1", "m2", "m3", "m4", "m5", "unknown"}
 
 
+def is_plain_dylib_file_name(name: object) -> bool:
+    """A bare .dylib filename: no directory part and no '..', so it stays inside NotProton's plugins folder."""
+    return isinstance(name, str) and name.endswith(".dylib") and "/" not in name and ".." not in name
+
+
 def validate_env_map(path: pathlib.Path, label: str, env: object, errors: list[str]) -> None:
     if not isinstance(env, dict):
         errors.append(f"{path.name}: {label} must be an object")
@@ -164,8 +169,10 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
                 validate_env_map(path, "notProtonPlugin.env", plugin.get("env"), errors)
             inject_dylib = plugin.get("injectDylib")
             if inject_dylib is not None:
-                if not isinstance(inject_dylib, str) or not inject_dylib.endswith(".dylib") or "/" in inject_dylib or ".." in inject_dylib:
+                if not is_plain_dylib_file_name(inject_dylib):
                     errors.append(f"{path.name}: notProtonPlugin.injectDylib must be a plain .dylib filename")
+                if plugin.get("injectAthenaEngine"):
+                    errors.append(f"{path.name}: notProtonPlugin must set only one of injectDylib or injectAthenaEngine")
             has_effect = (
                 (isinstance(patches, list) and len(patches) > 0)
                 or (isinstance(plugin.get("env"), dict) and len(plugin["env"]) > 0)

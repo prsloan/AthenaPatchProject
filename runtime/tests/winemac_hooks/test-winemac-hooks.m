@@ -11,9 +11,19 @@
 #import <stdio.h>
 #import <stdlib.h>
 
-static int g_display_sync_calls = 0;
+static const NSTimeInterval kEventTime = 42.5;
+// What the hook returns for a key event, telling wineserver to stamp it from its own clock.
+static const double kServerClockTicks = 0.0;
+static const uint16_t kKeyCodeW = 13;
+
+// The ticks the mock controller gives an event time that reaches it unclamped.
+static double unclamped_ticks(NSTimeInterval eventTime) {
+    return (eventTime + 100.0) * 1000.0;
+}
+
+static int g_forwarded_display_syncs = 0;
 static CGRect g_mock_frame = {{0, 0}, {1512, 982}};
-static CGRect g_mock_visible = {{0, 0}, {1512, 945}};
+static CGRect g_mock_visible_frame = {{0, 0}, {1512, 945}};
 
 @interface NSScreen : NSObject
 + (NSArray *)screens;
@@ -23,12 +33,12 @@ static CGRect g_mock_visible = {{0, 0}, {1512, 945}};
 
 @implementation NSScreen
 + (NSArray *)screens {
-    static NSScreen *s = nil;
-    if (!s) s = [[NSScreen alloc] init];
-    return @[s];
+    static NSScreen *mainScreen = nil;
+    if (!mainScreen) mainScreen = [[NSScreen alloc] init];
+    return @[mainScreen];
 }
 - (CGRect)frame { return g_mock_frame; }
-- (CGRect)visibleFrame { return g_mock_visible; }
+- (CGRect)visibleFrame { return g_mock_visible_frame; }
 @end
 
 @interface WineApplicationController : NSObject
@@ -39,16 +49,16 @@ static CGRect g_mock_visible = {{0, 0}, {1512, 945}};
 
 @implementation WineApplicationController
 + (instancetype)sharedController {
-    static WineApplicationController *c = nil;
-    if (!c) c = [[WineApplicationController alloc] init];
-    return c;
+    static WineApplicationController *controller = nil;
+    if (!controller) controller = [[WineApplicationController alloc] init];
+    return controller;
 }
 - (double)ticksForEventTime:(NSTimeInterval)eventTime {
-    return (eventTime + 100.0) * 1000.0;
+    return unclamped_ticks(eventTime);
 }
 - (void)sendDisplaysChanged:(BOOL)activating {
     (void)activating;
-    g_display_sync_calls++;
+    g_forwarded_display_syncs++;
 }
 @end
 
@@ -60,7 +70,7 @@ static CGRect g_mock_visible = {{0, 0}, {1512, 945}};
 @implementation WineWindow
 - (void)postKey:(uint16_t)keyCode pressed:(BOOL)pressed modifiers:(NSUInteger)modifiers event:(id)theEvent {
     (void)keyCode; (void)pressed; (void)modifiers; (void)theEvent;
-    self.lastKeyTicks = [[WineApplicationController sharedController] ticksForEventTime:42.5];
+    self.lastKeyTicks = [[WineApplicationController sharedController] ticksForEventTime:kEventTime];
 }
 @end
 
@@ -80,50 +90,52 @@ int main(int argc, char **argv) {
         setenv("ATHENA_WINEMAC_TEST_MODE", "1", 1);
         setenv("ATHENA_WINEMAC_FAST_KEYS", "1", 1);
 
-        void *h = dlopen(argv[1], RTLD_NOW);
-        CHECK(h != NULL, dlerror());
+        void *hooksDylib = dlopen(argv[1], RTLD_NOW);
+        CHECK(hooksDylib != NULL, dlerror());
 
         typedef int (*arm_fn_t)(void);
-        arm_fn_t arm = (arm_fn_t)dlsym(h, "athena_winemac_arm_current_runtime");
-        CHECK(arm != NULL, "athena_winemac_arm_current_runtime symbol missing");
+        arm_fn_t armHooks = (arm_fn_t)dlsym(hooksDylib, "athena_winemac_arm_current_runtime");
+        CHECK(armHooks != NULL, "athena_winemac_arm_current_runtime symbol missing");
 
-        int hooked = arm();
-        CHECK(hooked == 2, "expected 2 hook groups armed");
+        int armedHookGroups = armHooks();
+        CHECK(armedHookGroups == 2, "expected 2 hook groups armed");
 
         // 1. Key events get 0.0 (server clock), while mouse/direct calls keep real timestamp.
-        WineApplicationController *ctrl = [WineApplicationController sharedController];
-        WineWindow *win = [[WineWindow alloc] init];
+        WineApplicationController *controller = [WineApplicationController sharedController];
+        WineWindow *window = [[WineWindow alloc] init];
 
-        double mouseBefore = [ctrl ticksForEventTime:42.5];
-        CHECK(mouseBefore > 142000.0, "mouse ticksForEventTime should preserve hardware timestamp");
+        double mouseTicksBefore = [controller ticksForEventTime:kEventTime];
+        CHECK(mouseTicksBefore == unclamped_ticks(kEventTime), "mouse ticksForEventTime should preserve hardware timestamp");
 
-        [win postKey:13 pressed:YES modifiers:0 event:nil];
-        CHECK(win.lastKeyTicks == 0.0, "key press ticksForEventTime must be clamped to 0.0");
+        [window postKey:kKeyCodeW pressed:YES modifiers:0 event:nil];
+        CHECK(window.lastKeyTicks == kServerClockTicks, "key press ticksForEventTime must be clamped to 0.0");
 
-        [win postKey:13 pressed:NO modifiers:0 event:nil];
-        CHECK(win.lastKeyTicks == 0.0, "key release ticksForEventTime must be clamped to 0.0");
+        [window postKey:kKeyCodeW pressed:NO modifiers:0 event:nil];
+        CHECK(window.lastKeyTicks == kServerClockTicks, "key release ticksForEventTime must be clamped to 0.0");
 
-        double mouseAfter = [ctrl ticksForEventTime:42.5];
-        CHECK(mouseAfter > 142000.0, "mouse ticksForEventTime after key event must remain intact");
+        double mouseTicksAfter = [controller ticksForEventTime:kEventTime];
+        CHECK(mouseTicksAfter == unclamped_ticks(kEventTime), "mouse ticksForEventTime after key event must remain intact");
 
         // 2. Display sync filter: first call forwards, identical calls are skipped, real change forwards.
-        [ctrl sendDisplaysChanged:NO];
-        CHECK(g_display_sync_calls == 1, "first sendDisplaysChanged must forward");
+        [controller sendDisplaysChanged:NO];
+        CHECK(g_forwarded_display_syncs == 1, "first sendDisplaysChanged must forward");
 
-        [ctrl sendDisplaysChanged:NO];
-        [ctrl sendDisplaysChanged:YES];
-        CHECK(g_display_sync_calls == 1, "unchanged sendDisplaysChanged calls must be filtered");
+        [controller sendDisplaysChanged:NO];
+        [controller sendDisplaysChanged:YES];
+        CHECK(g_forwarded_display_syncs == 1, "unchanged sendDisplaysChanged calls must be filtered");
 
-        g_mock_visible = CGRectMake(0, 0, 1512, 920);
-        [ctrl sendDisplaysChanged:NO];
-        CHECK(g_display_sync_calls == 2, "work-area change must forward sendDisplaysChanged");
+        g_mock_visible_frame = CGRectMake(0, 0, 1512, 920);
+        [controller sendDisplaysChanged:NO];
+        CHECK(g_forwarded_display_syncs == 2, "work-area change must forward sendDisplaysChanged");
 
-        [ctrl sendDisplaysChanged:NO];
-        CHECK(g_display_sync_calls == 2, "subsequent unchanged call after change must be filtered");
+        [controller sendDisplaysChanged:NO];
+        CHECK(g_forwarded_display_syncs == 2, "subsequent unchanged call after change must be filtered");
 
         // 3. Fast keys default registration.
-        NSNumber *cycle = [[NSUserDefaults standardUserDefaults] objectForKey:@"NSApplicationUpdateCycleEnabled"];
-        CHECK(cycle != nil && ![cycle boolValue], "NSApplicationUpdateCycleEnabled should be registered NO");
+        NSNumber *updateCycleEnabled =
+            [[NSUserDefaults standardUserDefaults] objectForKey:@"NSApplicationUpdateCycleEnabled"];
+        CHECK(updateCycleEnabled != nil && ![updateCycleEnabled boolValue],
+              "NSApplicationUpdateCycleEnabled should be registered NO");
 
         printf("PASS (%s): all winemac hook tests passed!\n",
 #if defined(__aarch64__)
