@@ -130,6 +130,9 @@ public struct SteamConfigManager: Sendable {
         if env["WINEMSYNC"] == "1" {
             tokens.append("WINEMSYNC=1")
         }
+        if env["NOTPROTON_RETINA"] == "1" {
+            tokens.append("NOTPROTON_RETINA=1")
+        }
         if let winedebug = env["NOTPROTON_ENV_WINEDEBUG"], !winedebug.isEmpty {
             tokens.append("NOTPROTON_ENV_WINEDEBUG=\(winedebug)")
         }

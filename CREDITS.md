@@ -13,6 +13,8 @@
   - Wine/CrossOver compatibility runner and plugin injection hooks (`inject.h`).
 - **fh5-crossover-steam-fix** — Andytizer ([github.com/Andytizer/fh5-crossover-steam-fix](https://github.com/Andytizer/fh5-crossover-steam-fix)) & **xvferxedd**
   - Original Forza Horizon 5 D3D12 descriptor-stride translation (`stride.h`) and Xbox Live UDP socket workarounds.
+- **Recall** — Josh ([github.com/AsherJN/recall](https://github.com/AsherJN/recall), Apache-2.0) & **@Seglats** (SteamDriver / Recall PR #89)
+  - Discovery and design of the MacBook Pro XDR EDR screen-parameter & activation display re-sync filter, and the AppKit display-synchronized event-loop toggle (`NSApplicationUpdateCycleEnabled = NO`), adapted as Objective-C runtime hooks in `runtime/winemac-hooks/athena-winemac.m`.
 
 ## Third-Party Flight Simulation Clients & Networks
 

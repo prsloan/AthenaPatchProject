@@ -477,4 +477,106 @@ final class FixStrategiesTests: XCTestCase {
         XCTAssertFalse(fs.fileExists(at: gameDir.appendingPathComponent("mgvf-asf-reader-LICENCES.md")))
         XCTAssertFalse(fs.fileExists(at: gameDir.appendingPathComponent("mgvf-own-decoder-first.txt")))
     }
+
+    func testNotProtonPluginStrategyWithDylibPayloadAndSharedRestore() async throws {
+        let fakeHome = tmpDir.appendingPathComponent("home-dylib", isDirectory: true)
+        let npDir = fakeHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        let pluginsDir = npDir.appendingPathComponent("plugins", isDirectory: true)
+        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+        try Data("macho-host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
+        try Data("1.3.1\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+
+        let pluginConfig = NotProtonPluginConfig(
+            fileName: "athena-2357570.conf",
+            pluginId: "NOTPROTON_ATHENA_2357570",
+            label: "Overwatch Input & Display Fixes (Athena WineMac)",
+            group: "Athena Patch / Game Fixes",
+            description: "Fixes stuck movement keys and filters redundant EDR display re-syncs.",
+            neededFor: "Held movement keys can stick after release.",
+            tools: ["notproton-*"],
+            env: [
+                "ATHENA_WINEMAC_FAST_KEYS": "1",
+                "D3DM_ENABLE_METALFX": "1",
+            ],
+            injectDylib: "athena-winemac.dylib"
+        )
+        let dylibPayload = FilePayload(
+            source: "athena-winemac.dylib",
+            destination: "athena-winemac.dylib",
+            targetScope: .notProtonPlugin
+        )
+        let manifest = GameManifest(
+            id: "overwatch",
+            title: "Overwatch",
+            steamAppId: 2357570,
+            executable: "Overwatch.exe",
+            supportTier: .verified,
+            graphicsBackend: "D3DMetal 4 (D3D12 · MetalFX)",
+            summary: "Overwatch input & display fix",
+            strategy: .notProtonPlugin,
+            payloads: [dylibPayload],
+            defaultEnv: ["NOTPROTON_RETINA": "1"],
+            notProtonPlugin: pluginConfig
+        )
+        try manifest.validate()
+
+        // Launch options include both NOTPROTON_RETINA=1 and NOTPROTON_ATHENA_2357570=1.
+        let launchOpts = SteamConfigManager.minimalLaunchOptions(for: manifest)
+        XCTAssertEqual(launchOpts, "NOTPROTON_RETINA=1 NOTPROTON_ATHENA_2357570=1 %command%")
+
+        let install = InstalledGame(steamAppId: 2357570, name: manifest.title, installDirectory: gameDir)
+        let strategy = NotProtonPluginStrategy(home: fakeHome, runtimeDirectory: runtimeDir)
+
+        // 1. Missing payload source fails cleanly without writing conf
+        let missingRes = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertFalse(missingRes.succeeded)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: strategy.installedConfURL(for: pluginConfig).path))
+
+        // 2. Stage source dylib and install
+        let dylibV1 = Data("ATHENA-WINEMAC-V1".utf8)
+        let srcURL = runtimeDir.appendingPathComponent("athena-winemac.dylib")
+        try dylibV1.write(to: srcURL)
+
+        let installRes = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertTrue(installRes.succeeded, installRes.message)
+        let installedStatus = await strategy.status(for: manifest, installation: install)
+        XCTAssertEqual(installedStatus, .installed)
+
+        let dstDylib = strategy.installedPayloadURL(for: dylibPayload)
+        XCTAssertEqual(try Data(contentsOf: dstDylib), dylibV1)
+
+        let confText = try String(contentsOf: strategy.installedConfURL(for: pluginConfig), encoding: .utf8)
+        XCTAssertTrue(confText.contains("inject = 1"))
+        XCTAssertTrue(confText.contains("requires = Library/Application Support/notproton/plugins/athena-winemac.dylib"))
+        XCTAssertTrue(confText.contains("env = ATHENA_WINEMAC_FAST_KEYS=1"))
+        XCTAssertTrue(confText.contains("env = D3DM_ENABLE_METALFX=1"))
+
+        // 3. Updating source dylib marks status .partiallyInstalled
+        let dylibV2 = Data("ATHENA-WINEMAC-V2".utf8)
+        try dylibV2.write(to: srcURL)
+        let driftedStatus = await strategy.status(for: manifest, installation: install)
+        if case .partiallyInstalled(let reason) = driftedStatus {
+            XCTAssertTrue(reason.contains("athena-winemac.dylib"), reason)
+        } else {
+            XCTFail("Expected .partiallyInstalled when newer dylib is available, got \(driftedStatus)")
+        }
+
+        // 4. Restore keeps shared dylib if another .conf still requires it
+        let otherConf = pluginsDir.appendingPathComponent("athena-2537590-winemac.conf")
+        try Data("[NOTPROTON_OTHER]\nrequires = Library/Application Support/notproton/plugins/athena-winemac.dylib\n".utf8)
+            .write(to: otherConf)
+        let restoreShared = await strategy.restore(manifest: manifest, installation: install)
+        XCTAssertTrue(restoreShared.succeeded, restoreShared.message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: strategy.installedConfURL(for: pluginConfig).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dstDylib.path))
+
+        // 5. Reinstall, remove other conf, and restore removes both conf and unreferenced dylib
+        let reinstall = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertTrue(reinstall.succeeded, reinstall.message)
+        try FileManager.default.removeItem(at: otherConf)
+        let restoreFinal = await strategy.restore(manifest: manifest, installation: install)
+        XCTAssertTrue(restoreFinal.succeeded, restoreFinal.message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: strategy.installedConfURL(for: pluginConfig).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dstDylib.path))
+    }
 }

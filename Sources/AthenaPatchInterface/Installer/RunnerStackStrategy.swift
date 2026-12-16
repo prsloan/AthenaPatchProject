@@ -108,12 +108,14 @@ public struct RunnerStackStrategy: FixStrategy {
         self.runningCheck = isProcessRunning
     }
 
-    /// Resolves the live destination URL for any `FilePayload` across `.gameDirectory`, `.notProtonRunner`, and `.winePrefix`.
+    /// Resolves the live destination URL for any `FilePayload` across `.gameDirectory`, `.notProtonRunner`,
+    /// `.winePrefix`, and `.notProtonPlugin`.
     public static func destinationURL(
         for payload: FilePayload,
         manifest: GameManifest,
         installation: InstalledGame,
-        notProtonLaunchersDirectory: URL = RunnerStackStrategy.defaultNotProtonLaunchersDirectory()
+        notProtonLaunchersDirectory: URL = RunnerStackStrategy.defaultNotProtonLaunchersDirectory(),
+        notProtonPluginsDirectory: URL = NotProtonRequirement.notProtonDirectory().appendingPathComponent("plugins", isDirectory: true)
     ) -> URL? {
         switch payload.resolvedTargetScope {
         case .gameDirectory:
@@ -129,6 +131,8 @@ public struct RunnerStackStrategy: FixStrategy {
             return pfx
                 .appendingPathComponent("drive_c", isDirectory: true)
                 .appendingPathComponent(payload.destination)
+        case .notProtonPlugin:
+            return notProtonPluginsDirectory.appendingPathComponent(payload.destination)
         }
     }
 
@@ -589,7 +593,7 @@ public struct RunnerStackStrategy: FixStrategy {
             return sharedRunner
                 .appendingPathComponent("lib/wine/aarch64-windows", isDirectory: true)
                 .appendingPathComponent(base)
-        case .gameDirectory:
+        case .gameDirectory, .notProtonPlugin:
             return nil
         }
     }
@@ -603,6 +607,10 @@ public struct RunnerStackStrategy: FixStrategy {
         case .gameDirectory: return installation.installDirectory
         case .notProtonRunner: return runnerDirectory(for: appId)
         case .winePrefix: return installation.compatDataPrefix?.appendingPathComponent("drive_c", isDirectory: true)
+        case .notProtonPlugin:
+            return notProtonLaunchersDirectory
+                .deletingLastPathComponent()
+                .appendingPathComponent("plugins", isDirectory: true)
         }
     }
 

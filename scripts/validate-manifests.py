@@ -15,7 +15,7 @@ ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 TIERS = {"verified", "playable", "testing", "experimental"}
 STRATEGIES = {"declarative", "runnerStack", "legacyScript", "notProtonPlugin"}
-TARGET_SCOPES = {"gameDirectory", "notProtonRunner", "winePrefix"}
+TARGET_SCOPES = {"gameDirectory", "notProtonRunner", "winePrefix", "notProtonPlugin"}
 CHIPS = {"m1", "m2", "m3", "m4", "m5", "unknown"}
 
 
@@ -162,14 +162,19 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
                 errors.append(f"{path.name}: notProtonPlugin.patches must be a list of non-empty strings")
             if "env" in plugin:
                 validate_env_map(path, "notProtonPlugin.env", plugin.get("env"), errors)
+            inject_dylib = plugin.get("injectDylib")
+            if inject_dylib is not None:
+                if not isinstance(inject_dylib, str) or not inject_dylib.endswith(".dylib") or "/" in inject_dylib or ".." in inject_dylib:
+                    errors.append(f"{path.name}: notProtonPlugin.injectDylib must be a plain .dylib filename")
             has_effect = (
                 (isinstance(patches, list) and len(patches) > 0)
                 or (isinstance(plugin.get("env"), dict) and len(plugin["env"]) > 0)
                 or bool(plugin.get("overrides"))
                 or bool(plugin.get("injectAthenaEngine"))
+                or bool(inject_dylib)
             )
             if not has_effect:
-                errors.append(f"{path.name}: notProtonPlugin must declare at least one patch, env, override, or injectAthenaEngine")
+                errors.append(f"{path.name}: notProtonPlugin must declare at least one patch, env, override, injectDylib, or injectAthenaEngine")
 
     validate_env_map(path, "defaultEnv", data.get("defaultEnv", {}), errors)
     built_in = data.get("builtInEnv", {})

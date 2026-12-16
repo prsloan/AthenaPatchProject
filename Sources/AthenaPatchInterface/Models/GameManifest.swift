@@ -31,6 +31,8 @@ public enum PayloadTargetScope: String, Codable, Equatable, Sendable {
     case notProtonRunner
     /// Relative to the game's Wine prefix `drive_c/` directory (`compatdata/<appId>/pfx/drive_c/`).
     case winePrefix
+    /// Relative to NotProton's shared plugins directory (`Library/Application Support/notproton/plugins/`).
+    case notProtonPlugin
 }
 
 /// A runner-build-specific payload overlay for a `.runnerStack` title (e.g., Wine/FEX binaries
@@ -157,6 +159,9 @@ public struct NotProtonPluginConfig: Codable, Equatable, Sendable {
     public let env: [String: String]
     /// When `true`, also sets `inject = 1` with `athena-engine.dylib`.
     public let injectAthenaEngine: Bool?
+    /// Optional Mach-O `.dylib` filename inside NotProton's `plugins/` folder to inject (`inject = 1` + `requires = ...`).
+    /// Typically paired with a `FilePayload` using `targetScope == .notProtonPlugin`.
+    public let injectDylib: String?
 
     public init(
         fileName: String,
@@ -171,7 +176,8 @@ public struct NotProtonPluginConfig: Codable, Equatable, Sendable {
         patches: [String] = [],
         overrides: String? = nil,
         env: [String: String] = [:],
-        injectAthenaEngine: Bool? = nil
+        injectAthenaEngine: Bool? = nil,
+        injectDylib: String? = nil
     ) {
         self.fileName = fileName
         self.pluginId = pluginId
@@ -186,6 +192,7 @@ public struct NotProtonPluginConfig: Codable, Equatable, Sendable {
         self.overrides = overrides
         self.env = env
         self.injectAthenaEngine = injectAthenaEngine
+        self.injectDylib = injectDylib
     }
 }
 
@@ -505,12 +512,18 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
             if plugin.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 issues.append("notProtonPlugin.label must not be empty")
             }
+            if let dylib = plugin.injectDylib {
+                if !dylib.hasSuffix(".dylib") || dylib.contains("/") || dylib.contains("..") {
+                    issues.append("notProtonPlugin.injectDylib '\(dylib)' must be a plain .dylib filename")
+                }
+            }
             let hasEffect = !plugin.patches.isEmpty
                 || !plugin.env.isEmpty
                 || !(plugin.overrides ?? "").isEmpty
                 || (plugin.injectAthenaEngine ?? false)
+                || !(plugin.injectDylib ?? "").isEmpty
             if !hasEffect {
-                issues.append("notProtonPlugin must declare at least one patch, env, override, or injectAthenaEngine")
+                issues.append("notProtonPlugin must declare at least one patch, env, override, injectDylib, or injectAthenaEngine")
             }
             for key in plugin.env.keys where !GameProfile.isValidEnvKey(key) {
                 issues.append("invalid env key '\(key)' in notProtonPlugin")

@@ -314,13 +314,14 @@ public final class AthenaEngine: Sendable {
     }
 
     /// Checks both local source availability and live destination deployment state for a game's payloads
-    /// across game directories, NotProton runner clones, and Wine prefixes.
+    /// across game directories, NotProton runner clones, Wine prefixes, and NotProton plugins.
     public func payloadReadiness(
         for manifest: GameManifest,
         installation: InstalledGame? = nil,
         runtimeDirectory: URL,
         fallbackRuntimeDirectory: URL? = nil,
         notProtonLaunchersDirectory: URL = RunnerStackStrategy.defaultNotProtonLaunchersDirectory(),
+        notProtonPluginsDirectory: URL = NotProtonRequirement.notProtonDirectory().appendingPathComponent("plugins", isDirectory: true),
         fs: FileSystemReading = LocalFileSystem()
     ) -> [PayloadAvailability] {
         let effectivePayloads: [FilePayload]
@@ -352,13 +353,19 @@ public final class AthenaEngine: Sendable {
                 srcURL = primarySrc
             }
             let srcExists = fs.fileExists(at: srcURL)
-            let dstURL = installation.flatMap { inst in
-                RunnerStackStrategy.destinationURL(
-                    for: payload,
-                    manifest: manifest,
-                    installation: inst,
-                    notProtonLaunchersDirectory: notProtonLaunchersDirectory
-                )
+            let dstURL: URL?
+            if payload.resolvedTargetScope == .notProtonPlugin {
+                dstURL = notProtonPluginsDirectory.appendingPathComponent(payload.destination)
+            } else {
+                dstURL = installation.flatMap { inst in
+                    RunnerStackStrategy.destinationURL(
+                        for: payload,
+                        manifest: manifest,
+                        installation: inst,
+                        notProtonLaunchersDirectory: notProtonLaunchersDirectory,
+                        notProtonPluginsDirectory: notProtonPluginsDirectory
+                    )
+                }
             }
 
             guard srcExists else {
