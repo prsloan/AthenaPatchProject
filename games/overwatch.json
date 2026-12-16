@@ -1,0 +1,73 @@
+{
+  "id": "overwatch",
+  "title": "Overwatch",
+  "steamAppId": 2357570,
+  "executable": "Overwatch.exe",
+  "carrierDirectory": null,
+  "supportTier": "verified",
+  "graphicsBackend": "D3DMetal 4 (D3D12 · MetalFX)",
+  "summary": "Fixes stuck movement keys on macOS (monotonic WineMac key timestamps), filters redundant MacBook Pro XDR display re-syncs, speeds up key delivery, and unlocks native Retina + D3DMetal 4 MetalFX upscaling without modifying any Overwatch game files.",
+  "technicalSummary": "Deploys Athena's universal (arm64 + x86_64) athena-winemac.dylib NotProton plugin alongside athena-2357570.conf. Inside winemac.so, Objective-C runtime hooks clamp key-event ticksForEventTime: to 0.0 inside postKey:pressed:modifiers:event: so wineserver stamps key press, synthetic repeat, and key release from its single monotonic clock (eliminating the AppKit-vs-wineserver timestamp inversion that leaves W/A/S/D stuck down after release), filter redundant sendDisplaysChanged: re-syncs triggered by MacBook Pro XDR EDR headroom steps and activation returns (adapted from Recall PR #89 / @Seglats), and register NSApplicationUpdateCycleEnabled=NO for lower key latency. Exports D3DM_ENABLE_METALFX=1 for native DX12 DLSS-to-MetalFX 4 upscaling and sets NOTPROTON_RETINA=1 for crisp Retina rendering at 120 Hz.",
+  "testedHardware": [
+    "MacBook Pro M5 Pro (48 GB, macOS 27.3, NotProton CrossOver Preview 27.0.0.41428 Rosetta)"
+  ],
+  "strategy": "notProtonPlugin",
+  "notProtonPlugin": {
+    "fileName": "athena-2357570.conf",
+    "pluginId": "NOTPROTON_ATHENA_2357570",
+    "label": "Overwatch Input & Display Fixes (Athena WineMac)",
+    "group": "Athena Patch / Game Fixes",
+    "description": "Fixes stuck movement keys (monotonic WineMac key timestamps), filters redundant MacBook Pro XDR EDR display re-syncs, disables AppKit key-event batching, and enables D3DMetal 4 MetalFX upscaling.",
+    "neededFor": "Held movement keys can stick after release when AppKit key-up timestamps invert behind Wine's synthetic key-repeat timer.",
+    "tools": [
+      "notproton-*"
+    ],
+    "scopeToAppId": true,
+    "patches": [],
+    "env": {
+      "ATHENA_WINEMAC_FAST_KEYS": "1",
+      "D3DM_ENABLE_METALFX": "1"
+    },
+    "injectAthenaEngine": false,
+    "injectDylib": "athena-winemac.dylib"
+  },
+  "payloads": [
+    {
+      "source": "athena-winemac.dylib",
+      "destination": "athena-winemac.dylib",
+      "targetScope": "notProtonPlugin"
+    }
+  ],
+  "defaultEnv": {
+    "NOTPROTON_RETINA": "1"
+  },
+  "hardwareRules": [],
+  "recommendedCompatTool": {
+    "pattern": "notproton-*-rosetta-*",
+    "label": "NotProton CrossOver Preview (Rosetta)",
+    "reason": "Verified ~100 FPS at native Retina with DirectX 12 + D3DMetal 4 MetalFX upscaling under Rosetta."
+  },
+  "tips": [
+    "In Overwatch → Options → Video, confirm Graphics API is DirectX 12, choose your native Retina resolution at 120 Hz (Borderless Windowed or Fullscreen), and enable High Quality Upsampling → NVIDIA DLSS (mapped directly to Apple MetalFX 4 by D3DMetal 4).",
+    "Controller play works out of the box via Steam Input alongside keyboard + mouse.",
+    "If you use an ultra-high-polling mouse (4000+ Hz) and notice extra CPU load in menus, override ATHENA_WINEMAC_FAST_KEYS=0 in Steam Launch Options — the stuck-key timestamp fix and EDR display filter stay active regardless.",
+    "To verify the hooks in your run log, check ~/Library/Application Support/notproton/launchers/2357570/notproton-wine.log for 'athena-winemac' lines."
+  ],
+  "credits": [
+    {
+      "name": "Recall (AsherJN)",
+      "url": "https://github.com/AsherJN/recall",
+      "note": "macOS Overwatch research and reference Wine/DXMT optimization suite (Apache-2.0)."
+    },
+    {
+      "name": "@Seglats (SteamDriver / Recall PR #89)",
+      "url": "https://github.com/AsherJN/recall/pull/89",
+      "note": "Root-cause analysis and design of the MacBook Pro XDR EDR display re-sync filter and NSApplicationUpdateCycleEnabled=NO fast-key toggle."
+    },
+    {
+      "name": "NotProtonNot",
+      "url": "https://github.com/NotProtonNot/NotProton",
+      "note": "NotProton plugin-host.dylib image-watch and runtime plugin injection infrastructure (GPL-3.0)."
+    }
+  ]
+}

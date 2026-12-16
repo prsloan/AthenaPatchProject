@@ -15,8 +15,13 @@ ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 TIERS = {"verified", "playable", "testing", "experimental"}
 STRATEGIES = {"declarative", "runnerStack", "legacyScript", "notProtonPlugin"}
-TARGET_SCOPES = {"gameDirectory", "notProtonRunner", "winePrefix"}
+TARGET_SCOPES = {"gameDirectory", "notProtonRunner", "winePrefix", "notProtonPlugin"}
 CHIPS = {"m1", "m2", "m3", "m4", "m5", "unknown"}
+
+
+def is_plain_dylib_file_name(name: object) -> bool:
+    """A bare .dylib filename: no directory part and no '..', so it stays inside NotProton's plugins folder."""
+    return isinstance(name, str) and name.endswith(".dylib") and "/" not in name and ".." not in name
 
 
 def validate_env_map(path: pathlib.Path, label: str, env: object, errors: list[str]) -> None:
@@ -162,14 +167,21 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
                 errors.append(f"{path.name}: notProtonPlugin.patches must be a list of non-empty strings")
             if "env" in plugin:
                 validate_env_map(path, "notProtonPlugin.env", plugin.get("env"), errors)
+            inject_dylib = plugin.get("injectDylib")
+            if inject_dylib is not None:
+                if not is_plain_dylib_file_name(inject_dylib):
+                    errors.append(f"{path.name}: notProtonPlugin.injectDylib must be a plain .dylib filename")
+                if plugin.get("injectAthenaEngine"):
+                    errors.append(f"{path.name}: notProtonPlugin must set only one of injectDylib or injectAthenaEngine")
             has_effect = (
                 (isinstance(patches, list) and len(patches) > 0)
                 or (isinstance(plugin.get("env"), dict) and len(plugin["env"]) > 0)
                 or bool(plugin.get("overrides"))
                 or bool(plugin.get("injectAthenaEngine"))
+                or bool(inject_dylib)
             )
             if not has_effect:
-                errors.append(f"{path.name}: notProtonPlugin must declare at least one patch, env, override, or injectAthenaEngine")
+                errors.append(f"{path.name}: notProtonPlugin must declare at least one patch, env, override, injectDylib, or injectAthenaEngine")
 
     validate_env_map(path, "defaultEnv", data.get("defaultEnv", {}), errors)
     built_in = data.get("builtInEnv", {})

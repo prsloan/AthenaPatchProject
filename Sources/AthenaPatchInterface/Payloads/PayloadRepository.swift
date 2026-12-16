@@ -505,7 +505,7 @@ public struct PayloadRepository: Sendable {
                     )
                 }
                 let fileHash = try fs.sha256Hex(at: extractedFile).lowercased()
-                if let pinned = payload.sha256, pinned.lowercased() != fileHash {
+                if let pinned = payload.sha256, !payload.matchesPinnedChecksum(fileHash) {
                     if SemanticVersion.isNewer(index.version, than: currentAppVersion) {
                         throw PayloadRepositoryError.appUpdateRequired(
                             currentVersion: currentAppVersion,
@@ -735,7 +735,8 @@ public struct PayloadRepository: Sendable {
                     for: payload,
                     manifest: entry.manifest,
                     installation: installation,
-                    notProtonLaunchersDirectory: launchersDir
+                    notProtonLaunchersDirectory: launchersDir,
+                    notProtonPluginsDirectory: hookManager.pluginsDirectory
                 ) else { continue }
                 guard fs.fileExists(at: dst),
                       let installedHash = try? fs.sha256Hex(at: dst) else {
