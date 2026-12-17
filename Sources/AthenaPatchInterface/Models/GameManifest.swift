@@ -132,6 +132,35 @@ public struct RunnerStackConfig: Codable, Equatable, Sendable {
 /// Installs a self-contained `.conf` file into `~/Library/Application Support/notproton/plugins/`
 /// (for example, in-memory `patch =` rules executed by NotProton's `plugin-host.dylib`) without
 /// modifying any files inside the Steam game directory.
+/// A file that an older, game-folder version of a fix put into the game's folder, and how to tell
+/// it from anything else at that path (the game's own file, another tool's, one the player put there).
+public struct LegacyGameFile: Codable, Equatable, Sendable {
+    /// Path relative to the game's installation folder.
+    public let path: String
+    /// Text that the legacy file contains and nothing else expected at `path` does, such as one of
+    /// the old proxy's own log lines. A file without it is never changed or reported.
+    public let marker: String
+
+    /// Short enough markers would match files they were never meant for.
+    public static let minimumMarkerLength = 16
+
+    public init(path: String, marker: String) {
+        self.path = path
+        self.marker = marker
+    }
+
+    /// Whether `marker` is long enough to identify a file and is plain text that a compiler stores
+    /// byte for byte.
+    public static func isUsableMarker(_ marker: String) -> Bool {
+        marker.utf8.count >= minimumMarkerLength && marker.utf8.allSatisfy { (0x20...0x7E).contains($0) }
+    }
+
+    /// Whether `contents` are those of the legacy file.
+    public func identifies(_ contents: Data) -> Bool {
+        contents.range(of: Data(marker.utf8)) != nil
+    }
+}
+
 public struct NotProtonPluginConfig: Codable, Equatable, Sendable {
     /// Filename written inside NotProton's `plugins/` folder (e.g., `"athena-4150720.conf"`).
     public let fileName: String
@@ -162,10 +191,18 @@ public struct NotProtonPluginConfig: Codable, Equatable, Sendable {
     /// Optional Mach-O `.dylib` filename inside NotProton's `plugins/` folder to inject (`inject = 1` + `requires = ...`).
     /// Typically paired with a `FilePayload` using `targetScope == .notProtonPlugin`.
     public let injectDylib: String?
+    /// Optional Windows PE `.dll` filename inside NotProton's `plugins/` folder to inject (`inject = 1` + `requires = ...`).
+    /// NotProton (1.3.0 and later) loads the DLL into the game's process; nothing goes into the game folder.
+    public let injectDll: String?
+    /// Optional files an older, game-folder version of this fix left in the game folder, taken out
+    /// on install when a title moves to a NotProton plugin. A file is touched only while it carries
+    /// its `marker`; then its `.athena-original` backup is put back if there is one, and otherwise
+    /// the file is removed.
+    public let cleanupGameFiles: [LegacyGameFile]?
 
     /// The dylib this descriptor injects from NotProton's `plugins/` folder: `injectDylib`, or
-    /// `athena-engine.dylib` when `injectAthenaEngine` is set. `nil` when it injects nothing.
-    /// `GameManifest.validate()` rejects a descriptor that asks for both.
+    /// `athena-engine.dylib` when `injectAthenaEngine` is set. `nil` when it injects nothing
+    /// (or injects a Windows `.dll` via `injectDll`).
     public var injectedDylibName: String? {
         if let dylib = injectDylib, !dylib.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return dylib
@@ -173,10 +210,37 @@ public struct NotProtonPluginConfig: Codable, Equatable, Sendable {
         return (injectAthenaEngine ?? false) ? AthenaHookManager.dylibName : nil
     }
 
+    /// The binary (Mach-O `.dylib` or Windows PE `.dll`) this descriptor injects from NotProton's
+    /// `plugins/` folder: `injectDylib`, `injectDll`, or `athena-engine.dylib` when
+    /// `injectAthenaEngine` is set. `nil` when it injects nothing.
+    /// `GameManifest.validate()` rejects a descriptor that asks for more than one.
+    public var injectedLibraryName: String? {
+        if injectDylib?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true,
+           let dll = injectDll, !dll.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return dll
+        }
+        return injectedDylibName
+    }
+
     /// Whether `name` is a bare `.dylib` filename, with no directory part and no `..`, so it can
     /// only ever name a file directly inside NotProton's `plugins/` folder.
     public static func isPlainDylibFileName(_ name: String) -> Bool {
         name.hasSuffix(".dylib") && !name.contains("/") && !name.contains("..")
+    }
+
+    /// Whether `name` is a bare `.dll` filename, with no directory part and no `..`, so it can
+    /// only ever name a file directly inside NotProton's `plugins/` folder.
+    public static func isPlainDllFileName(_ name: String) -> Bool {
+        name.hasSuffix(".dll") && !name.contains("/") && !name.contains("..")
+    }
+
+    /// Whether `path` is a safe relative file path inside a game's installation folder.
+    public static func isSafeRelativeGameFile(_ path: String) -> Bool {
+        !path.isEmpty
+            && path.trimmingCharacters(in: .whitespacesAndNewlines) == path
+            && !path.hasPrefix("/")
+            && !path.contains("..")
+            && !path.contains("\\")
     }
 
     public init(
@@ -193,7 +257,9 @@ public struct NotProtonPluginConfig: Codable, Equatable, Sendable {
         overrides: String? = nil,
         env: [String: String] = [:],
         injectAthenaEngine: Bool? = nil,
-        injectDylib: String? = nil
+        injectDylib: String? = nil,
+        injectDll: String? = nil,
+        cleanupGameFiles: [LegacyGameFile]? = nil
     ) {
         self.fileName = fileName
         self.pluginId = pluginId
@@ -209,6 +275,8 @@ public struct NotProtonPluginConfig: Codable, Equatable, Sendable {
         self.env = env
         self.injectAthenaEngine = injectAthenaEngine
         self.injectDylib = injectDylib
+        self.injectDll = injectDll
+        self.cleanupGameFiles = cleanupGameFiles
     }
 }
 
@@ -395,6 +463,9 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
     public let runnerStack: RunnerStackConfig?
     /// Optional configuration when `strategy == .notProtonPlugin`.
     public let notProtonPlugin: NotProtonPluginConfig?
+    /// Optional shared NotProton `.conf` plugins (e.g., `athena-pipeline-cache.conf`) installed
+    /// alongside the game's primary fix and activated via their `pluginId=1` token in Launch Options.
+    public let sharedPlugins: [NotProtonPluginConfig]?
     /// Optional modular UI extension identifier (e.g., `"msfs-2024"`, `"forzatech"`) resolved via `GameDetailExtensionRegistry`.
     public let uiExtensionId: String?
 
@@ -423,6 +494,7 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         payloadArchive: String? = nil,
         runnerStack: RunnerStackConfig? = nil,
         notProtonPlugin: NotProtonPluginConfig? = nil,
+        sharedPlugins: [NotProtonPluginConfig]? = nil,
         uiExtensionId: String? = nil
     ) {
         self.id = id
@@ -449,6 +521,7 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         self.payloadArchive = payloadArchive
         self.runnerStack = runnerStack
         self.notProtonPlugin = notProtonPlugin
+        self.sharedPlugins = sharedPlugins
         self.uiExtensionId = uiExtensionId
     }
 
@@ -526,32 +599,26 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
                 issues.append("notProtonPlugin strategy requires a notProtonPlugin config block")
                 break
             }
-            if !plugin.fileName.hasSuffix(".conf") || plugin.fileName.contains("/") || plugin.fileName.contains("..") {
-                issues.append("notProtonPlugin.fileName '\(plugin.fileName)' must be a plain .conf filename")
+            Self.validatePluginConfig(plugin, prefix: "notProtonPlugin", issues: &issues)
+        }
+
+        let shared = sharedPlugins ?? []
+        if !shared.isEmpty && strategy != .notProtonPlugin {
+            // Only NotProtonPluginStrategy writes them; elsewhere their launch option would name a plugin nothing installed.
+            issues.append("sharedPlugins requires the notProtonPlugin strategy")
+        }
+        for (index, plugin) in shared.enumerated() {
+            Self.validatePluginConfig(plugin, prefix: "sharedPlugins[\(index)]", issues: &issues)
+        }
+        // Two descriptors with one file name overwrite each other (APFS ignores case), and NotProton
+        // refuses a plugin id it has already read.
+        var seenFileNames: Set<String> = [], seenPluginIds: Set<String> = []
+        for plugin in [notProtonPlugin].compactMap({ $0 }) + shared {
+            if !seenFileNames.insert(plugin.fileName.lowercased()).inserted {
+                issues.append("plugin descriptor fileName '\(plugin.fileName)' is used more than once")
             }
-            if !plugin.pluginId.hasPrefix("NOTPROTON_") || !GameProfile.isValidEnvKey(plugin.pluginId) {
-                issues.append("notProtonPlugin.pluginId '\(plugin.pluginId)' must start with NOTPROTON_ and be a valid env key")
-            }
-            if plugin.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                issues.append("notProtonPlugin.label must not be empty")
-            }
-            if let dylib = plugin.injectDylib {
-                if !NotProtonPluginConfig.isPlainDylibFileName(dylib) {
-                    issues.append("notProtonPlugin.injectDylib '\(dylib)' must be a plain .dylib filename")
-                }
-                if plugin.injectAthenaEngine ?? false {
-                    issues.append("notProtonPlugin must set only one of injectDylib or injectAthenaEngine")
-                }
-            }
-            let hasEffect = !plugin.patches.isEmpty
-                || !plugin.env.isEmpty
-                || !(plugin.overrides ?? "").isEmpty
-                || plugin.injectedDylibName != nil
-            if !hasEffect {
-                issues.append("notProtonPlugin must declare at least one patch, env, override, injectDylib, or injectAthenaEngine")
-            }
-            for key in plugin.env.keys where !GameProfile.isValidEnvKey(key) {
-                issues.append("invalid env key '\(key)' in notProtonPlugin")
+            if !seenPluginIds.insert(plugin.pluginId).inserted {
+                issues.append("pluginId '\(plugin.pluginId)' is used more than once")
             }
         }
 
@@ -573,6 +640,60 @@ public struct GameManifest: Codable, Equatable, Sendable, Identifiable {
         }
         if !issues.isEmpty {
             throw ManifestValidationError(manifestId: id, issues: issues)
+        }
+    }
+
+    private static func validatePluginConfig(
+        _ plugin: NotProtonPluginConfig,
+        prefix: String,
+        issues: inout [String]
+    ) {
+        if !plugin.fileName.hasSuffix(".conf") || plugin.fileName.contains("/") || plugin.fileName.contains("..") {
+            issues.append("\(prefix).fileName '\(plugin.fileName)' must be a plain .conf filename")
+        }
+        if !plugin.pluginId.hasPrefix("NOTPROTON_") || !GameProfile.isValidEnvKey(plugin.pluginId) {
+            issues.append("\(prefix).pluginId '\(plugin.pluginId)' must start with NOTPROTON_ and be a valid env key")
+        }
+        if plugin.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            issues.append("\(prefix).label must not be empty")
+        }
+        if let dylib = plugin.injectDylib {
+            if !NotProtonPluginConfig.isPlainDylibFileName(dylib) {
+                issues.append("\(prefix).injectDylib '\(dylib)' must be a plain .dylib filename")
+            }
+        }
+        if let dll = plugin.injectDll {
+            if !NotProtonPluginConfig.isPlainDllFileName(dll) {
+                issues.append("\(prefix).injectDll '\(dll)' must be a plain .dll filename")
+            }
+        }
+        let injectionKinds = (plugin.injectDylib != nil ? 1 : 0)
+            + (plugin.injectDll != nil ? 1 : 0)
+            + ((plugin.injectAthenaEngine ?? false) ? 1 : 0)
+        if injectionKinds > 1 {
+            if plugin.injectDll != nil {
+                issues.append("\(prefix) must set only one of injectDll, injectDylib, or injectAthenaEngine")
+            } else {
+                issues.append("\(prefix) must set only one of injectDylib or injectAthenaEngine")
+            }
+        }
+        for legacy in plugin.cleanupGameFiles ?? [] {
+            if !NotProtonPluginConfig.isSafeRelativeGameFile(legacy.path) {
+                issues.append("\(prefix).cleanupGameFiles path '\(legacy.path)' must be a relative path inside the game folder")
+            }
+            if !LegacyGameFile.isUsableMarker(legacy.marker) {
+                issues.append("\(prefix).cleanupGameFiles marker for '\(legacy.path)' must be at least \(LegacyGameFile.minimumMarkerLength) printable ASCII characters")
+            }
+        }
+        let hasEffect = !plugin.patches.isEmpty
+            || !plugin.env.isEmpty
+            || !(plugin.overrides ?? "").isEmpty
+            || plugin.injectedLibraryName != nil
+        if !hasEffect {
+            issues.append("\(prefix) must declare at least one patch, env, override, injectDylib, injectDll, or injectAthenaEngine")
+        }
+        for key in plugin.env.keys where !GameProfile.isValidEnvKey(key) {
+            issues.append("invalid env key '\(key)' in \(prefix)")
         }
     }
 }
