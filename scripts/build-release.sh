@@ -4,6 +4,8 @@
 # Outputs:
 #   dist/athena-engine.dylib                 (universal arm64 + x86_64)
 #   dist/athena-winemac.dylib                (universal arm64 + x86_64)
+#   dist/athena-pipeline-cache.dylib         (universal arm64 + x86_64; upstream MacGameFix, needs the macOS 26 SDK)
+#   dist/athena-fh6-plugin.dll               (Windows x86_64 PE via llvm-mingw; FH6 fixes as a NotProton plugin)
 #   dist/d3d12-fh6.dll, dist/d3d12-fh5.dll   (Windows x86_64 PE via llvm-mingw)
 #   dist/steam_api64-buckshot.dll            (Windows x86_64 PE via llvm-mingw)
 #   dist/steam_api64-aot3.dll                (Windows x86_64 PE via llvm-mingw)
@@ -154,14 +156,16 @@ mkdir -p "$OUT"
 echo "=== [1/5] Building native macOS & Windows runtime payloads ==="
 bash "$ROOT/scripts/build-engine.sh" "$OUT/athena-engine.dylib"
 bash "$ROOT/scripts/build-winemac-hooks.sh" "$OUT/athena-winemac.dylib"
+bash "$ROOT/scripts/build-pipeline-cache.sh" "$OUT/athena-pipeline-cache.dylib"
 if [[ "$SIGN_ID" != "-" ]]; then
-    # build-engine.sh and build-winemac-hooks.sh leave ad-hoc signatures; re-sign so the published
-    # SHA-256 covers the Developer ID signatures that ship.
-    for dylib in athena-engine.dylib athena-winemac.dylib; do
+    # build-engine.sh, build-winemac-hooks.sh, and build-pipeline-cache.sh leave ad-hoc signatures;
+    # re-sign so the published SHA-256 covers the Developer ID signatures that ship.
+    for dylib in athena-engine.dylib athena-winemac.dylib athena-pipeline-cache.dylib; do
         codesign --force --sign "$SIGN_ID" --timestamp "$OUT/$dylib"
     done
 fi
 bash "$ROOT/scripts/build-fh6-d3d12.sh" "$OUT/d3d12-fh6.dll"
+bash "$ROOT/scripts/build-fh6-plugin.sh" "$OUT/athena-fh6-plugin.dll"
 bash "$ROOT/scripts/build-fh5-d3d12.sh" "$OUT/d3d12-fh5.dll"
 bash "$ROOT/scripts/build-buckshot-proxy.sh" "$OUT/steam_api64-buckshot.dll"
 bash "$ROOT/scripts/build-aot3-proxy.sh" "$OUT/steam_api64-aot3.dll"
@@ -333,6 +337,8 @@ version, tag, repo, root = sys.argv[2], sys.argv[3], sys.argv[4], pathlib.Path(s
 payload_names = [
     "athena-engine.dylib",
     "athena-winemac.dylib",
+    "athena-pipeline-cache.dylib",
+    "athena-fh6-plugin.dll",
     "d3d12-fh6.dll",
     "d3d12-fh5.dll",
     "steam_api64-buckshot.dll",
@@ -360,6 +366,15 @@ source_inputs = {
         "runtime/common/notproton_plugin.h",
         "scripts/build-winemac-hooks.sh",
         "scripts/lib/universal-clang.sh",
+    ],
+    "athena-pipeline-cache.dylib": [
+        "runtime/pipeline-cache",
+        "scripts/build-pipeline-cache.sh",
+    ],
+    "athena-fh6-plugin.dll": [
+        "runtime/d3d12-proxy/fh6",
+        "runtime/engine-hooks/rosetta-interp",
+        "scripts/build-fh6-plugin.sh",
     ],
     "d3d12-fh6.dll": [
         "runtime/d3d12-proxy/fh6",

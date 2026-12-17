@@ -35,4 +35,5 @@ a DLL with no exports that NotProton's plugin host loads into the game, in place
 of a `d3d12.dll` beside it: it hooks D3DMetal's `D3D12CreateDevice` and
 `D3D12GetInterface` where they are, and the `DeviceIoControl` import of
 `advapi32.dll` for the Xbox sign-in (what `fh6-advapi32/` does by replacing the
-file). `build-fh6-plugin.sh` builds `fh6-plugin.dll` that way.
+file). `scripts/build-fh6-plugin.sh` builds `athena-fh6-plugin.dll` that way (MacGameFix's
+name for it is `fh6-plugin.dll`).

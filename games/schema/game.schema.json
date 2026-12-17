@@ -15,6 +15,68 @@
         "backupOriginal": { "type": ["boolean", "null"] },
         "sha256": { "type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$" }
       }
+    },
+    "notProtonPluginConfig": {
+      "type": "object",
+      "required": ["fileName", "pluginId", "label", "description"],
+      "properties": {
+        "fileName": { "type": "string", "pattern": "^[^/]+\\.conf$" },
+        "pluginId": { "type": "string", "pattern": "^NOTPROTON_[A-Za-z0-9_]+$" },
+        "label": { "type": "string", "minLength": 1 },
+        "group": { "type": "string", "minLength": 1 },
+        "description": { "type": "string", "minLength": 1 },
+        "neededFor": { "type": ["string", "null"] },
+        "improves": { "type": ["string", "null"] },
+        "tools": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "scopeToAppId": { "type": ["boolean", "null"] },
+        "patches": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "overrides": { "type": ["string", "null"] },
+        "env": { "type": "object", "additionalProperties": { "type": "string" } },
+        "injectAthenaEngine": { "type": ["boolean", "null"] },
+        "injectDylib": { "type": ["string", "null"], "pattern": "^(?!.*\\.\\.)[^/]+\\.dylib$" },
+        "injectDll": { "type": ["string", "null"], "pattern": "^(?!.*\\.\\.)[^/]+\\.dll$" },
+        "cleanupGameFiles": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "required": ["path", "marker"],
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string", "pattern": "^(?!.*\\.\\.)(?!/)(?!.*\\\\).+$" },
+              "marker": { "type": "string", "pattern": "^[ -~]{16,}$" }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "not": {
+            "required": ["injectAthenaEngine", "injectDylib"],
+            "properties": {
+              "injectAthenaEngine": { "const": true },
+              "injectDylib": { "type": "string" }
+            }
+          }
+        },
+        {
+          "not": {
+            "required": ["injectAthenaEngine", "injectDll"],
+            "properties": {
+              "injectAthenaEngine": { "const": true },
+              "injectDll": { "type": "string" }
+            }
+          }
+        },
+        {
+          "not": {
+            "required": ["injectDylib", "injectDll"],
+            "properties": {
+              "injectDylib": { "type": "string" },
+              "injectDll": { "type": "string" }
+            }
+          }
+        }
+      ]
     }
   },
   "properties": {
@@ -58,31 +120,14 @@
       }
     },
     "notProtonPlugin": {
-      "type": ["object", "null"],
-      "required": ["fileName", "pluginId", "label", "description"],
-      "properties": {
-        "fileName": { "type": "string", "pattern": "^[^/]+\\.conf$" },
-        "pluginId": { "type": "string", "pattern": "^NOTPROTON_[A-Za-z0-9_]+$" },
-        "label": { "type": "string", "minLength": 1 },
-        "group": { "type": "string", "minLength": 1 },
-        "description": { "type": "string", "minLength": 1 },
-        "neededFor": { "type": ["string", "null"] },
-        "improves": { "type": ["string", "null"] },
-        "tools": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-        "scopeToAppId": { "type": ["boolean", "null"] },
-        "patches": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-        "overrides": { "type": ["string", "null"] },
-        "env": { "type": "object", "additionalProperties": { "type": "string" } },
-        "injectAthenaEngine": { "type": ["boolean", "null"] },
-        "injectDylib": { "type": ["string", "null"], "pattern": "^(?!.*\\.\\.)[^/]+\\.dylib$" }
-      },
-      "not": {
-        "required": ["injectAthenaEngine", "injectDylib"],
-        "properties": {
-          "injectAthenaEngine": { "const": true },
-          "injectDylib": { "type": "string" }
-        }
-      }
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/notProtonPluginConfig" }
+      ]
+    },
+    "sharedPlugins": {
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/notProtonPluginConfig" }
     },
     "payloads": {
       "type": "array",

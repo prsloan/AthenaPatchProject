@@ -24,6 +24,9 @@ final class AthenaEngineTests: XCTestCase {
         try FileManager.default.createDirectory(at: runtimeDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: fh6Dir, withIntermediateDirectories: true)
         try Data("FAKE-FH6-PROXY".utf8).write(to: runtimeDir.appendingPathComponent("d3d12-fh6.dll"))
+        try Data("FAKE-FH6-PLUGIN".utf8).write(to: runtimeDir.appendingPathComponent("athena-fh6-plugin.dll"))
+        try Data("FAKE-PIPELINE-CACHE".utf8).write(to: runtimeDir.appendingPathComponent("athena-pipeline-cache.dylib"))
+        try Data("FAKE-FH5-PROXY".utf8).write(to: runtimeDir.appendingPathComponent("d3d12-fh5.dll"))
     }
 
     override func tearDownWithError() throws {
@@ -39,6 +42,21 @@ final class AthenaEngineTests: XCTestCase {
             .deletingLastPathComponent()
         let catalog = try GameCatalog.load(from: repoRoot.appendingPathComponent("games"))
 
+        let fakeHome = tmpDir.appendingPathComponent("home-e2e", isDirectory: true)
+        let npDir = fakeHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        let pluginsDir = npDir.appendingPathComponent("plugins", isDirectory: true)
+        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+        try Data("host".utf8).write(to: npDir.appendingPathComponent("plugin-host.dylib"))
+        try Data("1.3.1\n".utf8).write(to: npDir.appendingPathComponent("dylib.version"))
+
+        // Drop a legacy game-folder d3d12.dll to verify upgrading to the NotProton plugin cleans it up.
+        let legacyProxyURL = fh6Dir.appendingPathComponent("d3d12.dll")
+        // The cleanup only takes a file that carries the marker the manifest names for the old proxy.
+        let legacyMarker = try XCTUnwrap(
+            catalog.manifests.first { $0.id == "forza-horizon-6" }?.notProtonPlugin?.cleanupGameFiles?.first?.marker
+        )
+        try Data("LEGACY-GAME-FOLDER-PROXY \(legacyMarker)".utf8).write(to: legacyProxyURL)
+
         // User owns FH6 only; FH5 is unowned.
         let discovery = StubDiscovery(installed: [
             InstalledGame(steamAppId: 2483190, name: "Forza Horizon 6", installDirectory: fh6Dir),
@@ -46,6 +64,7 @@ final class AthenaEngineTests: XCTestCase {
         let profileStore = ProfileStore(profilesDirectory: profilesDir)
         let coordinator = InstallCoordinator(strategies: [
             .declarative: DeclarativeManifestStrategy(runtimeDirectory: runtimeDir),
+            .notProtonPlugin: NotProtonPluginStrategy(home: fakeHome, runtimeDirectory: runtimeDir),
         ])
         let m5Hardware = HardwareProfile(
             chipBrand: "Apple M5 Pro",
@@ -76,10 +95,16 @@ final class AthenaEngineTests: XCTestCase {
         XCTAssertEqual(fh5Entry.fixStatus, .unowned)
         XCTAssertEqual(fh5Entry.manifest.steamClientStoreURL?.absoluteString, "steam://store/1551360")
 
-        // 3. One-click Apply Recommended installs DLL + writes profiles/2483190.env
+        // 3. One-click Apply Recommended installs NotProton plugin DLL + .conf, cleans up legacy d3d12.dll,
+        //    and writes profiles/2483190.env
         let fh6Entry = try XCTUnwrap(allEntries.first { $0.id == "forza-horizon-6" })
         let applyRes = try await engine.applyRecommended(for: fh6Entry)
         XCTAssertTrue(applyRes.succeeded, applyRes.message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyProxyURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pluginsDir.appendingPathComponent("athena-2483190.conf").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pluginsDir.appendingPathComponent("athena-fh6-plugin.dll").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pluginsDir.appendingPathComponent("athena-pipeline-cache.conf").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pluginsDir.appendingPathComponent("athena-pipeline-cache.dylib").path))
 
         let savedProfile = try XCTUnwrap(profileStore.loadProfile(for: 2483190))
         XCTAssertEqual(savedProfile.values["HB_TSSHIM_NARROW_SPARSE"], "4")
@@ -120,19 +145,22 @@ final class AthenaEngineTests: XCTestCase {
         XCTAssertEqual(fh6Entry.manifest.crashEngine, "ForzaTech")
         XCTAssertNotNil(engine.diagnostics.diagnoser(forEngine: "ForzaTech"))
 
-        // 7. Payload readiness reflects live deployment in the game folder (deployed while patched)
+        // 7. Payload readiness reflects live deployment in NotProton's plugins folder (deployed while patched)
         let deployedReadiness = engine.payloadReadiness(
             for: fh6Entry.manifest,
             installation: fh6Entry.installation,
-            runtimeDirectory: runtimeDir
+            runtimeDirectory: runtimeDir,
+            notProtonPluginsDirectory: pluginsDir
         )
-        XCTAssertEqual(deployedReadiness.count, 1)
-        XCTAssertTrue(deployedReadiness[0].isAvailable)
-        if case .deployed(let prefix, let hasBackup) = deployedReadiness[0].deploymentState {
-            XCTAssertEqual(prefix.count, 8)
-            XCTAssertFalse(hasBackup)
-        } else {
-            XCTFail("Expected .deployed state after apply, got \(deployedReadiness[0].deploymentState)")
+        XCTAssertEqual(deployedReadiness.count, 2)
+        XCTAssertTrue(deployedReadiness.allSatisfy(\.isAvailable))
+        for item in deployedReadiness {
+            if case .deployed(let prefix, let hasBackup) = item.deploymentState {
+                XCTAssertEqual(prefix.count, 8)
+                XCTAssertTrue(hasBackup)
+            } else {
+                XCTFail("Expected .deployed state after apply for \(item.payload.source), got \(item.deploymentState)")
+            }
         }
 
         // 8. revertManagedPatches cleanly restores FH6, deletes its profile, and flips payload state to .notDeployed
@@ -146,7 +174,8 @@ final class AthenaEngineTests: XCTestCase {
         let stockReadiness = engine.payloadReadiness(
             for: fh6Entry.manifest,
             installation: fh6Entry.installation,
-            runtimeDirectory: runtimeDir
+            runtimeDirectory: runtimeDir,
+            notProtonPluginsDirectory: pluginsDir
         )
         XCTAssertEqual(stockReadiness[0].deploymentState, .notDeployed)
         XCTAssertTrue(stockReadiness[0].isAvailable)
@@ -262,8 +291,10 @@ final class AthenaEngineTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         let catalog = try GameCatalog.load(from: repoRoot.appendingPathComponent("games"))
-        let fh6Manifest = try XCTUnwrap(catalog.manifests.first { $0.id == "forza-horizon-6" })
-        let installation = InstalledGame(steamAppId: 2483190, name: "Forza Horizon 6", installDirectory: fh6Dir)
+        let fh5Manifest = try XCTUnwrap(catalog.manifests.first { $0.id == "forza-horizon-5" })
+        let fh5Dir = tmpDir.appendingPathComponent("ForzaHorizon5", isDirectory: true)
+        try FileManager.default.createDirectory(at: fh5Dir, withIntermediateDirectories: true)
+        let installation = InstalledGame(steamAppId: 1551360, name: "Forza Horizon 5", installDirectory: fh5Dir)
 
         let engine = AthenaEngine(
             catalog: catalog,
@@ -275,9 +306,9 @@ final class AthenaEngineTests: XCTestCase {
         )
 
         // Pre-existing older drop-in proxy at destination before patching -> .outdated(..., hasBackup: false)
-        let dstURL = fh6Dir.appendingPathComponent("d3d12.dll")
-        try Data("OLD-FH6-PROXY-V1".utf8).write(to: dstURL)
-        let beforePatch = engine.payloadReadiness(for: fh6Manifest, installation: installation, runtimeDirectory: runtimeDir)
+        let dstURL = fh5Dir.appendingPathComponent("d3d12.dll")
+        try Data("OLD-FH5-PROXY-V1".utf8).write(to: dstURL)
+        let beforePatch = engine.payloadReadiness(for: fh5Manifest, installation: installation, runtimeDirectory: runtimeDir)
         if case .outdated(_, _, let hasBackup) = beforePatch[0].deploymentState {
             XCTAssertFalse(hasBackup)
         } else {
@@ -293,7 +324,7 @@ final class AthenaEngineTests: XCTestCase {
         }
         let applyRes = try await engine.applyRecommended(for: entries[0])
         XCTAssertTrue(applyRes.succeeded, applyRes.message)
-        let afterPatch = engine.payloadReadiness(for: fh6Manifest, installation: installation, runtimeDirectory: runtimeDir)
+        let afterPatch = engine.payloadReadiness(for: fh5Manifest, installation: installation, runtimeDirectory: runtimeDir)
         if case .deployed(_, let hasBackup) = afterPatch[0].deploymentState {
             XCTAssertFalse(hasBackup)
         } else {
@@ -301,8 +332,8 @@ final class AthenaEngineTests: XCTestCase {
         }
 
         // Rebuild payload source with new bytes -> .outdated(..., hasBackup: false) and .updateAvailable
-        try Data("NEW-FH6-PROXY-V2".utf8).write(to: runtimeDir.appendingPathComponent("d3d12-fh6.dll"))
-        let afterRebuild = engine.payloadReadiness(for: fh6Manifest, installation: installation, runtimeDirectory: runtimeDir)
+        try Data("NEW-FH5-PROXY-V2".utf8).write(to: runtimeDir.appendingPathComponent("d3d12-fh5.dll"))
+        let afterRebuild = engine.payloadReadiness(for: fh5Manifest, installation: installation, runtimeDirectory: runtimeDir)
         if case .outdated(let installed, let available, let hasBackup) = afterRebuild[0].deploymentState {
             XCTAssertNotEqual(installed, available)
             XCTAssertFalse(hasBackup)
@@ -311,8 +342,8 @@ final class AthenaEngineTests: XCTestCase {
         }
 
         // Missing source binary -> .sourceMissing
-        try FileManager.default.removeItem(at: runtimeDir.appendingPathComponent("d3d12-fh6.dll"))
-        let missingSource = engine.payloadReadiness(for: fh6Manifest, installation: installation, runtimeDirectory: runtimeDir)
+        try FileManager.default.removeItem(at: runtimeDir.appendingPathComponent("d3d12-fh5.dll"))
+        let missingSource = engine.payloadReadiness(for: fh5Manifest, installation: installation, runtimeDirectory: runtimeDir)
         XCTAssertEqual(missingSource[0].deploymentState, .sourceMissing)
         XCTAssertFalse(missingSource[0].isAvailable)
     }

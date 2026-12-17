@@ -38,6 +38,9 @@ jobs:
       - name: Build universal athena-winemac.dylib and run Objective-C hook tests
         run: bash runtime/tests/winemac_hooks/run.sh
 
+      - name: Build universal athena-pipeline-cache.dylib
+        run: bash scripts/build-pipeline-cache.sh
+
       - name: Validate declarative game manifests
         run: python3 scripts/validate-manifests.py
 
