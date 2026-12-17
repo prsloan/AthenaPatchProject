@@ -145,6 +145,12 @@ public struct SteamConfigManager: Sendable {
                 tokens.append(token)
             }
         }
+        for shared in manifest.sharedPlugins ?? [] {
+            let token = "\(shared.pluginId)=1"
+            if !tokens.contains(token) {
+                tokens.append(token)
+            }
+        }
         if let appId = manifest.steamAppId {
             appendSwitchIfOn(AthenaHookManager.profileConfToken(for: appId))
         }

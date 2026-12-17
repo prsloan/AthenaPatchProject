@@ -795,6 +795,256 @@ final class FixStrategiesTests: XCTestCase {
         }
     }
 
+    func testInjectDllValidationRenderingAndLegacyGameFileCleanup() async throws {
+        let legacyMarker = "tsshim: the real d3d12.dll resolved to the shim itself"
+        // What the old game-folder proxy looks like to the cleanup: bytes with its marker in them.
+        func legacyProxyBytes(_ build: String) -> Data {
+            Data("MZ\u{0}\(build)\u{0}\(legacyMarker)\u{0}".utf8)
+        }
+        let validConfig = NotProtonPluginConfig(
+            fileName: "athena-2483190.conf",
+            pluginId: "NOTPROTON_ATHENA_2483190",
+            label: "Forza Horizon 6 Fix",
+            description: "Injects Windows PE DLL via NotProton 1.3.1+.",
+            tools: ["notproton-fex-rosetta*"],
+            injectDll: "athena-fh6-plugin.dll",
+            cleanupGameFiles: [LegacyGameFile(path: "d3d12.dll", marker: legacyMarker)]
+        )
+        let manifest = GameManifest(
+            id: "fh6-dll-plugin",
+            title: "Forza Horizon 6",
+            steamAppId: 2483190,
+            executable: "forzahorizon6.exe",
+            supportTier: .verified,
+            graphicsBackend: "D3DMetal 4",
+            summary: "Injected PE DLL",
+            strategy: .notProtonPlugin,
+            payloads: [
+                FilePayload(
+                    source: "athena-fh6-plugin.dll",
+                    destination: "athena-fh6-plugin.dll",
+                    targetScope: .notProtonPlugin
+                ),
+            ],
+            notProtonPlugin: validConfig
+        )
+        try manifest.validate()
+        XCTAssertEqual(validConfig.injectedLibraryName, "athena-fh6-plugin.dll")
+        XCTAssertNil(validConfig.injectedDylibName)
+
+        let conf = NotProtonPluginStrategy.renderConf(for: manifest, config: validConfig)
+        XCTAssertTrue(conf.contains(
+            "inject = 1\nrequires = Library/Application Support/notproton/plugins/athena-fh6-plugin.dll\n"
+        ), conf)
+
+        // Reject invalid injectDll filenames and conflicting injection modes
+        for badDll in ["sub/hook.dll", "../hook.dll", "hook.dylib", "hook"] {
+            let bad = NotProtonPluginConfig(
+                fileName: "athena-1.conf",
+                pluginId: "NOTPROTON_ATHENA_1",
+                label: "Label",
+                description: "Description",
+                injectDll: badDll
+            )
+            XCTAssertThrowsError(try pluginManifest(bad).validate(), badDll)
+        }
+        let conflict = NotProtonPluginConfig(
+            fileName: "athena-1.conf",
+            pluginId: "NOTPROTON_ATHENA_1",
+            label: "Label",
+            description: "Description",
+            injectDylib: "a.dylib",
+            injectDll: "b.dll"
+        )
+        XCTAssertThrowsError(try pluginManifest(conflict).validate())
+
+        // Reject unsafe cleanupGameFiles paths, and markers too short or not plain text to identify a file
+        func cleanupConfig(path: String, marker: String) -> NotProtonPluginConfig {
+            NotProtonPluginConfig(
+                fileName: "athena-1.conf",
+                pluginId: "NOTPROTON_ATHENA_1",
+                label: "Label",
+                description: "Description",
+                injectDll: "hook.dll",
+                cleanupGameFiles: [LegacyGameFile(path: path, marker: marker)]
+            )
+        }
+        for badPath in ["", "/etc/passwd", "../d3d12.dll", "a\\b.dll"] {
+            XCTAssertThrowsError(try pluginManifest(cleanupConfig(path: badPath, marker: legacyMarker)).validate(), badPath)
+        }
+        for badMarker in ["", "MZ", "fifteen chars..", "a marker with a tab\tin it", "a marker that is not ASCII: é"] {
+            XCTAssertThrowsError(try pluginManifest(cleanupConfig(path: "d3d12.dll", marker: badMarker)).validate(), badMarker)
+        }
+        XCTAssertNoThrow(try pluginManifest(cleanupConfig(path: "bin/d3d12.dll", marker: "sixteen chars...")).validate())
+
+        // End-to-end install + legacy cleanup (without backup) + status drift detection
+        let fakeHome = tmpDir.appendingPathComponent("home-dll", isDirectory: true)
+        try provisionNotProton(inHome: fakeHome, version: "1.3.1")
+        try Data("PE-DLL-V1".utf8).write(to: runtimeDir.appendingPathComponent("athena-fh6-plugin.dll"))
+        let legacyProxy = gameDir.appendingPathComponent("d3d12.dll")
+        try legacyProxyBytes("v1").write(to: legacyProxy)
+
+        let strategy = NotProtonPluginStrategy(home: fakeHome, runtimeDirectory: runtimeDir)
+        let installation = InstalledGame(steamAppId: 2483190, name: manifest.title, installDirectory: gameDir)
+        let installRes = await strategy.install(manifest: manifest, installation: installation)
+        XCTAssertTrue(installRes.succeeded, installRes.message)
+        XCTAssertFalse(fileExists(legacyProxy))
+        XCTAssertTrue(fileExists(strategy.installedConfURL(for: validConfig)))
+        XCTAssertTrue(fileExists(strategy.pluginsDirectory.appendingPathComponent("athena-fh6-plugin.dll")))
+        let statusAfterInstall = await strategy.status(for: manifest, installation: installation)
+        XCTAssertEqual(statusAfterInstall, .installed)
+
+        // A file at that path without the marker is not the old proxy: it is not reported, and an
+        // install leaves it and a backup beside it exactly as they are.
+        let backupURL = URL(fileURLWithPath: legacyProxy.path + DeclarativeManifestStrategy.backupSuffix)
+        try Data("SOMEONE-ELSES-D3D12".utf8).write(to: legacyProxy)
+        try Data("SOMEONE-ELSES-BACKUP".utf8).write(to: backupURL)
+        let statusWithForeignFile = await strategy.status(for: manifest, installation: installation)
+        XCTAssertEqual(statusWithForeignFile, .installed)
+        let installOverForeignFile = await strategy.install(manifest: manifest, installation: installation)
+        XCTAssertTrue(installOverForeignFile.succeeded, installOverForeignFile.message)
+        XCTAssertFalse(installOverForeignFile.message.contains("Cleaned up"), installOverForeignFile.message)
+        XCTAssertEqual(try Data(contentsOf: legacyProxy), Data("SOMEONE-ELSES-D3D12".utf8))
+        XCTAssertEqual(try Data(contentsOf: backupURL), Data("SOMEONE-ELSES-BACKUP".utf8))
+
+        // If the legacy proxy reappears in the game folder, status flags .partiallyInstalled;
+        // if a backup exists beside it, install restores the original instead of deleting.
+        try legacyProxyBytes("v2").write(to: legacyProxy)
+        try Data("STOCK-ORIGINAL".utf8).write(to: backupURL)
+        let statusWithLegacy = await strategy.status(for: manifest, installation: installation)
+        if case .partiallyInstalled(let reason) = statusWithLegacy {
+            XCTAssertTrue(reason.contains("d3d12.dll"), reason)
+        } else {
+            XCTFail("Expected .partiallyInstalled when legacy file exists, got \(statusWithLegacy)")
+        }
+
+        let reinstallRes = await strategy.install(manifest: manifest, installation: installation)
+        XCTAssertTrue(reinstallRes.succeeded, reinstallRes.message)
+        XCTAssertTrue(reinstallRes.message.contains("d3d12.dll (restored original)"), reinstallRes.message)
+        XCTAssertEqual(try Data(contentsOf: legacyProxy), Data("STOCK-ORIGINAL".utf8))
+        XCTAssertFalse(fileExists(backupURL))
+
+        // The original that was put back is not taken for the proxy: the fix reads as installed,
+        // and installing again (an update, a repair) keeps the file.
+        let statusAfterRestore = await strategy.status(for: manifest, installation: installation)
+        XCTAssertEqual(statusAfterRestore, .installed)
+        let thirdInstall = await strategy.install(manifest: manifest, installation: installation)
+        XCTAssertTrue(thirdInstall.succeeded, thirdInstall.message)
+        XCTAssertEqual(try Data(contentsOf: legacyProxy), Data("STOCK-ORIGINAL".utf8))
+    }
+
+    func testSharedPluginsInstallLaunchOptionsStatusAndRestore() async throws {
+        let primary = NotProtonPluginConfig(
+            fileName: "athena-2483190.conf",
+            pluginId: "NOTPROTON_ATHENA_2483190",
+            label: "FH6 Fix",
+            description: "Injects FH6 DLL.",
+            tools: ["notproton-fex-rosetta*"],
+            injectDll: "athena-fh6-plugin.dll"
+        )
+        let shared = NotProtonPluginConfig(
+            fileName: "athena-pipeline-cache.conf",
+            pluginId: "NOTPROTON_ATHENA_PIPELINE_CACHE",
+            label: "Rosetta Metal Pipeline Cache",
+            group: "Athena Patch / Performance",
+            description: "Caches compiled classic Metal pipelines.",
+            tools: ["notproton-fex-rosetta*"],
+            scopeToAppId: false,
+            injectDylib: "athena-pipeline-cache.dylib"
+        )
+        let manifest = GameManifest(
+            id: "fh6-with-cache",
+            title: "Forza Horizon 6",
+            steamAppId: 2483190,
+            executable: "forzahorizon6.exe",
+            supportTier: .verified,
+            graphicsBackend: "D3DMetal 4",
+            summary: "FH6 + shared pipeline cache",
+            strategy: .notProtonPlugin,
+            payloads: [
+                FilePayload(source: "athena-fh6-plugin.dll", destination: "athena-fh6-plugin.dll", targetScope: .notProtonPlugin),
+                FilePayload(source: "athena-pipeline-cache.dylib", destination: "athena-pipeline-cache.dylib", targetScope: .notProtonPlugin),
+            ],
+            defaultEnv: ["WINEMSYNC": "1", "NOTPROTON_ATHENA_ENGINE": "1"],
+            notProtonPlugin: primary,
+            sharedPlugins: [shared]
+        )
+        try manifest.validate()
+
+        // A shared descriptor may not reuse the primary's file name or id, and only the
+        // notProtonPlugin strategy installs one.
+        func sharing(_ extra: NotProtonPluginConfig, strategy: FixStrategyKind = .notProtonPlugin) -> GameManifest {
+            GameManifest(
+                id: "fh6-with-cache",
+                title: "Forza Horizon 6",
+                steamAppId: 2483190,
+                executable: "forzahorizon6.exe",
+                supportTier: .verified,
+                graphicsBackend: "D3DMetal 4",
+                summary: "FH6 + shared pipeline cache",
+                strategy: strategy,
+                notProtonPlugin: primary,
+                sharedPlugins: [extra]
+            )
+        }
+        let sameFile = NotProtonPluginConfig(
+            fileName: "Athena-2483190.conf", pluginId: "NOTPROTON_ATHENA_OTHER", label: "Label",
+            description: "Description", injectDylib: "athena-pipeline-cache.dylib"
+        )
+        let sameId = NotProtonPluginConfig(
+            fileName: "athena-other.conf", pluginId: primary.pluginId, label: "Label",
+            description: "Description", injectDylib: "athena-pipeline-cache.dylib"
+        )
+        func assertInvalid(_ candidate: GameManifest, _ expectedIssue: String, line: UInt = #line) {
+            XCTAssertThrowsError(try candidate.validate(), line: line) { error in
+                let issues = (error as? ManifestValidationError)?.issues ?? []
+                XCTAssertTrue(issues.contains { $0.contains(expectedIssue) }, "\(issues)", line: line)
+            }
+        }
+        assertInvalid(sharing(sameFile), "fileName 'Athena-2483190.conf' is used more than once")
+        assertInvalid(sharing(sameId), "pluginId 'NOTPROTON_ATHENA_2483190' is used more than once")
+        assertInvalid(sharing(shared, strategy: .declarative), "sharedPlugins requires the notProtonPlugin strategy")
+        XCTAssertNoThrow(try sharing(shared).validate())
+
+        XCTAssertEqual(
+            SteamConfigManager.minimalLaunchOptions(for: manifest, useAthenaHook: true),
+            "WINEMSYNC=1 NOTPROTON_ATHENA_2483190=1 NOTPROTON_ATHENA_PIPELINE_CACHE=1 NOTPROTON_ATHENA_ENGINE=1 %command%"
+        )
+
+        let fakeHome = tmpDir.appendingPathComponent("home-shared", isDirectory: true)
+        try provisionNotProton(inHome: fakeHome, version: "1.3.1")
+        try Data("DLL".utf8).write(to: runtimeDir.appendingPathComponent("athena-fh6-plugin.dll"))
+        try Data("CACHE".utf8).write(to: runtimeDir.appendingPathComponent("athena-pipeline-cache.dylib"))
+
+        let strategy = NotProtonPluginStrategy(home: fakeHome, runtimeDirectory: runtimeDir)
+        let installation = InstalledGame(steamAppId: 2483190, name: manifest.title, installDirectory: gameDir)
+        let installRes = await strategy.install(manifest: manifest, installation: installation)
+        XCTAssertTrue(installRes.succeeded, installRes.message)
+        XCTAssertTrue(fileExists(strategy.installedConfURL(for: primary)))
+        XCTAssertTrue(fileExists(strategy.installedConfURL(for: shared)))
+        let installedStatus = await strategy.status(for: manifest, installation: installation)
+        XCTAssertEqual(installedStatus, .installed)
+
+        // Removing the shared .conf flags .partiallyInstalled
+        try FileManager.default.removeItem(at: strategy.installedConfURL(for: shared))
+        let partialStatus = await strategy.status(for: manifest, installation: installation)
+        if case .partiallyInstalled(let reason) = partialStatus {
+            XCTAssertTrue(reason.contains("athena-pipeline-cache.conf"), reason)
+        } else {
+            XCTFail("Expected .partiallyInstalled when shared .conf missing, got \(partialStatus)")
+        }
+
+        // Restore cleans up both descriptors and unreferenced payloads
+        let restoreRes = await strategy.restore(manifest: manifest, installation: installation)
+        XCTAssertTrue(restoreRes.succeeded, restoreRes.message)
+        XCTAssertFalse(fileExists(strategy.installedConfURL(for: primary)))
+        XCTAssertFalse(fileExists(strategy.installedConfURL(for: shared)))
+        XCTAssertFalse(fileExists(strategy.pluginsDirectory.appendingPathComponent("athena-fh6-plugin.dll")))
+        XCTAssertFalse(fileExists(strategy.pluginsDirectory.appendingPathComponent("athena-pipeline-cache.dylib")))
+        let finalStatus = await strategy.status(for: manifest, installation: installation)
+        XCTAssertEqual(finalStatus, .notInstalled)
+    }
+
     // MARK: - Shared payload helpers
 
     func testPayloadSourceResolverPrefersTheRuntimeBuildThenTheCache() throws {

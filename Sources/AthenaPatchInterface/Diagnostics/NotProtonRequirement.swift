@@ -80,6 +80,7 @@ public extension GameManifest {
     var reliesOnNotProtonPlugins: Bool {
         strategy == .notProtonPlugin
             || strategy == .runnerStack
+            || !(sharedPlugins ?? []).isEmpty
             || !defaultEnv.isEmpty
             || !hardwareRules.isEmpty
     }

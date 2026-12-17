@@ -12,19 +12,68 @@
   "recommendedCompatTool": {
     "pattern": "notproton-fex-rosetta-*",
     "label": "NotProton CrossOver Preview (Rosetta)",
-    "reason": "Required for D3DMetal 4.0b3, Rosetta exception handling, and Athena Patch engine hooks."
+    "reason": "Required for D3DMetal 4 (CrossOver Preview 41303 or 41428), Rosetta exception handling, and Athena Patch plugins."
   },
-  "summary": "Runs smoothly in Tokyo on Ultra (52–65 fps on M5 Pro) with fixes for SV_ShadingRate, dual-source PSOs, macOS 27 narrow sparse BC black building walls, 24-to-32 CBV/SRV/UAV descriptor stride translation (preventing dense-Tokyo 0x800705AA crashes), fast guarded car-sound loading, and Rosetta exception handling.",
+  "summary": "Runs smoothly in Tokyo on Ultra (52–65 fps on M5 Pro) via NotProton DLL injection — no game files modified and resilient across prefix rebuilds.",
+  "technicalSummary": "Deploys athena-fh6-plugin.dll + athena-2483190.conf alongside Athena's shared Rosetta Metal pipeline cache (athena-pipeline-cache.dylib + athena-pipeline-cache.conf) into NotProton's plugins folder. NotProton injects athena-fh6-plugin.dll directly into forzahorizon6.exe where it hooks D3DMetal's D3D12CreateDevice/D3D12GetInterface in memory (SV_ShadingRate rewrite, dual-source blend rewrite, macOS 27 narrow sparse BC texture promotion, and 24-to-32 CBV/SRV/UAV descriptor stride translation on 41303 with automatic pass-through on 41428), hooks advapi32's DeviceIoControl import for persistent Xbox sign-in, clamps K32GetProcessMemoryInfo against Wine's inflated virtual-size reporting, and arms the 41303/41428 software exception chain plus guarded car-sound interpreter. The classic-only pipeline cache eliminates repeated Metal shader compilation across launches on both 41303 and 41428 Rosetta without triggering 41428's Metal 4 serializer stalls. Automatically cleans up any legacy Athena game-folder d3d12.dll on apply.",
   "testedHardware": [
+    "MacBook Pro M5 Pro (48 GB, macOS 27.3, CrossOver Preview 41428 Rosetta, D3DMetal 4.0b4)",
     "MacBook Pro M5 Pro (48 GB, macOS 27.3, CrossOver Preview 41303 Rosetta, D3DMetal 4.0b3)",
     "MacBook Pro M4 Max (macOS 27.2, CrossOver Preview 41303 Rosetta, D3DMetal 4.0b3)"
   ],
-  "strategy": "declarative",
+  "strategy": "notProtonPlugin",
+  "notProtonPlugin": {
+    "fileName": "athena-2483190.conf",
+    "pluginId": "NOTPROTON_ATHENA_2483190",
+    "label": "Forza Horizon 6 D3D12 & Runtime Fixes (Athena)",
+    "group": "Athena Patch / Game Fixes",
+    "description": "Hooks D3DMetal 4 in memory for SV_ShadingRate, dual-source PSOs, macOS 27 narrow sparse BC textures, real memory reporting, Xbox sign-in persistence, and the 41303/41428 Rosetta exception chain + guarded sound interpreter.",
+    "neededFor": "Prevents crashes, black building walls, false low-memory warnings, severe Rosetta exception stutters, and repeated Xbox sign-in prompts.",
+    "tools": [
+      "notproton-fex-rosetta*"
+    ],
+    "scopeToAppId": true,
+    "patches": [],
+    "overrides": "d3d12=b",
+    "env": {},
+    "injectAthenaEngine": false,
+    "injectDll": "athena-fh6-plugin.dll",
+    "cleanupGameFiles": [
+      {
+        "path": "d3d12.dll",
+        "marker": "tsshim: the real d3d12.dll resolved to the shim itself"
+      }
+    ]
+  },
+  "sharedPlugins": [
+    {
+      "fileName": "athena-pipeline-cache.conf",
+      "pluginId": "NOTPROTON_ATHENA_PIPELINE_CACHE",
+      "label": "Rosetta Metal Pipeline Cache (Athena)",
+      "group": "Athena Patch / Performance",
+      "description": "Caches compiled classic Metal pipelines on disk (classic-only mode by default, safe on CrossOver Preview 41303 and 41428 Rosetta) with a 20 GB global LRU cap to cut shader compilation stutters.",
+      "improves": "Caches compiled Metal pipelines across launches to reduce shader compilation hitches.",
+      "tools": [
+        "notproton-fex-rosetta*"
+      ],
+      "scopeToAppId": false,
+      "patches": [],
+      "env": {},
+      "injectAthenaEngine": false,
+      "injectDylib": "athena-pipeline-cache.dylib"
+    }
+  ],
   "legacyInstaller": "install-fh6-fix.sh",
   "payloads": [
     {
-      "source": "d3d12-fh6.dll",
-      "destination": "d3d12.dll"
+      "source": "athena-fh6-plugin.dll",
+      "destination": "athena-fh6-plugin.dll",
+      "targetScope": "notProtonPlugin"
+    },
+    {
+      "source": "athena-pipeline-cache.dylib",
+      "destination": "athena-pipeline-cache.dylib",
+      "targetScope": "notProtonPlugin"
     }
   ],
   "defaultEnv": {
@@ -32,10 +81,11 @@
     "D3DM_VENDOR_ID": "4318",
     "D3DM_DEVICE_ID": "10118",
     "D3DM_DEVICE_DESCRIPTION": "NVIDIA GeForce RTX 4070",
+    "D3DM_SUPPORT_DXR": "0",
     "HB_DESC_STRIDE": "1",
     "MGF_FH6_GUARDED_INTERP": "1",
     "MTL_HUD_ENABLED": "1",
-    "NOTPROTON_MGF_ENGINE": "1",
+    "NOTPROTON_ATHENA_ENGINE": "1",
     "NOTPROTON_ROSETTA_TRAP_BOOST": "1",
     "STEAM_DYLD_INSERT_LIBRARIES": ""
   },
@@ -71,6 +121,21 @@
       "note": "Highball tsshim D3D12 proxy base and FH6 D3DMetal measurements."
     },
     {
+      "name": "Mathias Kowoll (MacGameFix)",
+      "url": "https://github.com/MathiasKowoll/MacGameFix",
+      "note": "FH6 software exception chain (41303 & 41428), Rosetta pacer, Pipeline Cache v2, and Wine engine hooks."
+    },
+    {
+      "name": "tlzxsun",
+      "url": "https://github.com/MathiasKowoll/MacGameFix/pull/392",
+      "note": "Root-cause diagnosis of 41428 Metal 4 serializer stalls and classic-only pipeline cache mode."
+    },
+    {
+      "name": "bxsonic",
+      "url": "https://github.com/MathiasKowoll/MacGameFix/pull/379",
+      "note": "Cross-thread debug-register breakpoint synchronization in rosetta-cpu."
+    },
+    {
       "name": "ineshd",
       "url": "https://gethighball.com",
       "note": "Root-cause diagnosis of the macOS 27 Metal narrow sparse BC texture mip bug (highball-engine#35)."
@@ -78,7 +143,7 @@
     {
       "name": "NotProtonNot",
       "url": "https://github.com/NotProtonNot/NotProton",
-      "note": "Plugin injection hooks (inject.h) and NotProton compatibility runner."
+      "note": "In-memory D3DMetal/advapi32 injection hooks (inject.h) and NotProton 1.3.1+ Windows DLL plugin loader."
     }
   ]
 }

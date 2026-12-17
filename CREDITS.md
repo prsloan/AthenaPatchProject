@@ -7,6 +7,9 @@
 - **MacGameFix** — [github.com/MathiasKowoll/MacGameFix](https://github.com/MathiasKowoll/MacGameFix) (GPL-3.0)
   - Original collection of macOS CrossOver/Wine game fixes, `legacy/fixes/` shell installers, `runtime/engine-hooks/` native Wine hooks, Forza Horizon 5/6 fix infrastructure, and the Katana Engine D3D11/Media Foundation video bridge (`dwo-video-bridge.c` → `amd_ags_x64-katana.dll`) plus FFmpeg 9.0.2 WebM/VP9 software reader (`mgvf-asf-reader.dll`, shipped with `mgvf-asf-reader-LICENCES.md`) used alongside Athena's *A.O.T. 3* proxy (`runtime/proxies/aot3/`). That proxy's log writer, vtable and import-table patch helpers, and `IMMDevice::Activate` refusal are adapted from MacGameFix's `godot-crossover-fix.c`.
   - Diagnosis of the *A.O.T. 3* in-play freeze (Wine's server queues a `WM_MOUSEMOVE` for every `SetCursorPos`) and the fix for it, from `setcursorpos.c` in [MacGameFix#333](https://github.com/MathiasKowoll/MacGameFix/pull/333): a `SetCursorPos` call that would not move the cursor is not made. Athena's proxy adopts that check in place of its own earlier throttle. The server-side fix is Paul Gofman's [ValveSoftware/wine `cb7dbb5605`](https://github.com/ValveSoftware/wine/commit/cb7dbb5605).
+  - The Rosetta Metal pipeline cache, second version (`runtime/pipeline-cache/` → `athena-pipeline-cache.dylib`, GPL-3.0): `pipeline_cache.mm` and `rosetta_pipeline_cache.mm` are MacGameFix's `fixes/pbz-pipeline-cache/` unchanged, from [MacGameFix#393](https://github.com/MathiasKowoll/MacGameFix/pull/393) and [MacGameFix#401](https://github.com/MathiasKowoll/MacGameFix/pull/401). Its classic-only mode, the default, comes from **tlzxsun**'s [MacGameFix#392](https://github.com/MathiasKowoll/MacGameFix/pull/392) (below).
+  - The CrossOver Preview 41428 call site for the *Forza Horizon 6* software exception chain (`runtime/d3d12-proxy/fh6/exception_chain.h`), from [MacGameFix#365](https://github.com/MathiasKowoll/MacGameFix/pull/365).
+  - `runtime/engine-hooks/rosetta-cpu/` follows MacGameFix's copy, including **bxsonic**'s [MacGameFix#379](https://github.com/MathiasKowoll/MacGameFix/pull/379) (below).
 - **Highball (`tsshim`)** — Gauthier Piarrette ([github.com/gauthierpiarrette/highball](https://github.com/gauthierpiarrette/highball))
   - Base D3D12 proxy architecture (`runtime/d3d12-proxy/`) and D3DMetal instrumentation.
 - **NotProton** — NotProtonNot ([github.com/NotProtonNot/NotProton](https://github.com/NotProtonNot/NotProton))
@@ -25,6 +28,10 @@
 
 - **ineshd** ([gethighball.com](https://gethighball.com))
   - Root-cause analysis of the macOS 27 Metal narrow sparse BC texture mip bug (`highball-engine#35`) addressed by `runtime/d3d12-proxy/fh6/narrow_sparse.h`.
+- **tlzxsun** ([github.com/tlzxsun](https://github.com/tlzxsun))
+  - Found the pipeline cache's Metal 4 half stalling the shader precompile on CrossOver Preview 41428 and made its classic-only mode ([MacGameFix#392](https://github.com/MathiasKowoll/MacGameFix/pull/392)), the mode `athena-pipeline-cache.dylib` runs in.
+- **bxsonic** ([github.com/bxsonic](https://github.com/bxsonic))
+  - Execution breakpoints set from another thread (`NtSetContextThread` on a thread other than the caller's), their Dr6 bit, and the checks for them in `runtime/engine-hooks/rosetta-cpu/` ([MacGameFix#379](https://github.com/MathiasKowoll/MacGameFix/pull/379)).
 - **Wine / CodeWeavers CrossOver / Apple Game Porting Toolkit (D3DMetal)**
   - Underlying translation stack enabling DirectX 12 titles on Apple Silicon.
 
