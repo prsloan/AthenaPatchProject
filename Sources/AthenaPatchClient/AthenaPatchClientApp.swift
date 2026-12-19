@@ -203,26 +203,45 @@ private struct RootContentView: View {
             ),
             presenting: viewModel.steamRunningPrompt
         ) { prompt in
+            // Each button hands over `prompt` itself: dismissing the alert clears
+            // `steamRunningPrompt` before the button's task gets to run.
             Button(copy(Copy.app.steamDialog.retryAfterQuit)) {
-                Task { await viewModel.retrySteamBlockedAction() }
+                Task { await viewModel.retrySteamBlockedAction(prompt) }
             }
-            if prompt.allowsPatchFilesOnly {
-                Button(copy(Copy.app.steamDialog.applyFilesOnly)) {
-                    Task { await viewModel.proceedPatchFilesOnlyForSteamBlockedAction() }
+            if prompt.canContinueWithoutSteam {
+                Button(copy(steamDialogContinueLabel(for: prompt))) {
+                    Task { await viewModel.continueWithoutSteam(prompt) }
                 }
             }
             Button(copy(Copy.common.action.cancel), role: .cancel) {
                 viewModel.steamRunningPrompt = nil
             }
         } message: { prompt in
-            if let tokens = prompt.missingLaunchTokens {
-                Text(copy(Copy.app.steamDialog.messageApply(
-                    title: prompt.gameTitle,
-                    missingTokens: tokens.joined(separator: " ")
-                )))
-            } else {
-                Text(copy(Copy.app.steamDialog.messageSteamWrite(title: prompt.gameTitle)))
-            }
+            Text(copy(steamDialogMessage(for: prompt)))
+        }
+    }
+
+    private func steamDialogContinueLabel(for prompt: SteamRunningAction) -> CopyText {
+        if case .finishSetup = prompt {
+            return Copy.app.steamDialog.finishOtherSteps
+        }
+        return Copy.app.steamDialog.applyFilesOnly
+    }
+
+    private func steamDialogMessage(for prompt: SteamRunningAction) -> CopyText {
+        switch prompt {
+        case .applyRecommended(_, _, let missingTokens), .applyReleasePayloads(_, _, let missingTokens):
+            return Copy.app.steamDialog.messageApply(
+                title: prompt.gameTitle,
+                missingTokens: missingTokens.joined(separator: " ")
+            )
+        case .finishSetup(_, let missingTokens, true):
+            return Copy.app.steamDialog.messageFinishSetup(
+                title: prompt.gameTitle,
+                missingTokens: missingTokens.joined(separator: " ")
+            )
+        case .finishSetup, .applyMinimalLaunchOptions, .applyRecommendedCompatTool, .migrateLegacyLaunchOptions:
+            return Copy.app.steamDialog.messageSteamWrite(title: prompt.gameTitle)
         }
     }
 

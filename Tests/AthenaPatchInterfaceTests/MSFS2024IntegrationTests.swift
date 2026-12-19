@@ -493,6 +493,43 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertEqual(smDiag?.engineName, "Asobo")
         XCTAssertTrue(smDiag?.headline.contains("Shader Model 6.2") ?? false)
         XCTAssertTrue(smDiag?.headline.contains("NOTPROTON_ATHENA_2537590=1") ?? false)
+
+        let backtraceDiag = engine.diagnose(
+            fileName: "FlightSimulator2024.log",
+            content: "=>0 0x00006ffffa167bb9 in dxgi (+0x7bb9) (0x000000000011f6a0)"
+        )
+        XCTAssertTrue(backtraceDiag?.headline.contains("DXVK_RELAX_FEATURES=1") ?? false)
+    }
+
+    func testAsoboCrashDiagnoserIgnoresStrayFragmentsOfTheDxgiAndShaderModelCrashes() {
+        let engine = CrashDiagnosticEngine.default()
+
+        // An address that merely contains "7bb9" and a module list naming dxgi are in most logs.
+        let markerDiag = engine.diagnose(
+            fileName: "FlightSimulator2024.log",
+            content: """
+            Unimplemented function d3d12core.dll.D3D12GetInterface called at address 00006FFFFC17BB90
+            PE-Wine 00006ffffa160000-00006ffffa1c8000 Deferred dxgi
+            """
+        )
+        XCTAssertTrue(markerDiag?.headline.contains("builtin DLL marker") ?? false, markerDiag?.headline ?? "nil")
+
+        // A page fault at that instruction that is not the null-adapter read is a different crash.
+        let otherFaultDiag = engine.diagnose(
+            fileName: "FlightSimulator2024.log",
+            content: "Unhandled page fault on read access to 00007FFE12340000 at address 00006FFFFA167BB9"
+        )
+        XCTAssertFalse(otherFaultDiag?.headline.contains("DXVK_RELAX_FEATURES=1") ?? true, otherFaultDiag?.headline ?? "nil")
+
+        // "6.2" inside an unrelated version string on another line does not make it Shader Model 6.2.
+        let versionDiag = engine.diagnose(
+            fileName: "FlightSimulator2024.log",
+            content: """
+            Shader Model 6.7 requested
+            MoltenVK 1.26.2 loaded
+            """
+        )
+        XCTAssertFalse(versionDiag?.headline.contains("Shader Model 6.2") ?? true, versionDiag?.headline ?? "nil")
     }
 
     // MARK: - Real Catalog Manifest Validation

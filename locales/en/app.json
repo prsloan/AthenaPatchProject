@@ -18,6 +18,8 @@
   "app.steamDialog.messageSteamWrite": "Steam is currently running and locks its configuration files. Quit Steam completely (⌘Q in Steam), then click Retry so Athena Patch can update {title}'s Steam settings.",
   "app.steamDialog.retryAfterQuit": "I've Quit Steam — Retry",
   "app.steamDialog.applyFilesOnly": "Apply Patch Files Only",
+  "app.steamDialog.messageFinishSetup": "Steam is currently running. Athena Patch needs Steam closed to add {title}'s required Steam Launch Options ({missingTokens}) — if Steam stays open, Steam overwrite these settings upon close.\n\nQuit Steam completely (⌘Q in Steam) and click Retry, or finish the other setup steps now and add the Launch Options after.",
+  "app.steamDialog.finishOtherSteps": "Finish Other Steps Only",
 
   "app.sidebar.brandTitle": "Athena Patch",
   "app.sidebar.versionBadge": "v{version}",

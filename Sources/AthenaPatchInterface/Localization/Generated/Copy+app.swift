@@ -48,6 +48,10 @@ extension Copy {
             }
             public static let retryAfterQuit = CopyText(key: "app.steamDialog.retryAfterQuit", english: "I've Quit Steam — Retry")
             public static let applyFilesOnly = CopyText(key: "app.steamDialog.applyFilesOnly", english: "Apply Patch Files Only")
+            public static func messageFinishSetup(title: String, missingTokens: String) -> CopyText {
+                CopyText(key: "app.steamDialog.messageFinishSetup", english: "Steam is currently running. Athena Patch needs Steam closed to add {title}'s required Steam Launch Options ({missingTokens}) — if Steam stays open, it will overwrite those settings when it exits.\n\nQuit Steam completely (⌘Q in Steam) and click Retry, or finish the other setup steps now and add the Launch Options afterward.", args: ["title": title, "missingTokens": missingTokens])
+            }
+            public static let finishOtherSteps = CopyText(key: "app.steamDialog.finishOtherSteps", english: "Finish Other Steps Only")
         }
 
         public enum sidebar {
