@@ -14,6 +14,10 @@ public enum GameSetupIssue: Equatable, Sendable {
     case notProtonNotReady(reason: String)
     /// NotProton is ready but `athena-engine.dylib` is not in its plugins folder.
     case hookNotInstalled
+    /// A `.runnerStack` game is missing its per-game NotProton plugin descriptor
+    /// (`plugins/athena-<appId>.conf`) or prelaunch auto-heal script, so early FEX/DXVK env vars
+    /// (such as `DXVK_RELAX_FEATURES=1`) and DLL overrides will not reach Wine.
+    case gamePluginConfMissing(fileName: String)
     /// Steam's Launch Options lack `missingTokens`. `minimalLine` is the whole line the game needs.
     case launchOptionsMissing(missingTokens: [String], minimalLine: String)
 
@@ -23,7 +27,7 @@ public enum GameSetupIssue: Equatable, Sendable {
         switch self {
         case .notProtonNotReady:
             return false
-        case .hookNotInstalled, .launchOptionsMissing:
+        case .hookNotInstalled, .gamePluginConfMissing, .launchOptionsMissing:
             return true
         }
     }

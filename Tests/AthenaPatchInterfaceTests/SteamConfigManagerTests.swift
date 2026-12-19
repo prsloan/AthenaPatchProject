@@ -374,6 +374,81 @@ final class SteamConfigManagerTests: XCTestCase {
         XCTAssertFalse(mgr.launchOptionsReport(for: aot3Manifest(), useAthenaHook: true).activatesRuntimeHook)
     }
 
+    func testAUsersOwnValueForATunableKeyCountsAsConfiguredAndIsNotOverridden() throws {
+        let manifest = GameManifest(
+            id: "tunable-keys",
+            title: "Tunable Keys",
+            steamAppId: Self.demoAppId,
+            executable: "Game.exe",
+            supportTier: .playable,
+            graphicsBackend: "D3DMetal 4",
+            summary: "test",
+            strategy: .declarative,
+            defaultEnv: [
+                "WINEMSYNC": "1",
+                "NOTPROTON_RETINA": "1",
+                "NOTPROTON_ENV_WINEDEBUG": "-all",
+                "NOTPROTON_ROSETTA_TRAP_BOOST": "1",
+                "NOTPROTON_ATHENA_ENGINE": "1",
+                "STEAM_DYLD_INSERT_LIBRARIES": "",
+            ]
+        )
+        let minimalLine = SteamConfigManager.minimalLaunchOptions(for: manifest, useAthenaHook: true)
+        XCTAssertEqual(
+            minimalLine,
+            "STEAM_DYLD_INSERT_LIBRARIES=\"\" WINEMSYNC=1 NOTPROTON_RETINA=1 NOTPROTON_ENV_WINEDEBUG=-all "
+                + "NOTPROTON_ATHENA_ENGINE=1 NOTPROTON_ROSETTA_TRAP_BOOST=1 %command%"
+        )
+        let mgr = SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { false })
+
+        // The user's own values for the tunable keys, plus a custom variable and game arguments.
+        let customLine = "STEAM_DYLD_INSERT_LIBRARIES=\"\" WINEMSYNC=0 NOTPROTON_RETINA=0 "
+            + "NOTPROTON_ENV_WINEDEBUG=+seh,+tid NOTPROTON_ROSETTA_TRAP_BOOST=0 MTL_HUD_ENABLED=1 "
+            + "NOTPROTON_ATHENA_ENGINE=1 %command% -dx12"
+        try writeLocalConfig([Self.demoAppId: customLine])
+        XCTAssertEqual(
+            mgr.launchOptionsReport(for: manifest, useAthenaHook: true).status,
+            .configured(current: customLine, recommended: minimalLine)
+        )
+        XCTAssertEqual(try mgr.applyMinimalLaunchOptions(minimalLine, for: Self.demoAppId), customLine)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: localConfigURL.path + ".athena-backup"),
+            "A line that only differs in the user's own values must not be rewritten"
+        )
+
+        // A tunable key that is absent is still asked for, and added without touching the others.
+        try writeLocalConfig([Self.demoAppId: "STEAM_DYLD_INSERT_LIBRARIES=\"\" WINEMSYNC=0 NOTPROTON_ATHENA_ENGINE=1 %command%"])
+        guard case .missingTokens(_, _, let missingTunables) = mgr.launchOptionsReport(for: manifest, useAthenaHook: true).status else {
+            return XCTFail("Expected the absent tunable keys to be reported")
+        }
+        XCTAssertEqual(
+            missingTunables,
+            ["NOTPROTON_RETINA=1", "NOTPROTON_ENV_WINEDEBUG=-all", "NOTPROTON_ROSETTA_TRAP_BOOST=1"]
+        )
+
+        // A key that only starts with a tunable key's name does not stand in for it.
+        try writeLocalConfig([Self.demoAppId: "WINEMSYNC_EXTRA=1 %command%"])
+        guard case .missingTokens(_, _, let missingAfterLookalike) = mgr.launchOptionsReport(for: manifest, useAthenaHook: true).status else {
+            return XCTFail("Expected missing tokens")
+        }
+        XCTAssertTrue(missingAfterLookalike.contains("WINEMSYNC=1"))
+
+        // The switch that loads the hook, and the emptied overlay variable, must still match.
+        let strictLine = "STEAM_DYLD_INSERT_LIBRARIES=/overlay.dylib WINEMSYNC=1 NOTPROTON_RETINA=1 "
+            + "NOTPROTON_ENV_WINEDEBUG=-all NOTPROTON_ATHENA_ENGINE=0 NOTPROTON_ROSETTA_TRAP_BOOST=1 %command%"
+        try writeLocalConfig([Self.demoAppId: strictLine])
+        let strictReport = mgr.launchOptionsReport(for: manifest, useAthenaHook: true)
+        XCTAssertFalse(strictReport.activatesRuntimeHook)
+        XCTAssertEqual(
+            strictReport.status,
+            .missingTokens(
+                current: strictLine,
+                recommended: minimalLine,
+                missing: ["STEAM_DYLD_INSERT_LIBRARIES=\"\"", "NOTPROTON_ATHENA_ENGINE=1"]
+            )
+        )
+    }
+
     func testLaunchOptionsReportForGamesThatNeedNoTokensOrHaveNoSteamEntry() throws {
         try writeLocalConfig([Self.demoAppId: "NOTPROTON_ATHENA_ENGINE=1 %command%"])
         let mgr = SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { false })
@@ -569,5 +644,68 @@ final class SteamConfigManagerTests: XCTestCase {
         // Falls back to 41303 when 41428 is not installed.
         try FileManager.default.removeItem(at: compatDir.appendingPathComponent("notproton-fex-41428"))
         XCTAssertEqual(mgr.resolveRecommendedTool(for: rec), "notproton-fex-41303")
+    }
+
+    func testMultiAccountLocalConfigPrefersMostRecentAccount() throws {
+        // Account 1111111 sorts alphabetically before 2222222, but 2222222 is MostRecent in loginusers.vdf.
+        let olderVDF = steamRoot.appendingPathComponent("userdata/1111111/config/localconfig.vdf")
+        let recentVDF = steamRoot.appendingPathComponent("userdata/2222222/config/localconfig.vdf")
+        try FileManager.default.createDirectory(at: olderVDF.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: recentVDF.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        func makeVDF(launchOptions: String) -> String {
+            """
+            "UserLocalConfigStore"
+            {
+            \t"Software"
+            \t{
+            \t\t"Valve"
+            \t\t{
+            \t\t\t"Steam"
+            \t\t\t{
+            \t\t\t\t"apps"
+            \t\t\t\t{
+            \t\t\t\t\t"\(Self.demoAppId)"
+            \t\t\t\t\t{
+            \t\t\t\t\t\t"LaunchOptions"\t\t"\(launchOptions)"
+            \t\t\t\t\t}
+            \t\t\t\t}
+            \t\t\t}
+            \t\t}
+            \t}
+            }
+            """
+        }
+        try makeVDF(launchOptions: "WINEMSYNC=1 NOTPROTON_ATHENA_ENGINE=1 %command%").write(to: olderVDF, atomically: true, encoding: .utf8)
+        try makeVDF(launchOptions: "").write(to: recentVDF, atomically: true, encoding: .utf8)
+
+        // SteamID64 = 76561197960265728 + accountId (low 32 bits == 2222222)
+        let recentSteamId64: UInt64 = 76561197960265728 + 2222222
+        let loginUsers = """
+        "users"
+        {
+        \t"76561197961376839"
+        \t{
+        \t\t"MostRecent"\t\t"0"
+        \t}
+        \t"\(recentSteamId64)"
+        \t{
+        \t\t"MostRecent"\t\t"1"
+        \t}
+        }
+        """
+        let loginUsersURL = steamRoot.appendingPathComponent("config/loginusers.vdf")
+        try FileManager.default.createDirectory(at: loginUsersURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try loginUsers.write(to: loginUsersURL, atomically: true, encoding: .utf8)
+
+        let mgr = SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { false })
+        let report = mgr.launchOptionsReport(for: aot3Manifest(), useAthenaHook: true, legacyHookInstalled: false)
+        guard case .missingTokens = report.status else {
+            return XCTFail("Expected missingTokens on most-recent account 2222222, got \(report.status)")
+        }
+
+        _ = try mgr.applyMinimalLaunchOptions(Self.minimalDemoLine, for: Self.demoAppId, legacyHookInstalled: false)
+        let updatedRecent = try String(contentsOf: recentVDF, encoding: .utf8)
+        XCTAssertTrue(updatedRecent.contains("NOTPROTON_ATHENA_ENGINE=1"), updatedRecent)
     }
 }

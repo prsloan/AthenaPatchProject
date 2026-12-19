@@ -5,7 +5,13 @@
   "gamedetail.setup.incompleteTitle": "Setup incomplete before launching",
   "gamedetail.setup.issueNotProton": "NotProton cannot load Athena's plugins yet. {reason}",
   "gamedetail.setup.issueHook": "The Athena runtime hook is not installed in NotProton's plugins folder. Finish Setup installs it.",
+  "gamedetail.setup.issueGamePluginConf": "The per-game NotProton plugin config ({fileName}) is missing, so early FEX/DXVK settings and DLL overrides will not reach Wine. Click Finish Setup to regenerate it.",
   "gamedetail.setup.issueLaunchOptions": "Steam Launch Options are missing {missingTokens}. Quit Steam and click Finish Setup, or copy the line from Minimal Steam Launch Options below into the game's Properties → Launch Options in Steam.",
+  "gamedetail.setup.steamOpenWarningTitle": "Steam is currently running",
+  "gamedetail.setup.steamOpenWarningApply": "Quit Steam completely (⌘Q in Steam) before applying so Athena Patch can configure Steam Launch Options ({missingTokens}) automatically. If Steam stays open, it will overwrite those changes on exit.",
+  "gamedetail.setup.steamOpenWarningConfigure": "Quit Steam completely (⌘Q in Steam) before clicking Finish Setup or Configure in Steam — Steam overwrites its config files when it exits.",
+  "gamedetail.setup.recheckSteam": "Re-check Steam",
+  "gamedetail.setup.steamOpenCardWarning": "Steam is currently running. Quit Steam completely (⌘Q in Steam) before configuring Steam settings, or Steam will overwrite them on exit.",
 
   "gamedetail.hero.steamAppId": "Steam AppID {appId}",
   "gamedetail.hero.matchedRules": "Matched rules for your {chipBrand}:",

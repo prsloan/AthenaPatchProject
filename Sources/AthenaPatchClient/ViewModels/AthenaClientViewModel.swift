@@ -29,6 +29,43 @@ enum UpdateCheckDialogState: Equatable {
     case failed(String)
 }
 
+/// Pending action blocked because Steam is currently open and locks its VDF config files.
+enum SteamRunningAction: Equatable {
+    case applyRecommended(entry: LibraryEntry, resetProfileToDefaults: Bool, missingTokens: [String])
+    case applyReleasePayloads(entry: LibraryEntry, resetProfileToDefaults: Bool, missingTokens: [String])
+    /// `hasOtherSteps`: whether setup also lacks something that needs no Steam file (the runtime
+    /// hook, the per-game plugin conf), which can be finished while Steam stays open.
+    case finishSetup(entry: LibraryEntry, missingTokens: [String], hasOtherSteps: Bool)
+    case applyMinimalLaunchOptions(entry: LibraryEntry)
+    case applyRecommendedCompatTool(entry: LibraryEntry)
+    case migrateLegacyLaunchOptions(entry: LibraryEntry)
+
+    var gameTitle: String {
+        switch self {
+        case .applyRecommended(let entry, _, _),
+             .applyReleasePayloads(let entry, _, _),
+             .finishSetup(let entry, _, _),
+             .applyMinimalLaunchOptions(let entry),
+             .applyRecommendedCompatTool(let entry),
+             .migrateLegacyLaunchOptions(let entry):
+            return entry.manifest.title
+        }
+    }
+
+    /// Whether the action has work that touches none of Steam's files, so the user may go ahead
+    /// with that part now and add the Steam settings once Steam is closed.
+    var canContinueWithoutSteam: Bool {
+        switch self {
+        case .applyRecommended, .applyReleasePayloads:
+            return true
+        case .finishSetup(_, _, let hasOtherSteps):
+            return hasOtherSteps
+        case .applyMinimalLaunchOptions, .applyRecommendedCompatTool, .migrateLegacyLaunchOptions:
+            return false
+        }
+    }
+}
+
 /// Facts about one game that cost disk or process work to compute (Steam config parsing, hashing
 /// every deployed payload). Loaded off the main thread and cached, so a view body never triggers I/O.
 struct GameDetailSnapshot: Equatable, Sendable {
@@ -51,6 +88,7 @@ extension GameSetupIssue {
         switch self {
         case .notProtonNotReady: return "notproton"
         case .hookNotInstalled: return "hook"
+        case .gamePluginConfMissing: return "plugin-conf"
         case .launchOptionsMissing: return "launch-options"
         }
     }
@@ -61,6 +99,8 @@ extension GameSetupIssue {
             return Copy.gamedetail.setup.issueNotProton(reason: reason)
         case .hookNotInstalled:
             return Copy.gamedetail.setup.issueHook
+        case .gamePluginConfMissing(let fileName):
+            return Copy.gamedetail.setup.issueGamePluginConf(fileName: fileName)
         case .launchOptionsMissing(let missingTokens, _):
             return Copy.gamedetail.setup.issueLaunchOptions(missingTokens: missingTokens.joined(separator: " "))
         }
@@ -130,6 +170,10 @@ final class AthenaClientViewModel: GameExtensionHost {
     private(set) var installationReport: AppInstallationReport?
     /// Modal dialog state for explicit menu-bar "Check for Updates…" checks.
     var updateCheckDialog: UpdateCheckDialogState?
+    /// Modal dialog shown when the user initiates an action that writes Steam VDF files while Steam is open.
+    var steamRunningPrompt: SteamRunningAction?
+    /// Live snapshot of whether Steam (`steam_osx`) is currently running.
+    private(set) var isSteamRunning: Bool = false
     /// Tracks whether the user dismissed the top app-update banner for a specific release tag.
     var dismissedAppUpdateTag: String?
     var crashResultsByGame: [String: GameCrashResult] = [:]
@@ -396,9 +440,9 @@ final class AthenaClientViewModel: GameExtensionHost {
     /// one game, off the main thread. Views call this from `.task(id:)`.
     func loadDetailSnapshot(for entry: LibraryEntry) async {
         guard entry.isOwnedAndInstalled else { return }
-        let snapshot = await runOffMain { [services] in
+        let (snapshot, steamRunning) = await runOffMain { [services] in
             let report = services.launchOptionsReport(for: entry.manifest)
-            return GameDetailSnapshot(
+            let snap = GameDetailSnapshot(
                 isLoaded: true,
                 compatTool: services.steamConfig.compatToolStatus(for: entry.manifest),
                 launchOptions: entry.manifest.steamAppId.flatMap { services.steamConfig.inspectLaunchOptions(for: $0) },
@@ -406,21 +450,24 @@ final class AthenaClientViewModel: GameExtensionHost {
                 payloads: services.payloadReadiness(for: entry),
                 setupIssues: services.setupIssues(for: entry, launchOptions: report)
             )
+            return (snap, services.isSteamRunning)
         }
+        isSteamRunning = steamRunning
         if detailSnapshots[entry.id] != snapshot {
             detailSnapshots[entry.id] = snapshot
         }
     }
 
     func refreshReadiness() async {
-        let (checks, hook, presence, agent, report, installReport) = await runOffMain { [services] in
+        let (checks, hook, presence, agent, report, installReport, steamRunning) = await runOffMain { [services] in
             (
                 services.readinessChecker.runChecks(),
                 services.hookManager.status(),
                 services.hookManager.hookPresence(),
                 services.updateAgent.status(),
                 services.updateAgent.latestReport(),
-                services.appInspector.inspect()
+                services.appInspector.inspect(),
+                services.isSteamRunning
             )
         }
         readinessChecks = checks
@@ -428,8 +475,17 @@ final class AthenaClientViewModel: GameExtensionHost {
         hookPresence = presence
         updateAgentStatus = agent
         installationReport = installReport
+        isSteamRunning = steamRunning
         if let report {
             lastUpdateReport = report
+        }
+    }
+
+    func recheckSteamRunning() async {
+        let running = await runOffMain { [services] in services.isSteamRunning }
+        isSteamRunning = running
+        if let selectedEntry {
+            await loadDetailSnapshot(for: selectedEntry)
         }
     }
 
@@ -442,10 +498,11 @@ final class AthenaClientViewModel: GameExtensionHost {
     /// replaced on disk (e.g. after `brew upgrade` in Terminal) and gently rescans after a gap.
     func handleAppBecameActive() async {
         let now = Date()
-        let installReport = await runOffMain { [services] in
-            services.appInspector.inspect()
+        let (installReport, steamRunning) = await runOffMain { [services] in
+            (services.appInspector.inspect(), services.isSteamRunning)
         }
         installationReport = installReport
+        isSteamRunning = steamRunning
         if let last = lastFocusRefreshAt, now.timeIntervalSince(last) < 15 {
             return
         }
@@ -518,7 +575,29 @@ final class AthenaClientViewModel: GameExtensionHost {
 
     // MARK: - Fix and profile actions
 
-    func applyRecommended(for entry: LibraryEntry, resetProfileToDefaults: Bool = false) async {
+    func applyRecommended(
+        for entry: LibraryEntry,
+        resetProfileToDefaults: Bool = false,
+        skipSteamCheck: Bool = false
+    ) async {
+        // Busy before the first suspension, so a second click cannot start this again while the
+        // Steam check below is still running.
+        busyCount += 1
+        defer { busyCount -= 1 }
+        if !skipSteamCheck, entry.isOwnedAndInstalled {
+            let (steamRunning, missingTokens) = await runOffMain { [services] in
+                (services.isSteamRunning, services.missingLaunchOptionsTokens(for: entry.manifest))
+            }
+            isSteamRunning = steamRunning
+            if steamRunning, let missingTokens {
+                steamRunningPrompt = .applyRecommended(
+                    entry: entry,
+                    resetProfileToDefaults: resetProfileToDefaults,
+                    missingTokens: missingTokens
+                )
+                return
+            }
+        }
         await run { [self] in
             // Applying downloads whatever the fix (or hook) needs first, so say so while it happens.
             let missingPayloads = entry.isOwnedAndInstalled
@@ -547,7 +626,28 @@ final class AthenaClientViewModel: GameExtensionHost {
     /// Downloads the canonical release payloads for `entry` and installs them directly from the
     /// verified cache (bypassing any local developer build in `runtime/build/`), then re-checks
     /// updates quietly so sidebar and System Readiness clear immediately.
-    func applyReleasePayloads(for entry: LibraryEntry, resetProfileToDefaults: Bool = false) async {
+    func applyReleasePayloads(
+        for entry: LibraryEntry,
+        resetProfileToDefaults: Bool = false,
+        skipSteamCheck: Bool = false
+    ) async {
+        // Busy before the first suspension: see `applyRecommended(for:resetProfileToDefaults:skipSteamCheck:)`.
+        busyCount += 1
+        defer { busyCount -= 1 }
+        if !skipSteamCheck, entry.isOwnedAndInstalled {
+            let (steamRunning, missingTokens) = await runOffMain { [services] in
+                (services.isSteamRunning, services.missingLaunchOptionsTokens(for: entry.manifest))
+            }
+            isSteamRunning = steamRunning
+            if steamRunning, let missingTokens {
+                steamRunningPrompt = .applyReleasePayloads(
+                    entry: entry,
+                    resetProfileToDefaults: resetProfileToDefaults,
+                    missingTokens: missingTokens
+                )
+                return
+            }
+        }
         await run(failure: Copy.app.failure.releasePatchUpdate) { [self] in
             try await showingProgress(copyText(Copy.gamedetail.status.downloadingReleasePatch(title: entry.manifest.title))) {
                 let result = try await services.applyReleasePayloads(
@@ -562,8 +662,38 @@ final class AthenaClientViewModel: GameExtensionHost {
     }
 
     /// Completes what a patched game still lacks, without touching its files: installs the Athena
-    /// runtime hook if it is missing and adds the minimal Steam Launch Options.
-    func finishSetup(for entry: LibraryEntry) async {
+    /// runtime hook if it is missing, regenerates any missing `.runnerStack` plugin conf, and adds
+    /// the minimal Steam Launch Options.
+    ///
+    /// With Steam open and Launch Options missing, this asks the user to quit Steam first. Pass
+    /// `skipSteamCheck` to finish the steps that need no Steam file anyway; the Launch Options
+    /// then stay reported as missing.
+    func finishSetup(for entry: LibraryEntry, skipSteamCheck: Bool = false) async {
+        // Busy before the first suspension: see `applyRecommended(for:resetProfileToDefaults:skipSteamCheck:)`.
+        busyCount += 1
+        defer { busyCount -= 1 }
+        if !skipSteamCheck {
+            let (steamRunning, missingTokens, issues) = await runOffMain { [services] in
+                (
+                    services.isSteamRunning,
+                    services.missingLaunchOptionsTokens(for: entry.manifest),
+                    services.setupIssues(for: entry)
+                )
+            }
+            isSteamRunning = steamRunning
+            if steamRunning, let missingTokens {
+                let hasOtherSteps = issues.contains { issue in
+                    if case .launchOptionsMissing = issue { return false }
+                    return issue.canBeFinishedAutomatically
+                }
+                steamRunningPrompt = .finishSetup(
+                    entry: entry,
+                    missingTokens: missingTokens,
+                    hasOtherSteps: hasOtherSteps
+                )
+                return
+            }
+        }
         await run { [self] in
             let progress = entry.manifest.reliesOnNotProtonPlugins && services.hookManager.needsSourceDownload
                 ? copyText(Copy.app.status.hookDownloading)
@@ -571,6 +701,44 @@ final class AthenaClientViewModel: GameExtensionHost {
             return try await showingProgress(progress) {
                 try await present(await services.finishSetup(for: entry))
             }
+        }
+    }
+
+    /// Runs `pending` again from its Steam check, for the dialog's Retry button.
+    ///
+    /// Takes the action from the dialog instead of reading `steamRunningPrompt`: dismissing the
+    /// dialog clears that property before a task started by one of its buttons gets to run.
+    func retrySteamBlockedAction(_ pending: SteamRunningAction) async {
+        steamRunningPrompt = nil
+        switch pending {
+        case .applyRecommended(let entry, let reset, _):
+            await applyRecommended(for: entry, resetProfileToDefaults: reset)
+        case .applyReleasePayloads(let entry, let reset, _):
+            await applyReleasePayloads(for: entry, resetProfileToDefaults: reset)
+        case .finishSetup(let entry, _, _):
+            await finishSetup(for: entry)
+        case .applyMinimalLaunchOptions(let entry):
+            await applyMinimalLaunchOptions(for: entry)
+        case .applyRecommendedCompatTool(let entry):
+            await applyRecommendedCompatTool(for: entry)
+        case .migrateLegacyLaunchOptions(let entry):
+            await migrateLegacyLaunchOptions(for: entry)
+        }
+    }
+
+    /// Runs the part of `pending` that touches none of Steam's files, leaving Steam open. The
+    /// Launch Options stay missing, so the result warns about them and setup stays incomplete.
+    func continueWithoutSteam(_ pending: SteamRunningAction) async {
+        steamRunningPrompt = nil
+        switch pending {
+        case .applyRecommended(let entry, let reset, _):
+            await applyRecommended(for: entry, resetProfileToDefaults: reset, skipSteamCheck: true)
+        case .applyReleasePayloads(let entry, let reset, _):
+            await applyReleasePayloads(for: entry, resetProfileToDefaults: reset, skipSteamCheck: true)
+        case .finishSetup(let entry, _, _):
+            await finishSetup(for: entry, skipSteamCheck: true)
+        case .applyMinimalLaunchOptions, .applyRecommendedCompatTool, .migrateLegacyLaunchOptions:
+            break
         }
     }
 
@@ -802,6 +970,15 @@ final class AthenaClientViewModel: GameExtensionHost {
     // MARK: - Steam configuration
 
     func applyRecommendedCompatTool(for entry: LibraryEntry) async {
+        // Busy before the first suspension: see `applyRecommended(for:resetProfileToDefaults:skipSteamCheck:)`.
+        busyCount += 1
+        defer { busyCount -= 1 }
+        let steamRunning = await runOffMain { [services] in services.isSteamRunning }
+        isSteamRunning = steamRunning
+        if steamRunning {
+            steamRunningPrompt = .applyRecommendedCompatTool(entry: entry)
+            return
+        }
         await run { [self] in
             let status = try await runOffMain { [services] in try services.applyRecommendedCompatTool(for: entry.manifest) }
             guard case .mismatch(_, _, let targetTool, _, _) = status else { return nil }
@@ -814,6 +991,15 @@ final class AthenaClientViewModel: GameExtensionHost {
     }
 
     func migrateLegacyLaunchOptions(for entry: LibraryEntry) async {
+        // Busy before the first suspension: see `applyRecommended(for:resetProfileToDefaults:skipSteamCheck:)`.
+        busyCount += 1
+        defer { busyCount -= 1 }
+        let steamRunning = await runOffMain { [services] in services.isSteamRunning }
+        isSteamRunning = steamRunning
+        if steamRunning {
+            steamRunningPrompt = .migrateLegacyLaunchOptions(entry: entry)
+            return
+        }
         await run { [self] in
             let result = try await runOffMain { [services] in try services.migrateLaunchOptions(for: entry) }
             await refreshLibrary()
@@ -825,6 +1011,15 @@ final class AthenaClientViewModel: GameExtensionHost {
     }
 
     func applyMinimalLaunchOptions(for entry: LibraryEntry) async {
+        // Busy before the first suspension: see `applyRecommended(for:resetProfileToDefaults:skipSteamCheck:)`.
+        busyCount += 1
+        defer { busyCount -= 1 }
+        let steamRunning = await runOffMain { [services] in services.isSteamRunning }
+        isSteamRunning = steamRunning
+        if steamRunning {
+            steamRunningPrompt = .applyMinimalLaunchOptions(entry: entry)
+            return
+        }
         await run { [self] in
             let line = try await runOffMain { [services] in
                 try services.applyMinimalLaunchOptions(for: entry.manifest)

@@ -521,6 +521,18 @@ public struct SteamConfigManager: Sendable {
         return tokens.joined(separator: " ")
     }
 
+    /// Launch Options keys whose value is the user's to choose: a preference or tuning switch, not
+    /// something that loads the fix. A line that sets one of these to any value meets the
+    /// requirement, so a deliberate `NOTPROTON_ENV_WINEDEBUG=+seh` or `WINEMSYNC=0` is neither
+    /// reported as missing nor overridden by a second copy of the key. The switches that load the
+    /// hook and plugins, and the empty `STEAM_DYLD_INSERT_LIBRARIES`, still have to match.
+    private static let userTunableLaunchKeys: Set<String> = [
+        "WINEMSYNC",
+        "NOTPROTON_RETINA",
+        "NOTPROTON_ENV_WINEDEBUG",
+        "NOTPROTON_ROSETTA_TRAP_BOOST",
+    ]
+
     private static func launchToken(
         _ required: String,
         isSatisfiedBy existing: [String],
@@ -528,6 +540,12 @@ public struct SteamConfigManager: Sendable {
         legacyHookInstalled: Bool
     ) -> Bool {
         if existing.contains(required) { return true }
+        // A tunable key the user has set themselves, to whatever value.
+        if let equals = required.firstIndex(of: "="),
+           userTunableLaunchKeys.contains(String(required[..<equals])) {
+            let keyAndEquals = String(required[...equals])
+            if existing.contains(where: { $0.hasPrefix(keyAndEquals) }) { return true }
+        }
         // Accept either "" or '' quoting for empty-string tokens such as STEAM_DYLD_INSERT_LIBRARIES="".
         if required.hasSuffix("=\"\"") {
             let keyAndEquals = String(required.dropLast(2))
@@ -650,10 +668,20 @@ public struct SteamConfigManager: Sendable {
               let users = try? fs.contentsOfDirectory(at: userData) else {
             return []
         }
-        return users
+        let sorted = users
             .map { $0.appendingPathComponent("config/localconfig.vdf") }
             .filter { fs.fileExists(at: $0) }
             .sorted { $0.path < $1.path }
+        guard sorted.count > 1, let recentId = mostRecentAccountId() else {
+            return sorted
+        }
+        // Prefer the signed-in / most-recent Steam account when multiple userdata profiles exist.
+        return sorted.sorted { lhs, rhs in
+            let lhsIsRecent = lhs.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == recentId
+            let rhsIsRecent = rhs.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == recentId
+            if lhsIsRecent != rhsIsRecent { return lhsIsRecent }
+            return lhs.path < rhs.path
+        }
     }
 
     private func readText(at url: URL) -> String? {

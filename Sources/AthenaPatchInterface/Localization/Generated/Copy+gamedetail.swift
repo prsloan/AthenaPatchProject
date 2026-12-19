@@ -13,9 +13,19 @@ extension Copy {
                 CopyText(key: "gamedetail.setup.issueNotProton", english: "NotProton cannot load Athena's plugins yet. {reason}", args: ["reason": reason])
             }
             public static let issueHook = CopyText(key: "gamedetail.setup.issueHook", english: "The Athena runtime hook is not installed in NotProton's plugins folder. Finish Setup installs it.")
+            public static func issueGamePluginConf(fileName: String) -> CopyText {
+                CopyText(key: "gamedetail.setup.issueGamePluginConf", english: "The per-game NotProton plugin config ({fileName}) is missing, so early FEX/DXVK settings and DLL overrides will not reach Wine. Click Finish Setup to regenerate it.", args: ["fileName": fileName])
+            }
             public static func issueLaunchOptions(missingTokens: String) -> CopyText {
                 CopyText(key: "gamedetail.setup.issueLaunchOptions", english: "Steam Launch Options are missing {missingTokens}. Quit Steam and click Finish Setup, or copy the line from Minimal Steam Launch Options below into the game's Properties → Launch Options in Steam.", args: ["missingTokens": missingTokens])
             }
+            public static let steamOpenWarningTitle = CopyText(key: "gamedetail.setup.steamOpenWarningTitle", english: "Steam is currently running")
+            public static func steamOpenWarningApply(missingTokens: String) -> CopyText {
+                CopyText(key: "gamedetail.setup.steamOpenWarningApply", english: "Quit Steam completely (⌘Q in Steam) before applying so Athena Patch can configure Steam Launch Options ({missingTokens}) automatically. If Steam stays open, it will overwrite those changes on exit.", args: ["missingTokens": missingTokens])
+            }
+            public static let steamOpenWarningConfigure = CopyText(key: "gamedetail.setup.steamOpenWarningConfigure", english: "Quit Steam completely (⌘Q in Steam) before clicking Finish Setup or Configure in Steam — Steam overwrites its config files when it exits.")
+            public static let recheckSteam = CopyText(key: "gamedetail.setup.recheckSteam", english: "Re-check Steam")
+            public static let steamOpenCardWarning = CopyText(key: "gamedetail.setup.steamOpenCardWarning", english: "Steam is currently running. Quit Steam completely (⌘Q in Steam) before configuring Steam settings, or Steam will overwrite them on exit.")
         }
 
         public enum hero {

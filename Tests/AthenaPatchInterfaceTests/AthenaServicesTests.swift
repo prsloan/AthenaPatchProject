@@ -1269,6 +1269,73 @@ final class AthenaServicesTests: XCTestCase {
         XCTAssertEqual(services.setupIssues(for: patched), [])
     }
 
+    func testSetupIssuesDetectsMissingRunnerStackPluginConfAndFinishSetupRestoresIt() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        let notProton = try makeNotProton(in: home, version: "1.3.1")
+        let pluginsDir = notProton.appendingPathComponent("plugins", isDirectory: true)
+        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+        try Data("HOOK".utf8).write(to: pluginsDir.appendingPathComponent(AthenaHookManager.dylibName))
+        try Data(AthenaHookManager.renderPluginConf().utf8).write(to: pluginsDir.appendingPathComponent(AthenaHookManager.confName))
+        let appId: UInt32 = 2537590
+        let expectedLine = "WINEMSYNC=1 NOTPROTON_ATHENA_\(appId)=1 %command%"
+        _ = try writeLocalConfig(in: home, appId: appId, launchOptions: expectedLine)
+
+        let manifest = GameManifest(
+            id: "msfs-test",
+            title: "MSFS Test",
+            steamAppId: appId,
+            executable: "FlightSimulator2024.exe",
+            supportTier: .playable,
+            graphicsBackend: "vkd3d-proton + MoltenVK",
+            summary: "Runner stack setup test",
+            strategy: .runnerStack,
+            defaultEnv: [
+                "WINEMSYNC": "1",
+                "NOTPROTON_ATHENA_\(appId)": "1",
+                "DXVK_RELAX_FEATURES": "1",
+            ]
+        )
+        let http = RecordingHTTPFetcher(responses: [:])
+        let services = try services(catalog: [manifest], home: home, http: http, isSteamRunning: { true })
+        let patched = patchedEntry(for: manifest, installedAt: gameDir)
+
+        // Steam is running, but Launch Options are already configured: only the per-game plugin conf is missing.
+        XCTAssertTrue(services.isSteamRunning)
+        XCTAssertNil(services.missingLaunchOptionsTokens(for: manifest))
+        XCTAssertEqual(
+            services.setupIssues(for: patched),
+            [.gamePluginConfMissing(fileName: "athena-\(appId).conf")]
+        )
+
+        let finished = await services.finishSetup(for: patched)
+        XCTAssertTrue(finished.succeeded)
+        XCTAssertTrue(finished.warnings.isEmpty, "\(finished.warnings)")
+        XCTAssertEqual(services.setupIssues(for: patched), [])
+        XCTAssertTrue(services.hookManager.hasGameProfilePluginConf(for: manifest))
+        let confText = try String(contentsOf: services.hookManager.installedProfileConfURL(for: appId), encoding: .utf8)
+        XCTAssertTrue(confText.contains("env = DXVK_RELAX_FEATURES=1"), confText)
+    }
+
+    func testMissingLaunchOptionsTokensReportsMissingAndClearsWhenConfigured() async throws {
+        let home = try makeDirectory("home")
+        _ = try makeNotProton(in: home, version: "1.3.1")
+        let vdfURL = try writeLocalConfig(in: home, appId: Self.hookGameAppId, launchOptions: "")
+        let game = hookGame()
+        let http = RecordingHTTPFetcher(responses: [:])
+        let services = try services(catalog: [game], home: home, http: http, isSteamRunning: { false })
+
+        XCTAssertFalse(services.isSteamRunning)
+        XCTAssertEqual(
+            services.missingLaunchOptionsTokens(for: game),
+            ["WINEMSYNC=1", "NOTPROTON_ATHENA_ENGINE=1"]
+        )
+
+        _ = try services.applyMinimalLaunchOptions(for: game)
+        XCTAssertNil(services.missingLaunchOptionsTokens(for: game))
+        XCTAssertTrue(try launchOptionsLine(in: vdfURL).contains("NOTPROTON_ATHENA_ENGINE=1"))
+    }
+
     func testLibraryVersionMatchesVERSIONFile() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

@@ -184,9 +184,42 @@ public struct AsoboCrashDiagnoser: CrashDiagnosing {
             || content.contains("AsoboReport")
     }
 
+    /// Highball `dxgi.dll` reading a null adapter (`+0x28`) at its `…7BB9` instruction, in lowercased
+    /// text: Wine's page-fault line, or a backtrace frame that names the module and offset.
+    private static let dxgiAdapterInitFaultPattern =
+        #"page fault on read access to (0x)?0*28 at address (0x)?[0-9a-f]*7bb9\b"#
+        + #"|\bdxgi(\.dll)? ?\(?\+0x[0-9a-f]*7bb9\b"#
+
+    /// The game asking for Shader Model 6.7 and being offered 6.2, on one line or a two-line
+    /// Windows dialog ("Shader Model 6.7 ...!\nMaximum Shader Model supported is 6.2").
+    private static let stockShaderModelPattern =
+        #"sha(der|red) model 6\.7[^\n]*(?:\r?\n[^\n]*maximum sha(?:der|red) model[^\n]*)?\b6\.2\b"#
+
     public func diagnose(_ content: String) -> CrashDiagnosis {
         var details: [String: String] = [:]
         let lower = content.lowercased()
+
+        // These two rules each read one log line. A bare "7bb9", "dxgi" or "6.2" also turns up in
+        // the module lists, addresses and version strings of crashes they have nothing to do with,
+        // and they run ahead of the rules below.
+        if lower.contains("failed to initialize dxvk")
+            || lower.range(of: Self.dxgiAdapterInitFaultPattern, options: .regularExpression) != nil {
+            details["cause"] = "DXVK_RELAX_FEATURES=1 not set before Wine started"
+            return CrashDiagnosis(
+                engineName: engineName,
+                headline: "Highball dxgi.dll crashed during adapter init because DXVK_RELAX_FEATURES=1 was not exported. Quit Steam, confirm NOTPROTON_ATHENA_2537590=1 is in Steam Launch Options, and click Finish Setup / Apply Latest Patch.",
+                details: details
+            )
+        }
+
+        if lower.range(of: Self.stockShaderModelPattern, options: .regularExpression) != nil {
+            details["cause"] = "Stock Wine vkd3d loaded instead of Athena's patched vkd3d-proton stack"
+            return CrashDiagnosis(
+                engineName: engineName,
+                headline: "MSFS 2024 saw stock Wine vkd3d (Shader Model 6.2) instead of Athena's patched vkd3d-proton stack (6.7). Quit Steam, verify NOTPROTON_ATHENA_2537590=1 is in Steam Launch Options, and click Apply Latest Patch.",
+                details: details
+            )
+        }
 
         if lower.contains("unimplemented function d3d12core.dll.d3d12getinterface") {
             details["cause"] = "Missing Wine builtin DLL marker on d3d12core.dll"
