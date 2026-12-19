@@ -428,8 +428,8 @@ public struct AthenaServices: Sendable {
     }
 
     /// What a patched game still lacks before its fix takes effect at launch: a usable NotProton,
-    /// the Athena runtime hook, or Steam Launch Options that switch the hook on. Empty for a game
-    /// that is not patched, since there is nothing to finish yet.
+    /// the Athena runtime hook, a `.runnerStack` game's NotProton plugin conf, or Steam Launch Options
+    /// that switch the hook on. Empty for a game that is not patched, since there is nothing to finish yet.
     ///
     /// Reads NotProton's folder and `localconfig.vdf`, so call it off the main thread.
     ///
@@ -442,8 +442,15 @@ public struct AthenaServices: Sendable {
         if entry.manifest.reliesOnNotProtonPlugins {
             if let reason = hookManager.notProtonFailureMessage {
                 issues.append(.notProtonNotReady(reason: reason))
-            } else if !hookManager.hookPresence().athena {
-                issues.append(.hookNotInstalled)
+            } else {
+                if !hookManager.hookPresence().athena {
+                    issues.append(.hookNotInstalled)
+                }
+                if entry.manifest.strategy == .runnerStack,
+                   let appId = entry.manifest.steamAppId,
+                   !hookManager.hasGameProfilePluginConf(for: entry.manifest) {
+                    issues.append(.gamePluginConfMissing(fileName: AthenaHookManager.profileConfFileName(for: appId)))
+                }
             }
         }
 
@@ -454,14 +461,30 @@ public struct AthenaServices: Sendable {
         return issues
     }
 
+    /// Whether Steam is currently running on this Mac (which locks `config.vdf` / `localconfig.vdf`).
+    public var isSteamRunning: Bool {
+        steamConfig.isSteamCurrentlyRunning()
+    }
+
+    /// Returns the required Steam Launch Options tokens that are currently missing for `manifest`,
+    /// or `nil` when Steam Launch Options are already configured (or none are required).
+    public func missingLaunchOptionsTokens(for manifest: GameManifest) -> [String]? {
+        if case .missingTokens(_, _, let missing) = launchOptionsReport(for: manifest).status, !missing.isEmpty {
+            return missing
+        }
+        return nil
+    }
+
     /// Completes what `setupIssues(for:)` reports for an already patched game, without touching
-    /// the game's files: installs the Athena runtime hook if it is missing and adds the minimal
-    /// Steam Launch Options. `applyRecommended(for:)` does the same after patching.
+    /// the game's files: installs the Athena runtime hook if it is missing, regenerates any missing
+    /// `.runnerStack` plugin descriptor (`athena-<appId>.conf`), and adds the minimal Steam Launch
+    /// Options. `applyRecommended(for:)` does the same after patching.
     ///
     /// - Returns: A result that always succeeded; `warnings` holds what could not be finished
     ///   (Steam is open, NotProton needs updating, the hook could not be downloaded).
     public func finishSetup(for entry: LibraryEntry) async -> FixOperationResult {
         var outcome = await prepareRuntimeHook(for: entry.manifest)
+        outcome.append(syncRunnerStackPluginConfIfMissing(for: entry))
         outcome.append(configureLaunchOptions(for: entry.manifest))
 
         let message: String
@@ -473,6 +496,24 @@ public struct AthenaServices: Sendable {
             message = "\(entry.manifest.title) is not fully set up yet."
         }
         return FixOperationResult(succeeded: true, message: message, warnings: outcome.warnings)
+    }
+
+    private func syncRunnerStackPluginConfIfMissing(for entry: LibraryEntry) -> SetupOutcome {
+        guard entry.manifest.strategy == .runnerStack,
+              let appId = entry.manifest.steamAppId,
+              !hookManager.hasGameProfilePluginConf(for: entry.manifest),
+              hookManager.notProtonFailureMessage == nil else {
+            return SetupOutcome()
+        }
+        let profile = (try? engine.profileStore.loadProfile(for: appId)) ?? entry.recommendedProfile.profile
+        do {
+            try hookManager.syncGameProfilePluginConf(for: entry.manifest, profile: profile)
+            return SetupOutcome(notes: ["Registered \(AthenaHookManager.profileConfFileName(for: appId)) in NotProton."])
+        } catch {
+            return SetupOutcome(warnings: [
+                "Could not write \(AthenaHookManager.profileConfFileName(for: appId)): \(error.localizedDescription)"
+            ])
+        }
     }
 
     /// What a setup step did (`notes`, appended to the success message) and what it could not do

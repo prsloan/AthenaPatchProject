@@ -188,6 +188,26 @@ public struct AsoboCrashDiagnoser: CrashDiagnosing {
         var details: [String: String] = [:]
         let lower = content.lowercased()
 
+        if lower.contains("failed to initialize dxvk")
+            || (lower.contains("7bb9") && (lower.contains("000028") || lower.contains("0x28") || lower.contains("dxgi"))) {
+            details["cause"] = "DXVK_RELAX_FEATURES=1 not set before Wine started"
+            return CrashDiagnosis(
+                engineName: engineName,
+                headline: "Highball dxgi.dll crashed during adapter init because DXVK_RELAX_FEATURES=1 was not exported. Quit Steam, confirm NOTPROTON_ATHENA_2537590=1 is in Steam Launch Options, and click Finish Setup / Apply Latest Patch.",
+                details: details
+            )
+        }
+
+        if (lower.contains("shader model 6.7") || lower.contains("shared model 6.7"))
+            && lower.contains("6.2") {
+            details["cause"] = "Stock Wine vkd3d loaded instead of Athena's patched vkd3d-proton stack"
+            return CrashDiagnosis(
+                engineName: engineName,
+                headline: "MSFS 2024 saw stock Wine vkd3d (Shader Model 6.2) instead of Athena's patched vkd3d-proton stack (6.7). Quit Steam, verify NOTPROTON_ATHENA_2537590=1 is in Steam Launch Options, and click Apply Latest Patch.",
+                details: details
+            )
+        }
+
         if lower.contains("unimplemented function d3d12core.dll.d3d12getinterface") {
             details["cause"] = "Missing Wine builtin DLL marker on d3d12core.dll"
             return CrashDiagnosis(

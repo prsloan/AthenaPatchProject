@@ -477,6 +477,22 @@ final class MSFS2024IntegrationTests: XCTestCase {
         )
         XCTAssertEqual(diag?.engineName, "Asobo")
         XCTAssertTrue(diag?.headline.contains("builtin DLL marker") ?? false)
+
+        let dxvkDiag = engine.diagnose(
+            fileName: "FlightSimulator2024.log",
+            content: "Unhandled page fault on read access to 000028 at address 00006FFFFA167BB9"
+        )
+        XCTAssertEqual(dxvkDiag?.engineName, "Asobo")
+        XCTAssertTrue(dxvkDiag?.headline.contains("DXVK_RELAX_FEATURES=1") ?? false)
+        XCTAssertTrue(dxvkDiag?.headline.contains("NOTPROTON_ATHENA_2537590=1") ?? false)
+
+        let smDiag = engine.diagnose(
+            fileName: "FlightSimulator2024.log",
+            content: "Shader Model 6.7 is not supported on this device, maximum shader model supported is 6.2"
+        )
+        XCTAssertEqual(smDiag?.engineName, "Asobo")
+        XCTAssertTrue(smDiag?.headline.contains("Shader Model 6.2") ?? false)
+        XCTAssertTrue(smDiag?.headline.contains("NOTPROTON_ATHENA_2537590=1") ?? false)
     }
 
     // MARK: - Real Catalog Manifest Validation

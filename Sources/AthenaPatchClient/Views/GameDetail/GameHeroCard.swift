@@ -12,9 +12,22 @@ struct GameHeroCard: View {
     @State private var confirmingRestore = false
 
     var body: some View {
-        let setupIssues = viewModel.setupIssues(for: entry)
+        let snapshot = viewModel.detailSnapshot(for: entry)
+        let setupIssues = snapshot.setupIssues
         let remoteUpdates = viewModel.remoteUpdates(for: entry)
         let isLocalDevBuild = !remoteUpdates.isEmpty && remoteUpdates.allSatisfy(\.isLocalDevBuild)
+        let missingLaunchTokens: [String]? = {
+            if case .missingTokens(_, _, let missing) = snapshot.launchOptionsReport?.status, !missing.isEmpty {
+                return missing
+            }
+            return nil
+        }()
+        let needsSteamConfigWrite: Bool = {
+            if missingLaunchTokens != nil { return true }
+            if case .mismatch = snapshot.compatTool { return true }
+            if snapshot.launchOptions?.needsMigration == true { return true }
+            return false
+        }()
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -68,6 +81,12 @@ struct GameHeroCard: View {
             }
 
             if entry.isOwnedAndInstalled {
+                if viewModel.isSteamRunning && needsSteamConfigWrite {
+                    steamRunningCallout(
+                        missingTokens: missingLaunchTokens,
+                        isBeforeFirstApply: entry.patchState == .notPatched
+                    )
+                }
                 if !setupIssues.isEmpty {
                     setupIncompleteCallout(issues: setupIssues)
                 }
@@ -82,6 +101,47 @@ struct GameHeroCard: View {
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(AthenaTheme.gold.opacity(0.35), lineWidth: 1)
+        )
+    }
+
+    private func steamRunningCallout(missingTokens: [String]?, isBeforeFirstApply: Bool) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(AthenaTheme.amber)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(copy(Copy.gamedetail.setup.steamOpenWarningTitle))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AthenaTheme.amber)
+                Text(copy(
+                    isBeforeFirstApply && missingTokens != nil
+                        ? Copy.gamedetail.setup.steamOpenWarningApply(missingTokens: (missingTokens ?? []).joined(separator: " "))
+                        : Copy.gamedetail.setup.steamOpenWarningConfigure
+                ))
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.9))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button {
+                Task { await viewModel.recheckSteamRunning() }
+            } label: {
+                Label(copy(Copy.gamedetail.setup.recheckSteam), systemImage: "arrow.clockwise")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(viewModel.isBusy)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(AthenaTheme.amber.opacity(0.14))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(AthenaTheme.amber.opacity(0.45), lineWidth: 1)
         )
     }
 

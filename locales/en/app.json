@@ -13,6 +13,12 @@
   "app.updateDialog.relaunchMessage": "{clientName} v{diskVersion} is already installed on disk, while this window is still running v{runningVersion}. Relaunch to switch to v{diskVersion}.",
   "app.updateDialog.failedTitle": "Update Check Failed",
 
+  "app.steamDialog.title": "Quit Steam Before Continuing",
+  "app.steamDialog.messageApply": "Steam is currently running. Athena Patch needs Steam closed to configure {title}'s required Steam Launch Options ({missingTokens}) — if Steam stays open, it will overwrite those settings when it exits.\n\nQuit Steam completely (⌘Q in Steam) and click Retry, or apply the patch files now and finish Steam setup afterward.",
+  "app.steamDialog.messageSteamWrite": "Steam is currently running and locks its configuration files. Quit Steam completely (⌘Q in Steam), then click Retry so Athena Patch can update {title}'s Steam settings.",
+  "app.steamDialog.retryAfterQuit": "I've Quit Steam — Retry",
+  "app.steamDialog.applyFilesOnly": "Apply Patch Files Only",
+
   "app.sidebar.brandTitle": "Athena Patch",
   "app.sidebar.versionBadge": "v{version}",
   "app.sidebar.libraryHeader": "Library ({count})",

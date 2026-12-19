@@ -12,6 +12,7 @@ enum DevScenario: String, CaseIterable, Identifiable, Sendable {
     case msfsCleanNoAddons = "msfs-clean-no-addons"
     case msfsUnpatchedFresh = "msfs-unpatched-fresh"
     case msfsNeedsSetup = "msfs-needs-setup"
+    case msfsSteamOpen = "msfs-steam-open"
     case msfsAddonsExternalATC = "msfs-addons-external-atc"
     case msfsLiveFlight = "msfs-live-flight"
     case notProtonMissing = "notproton-missing"
@@ -26,6 +27,8 @@ enum DevScenario: String, CaseIterable, Identifiable, Sendable {
             return "MSFS Fresh Install · Unpatched"
         case .msfsNeedsSetup:
             return "MSFS Patched · Needs Finish Setup"
+        case .msfsSteamOpen:
+            return "MSFS Patched · Steam Open (Launch Options Missing)"
         case .msfsAddonsExternalATC:
             return "MSFS Patched · All Add-ons + External ATC"
         case .msfsLiveFlight:
@@ -43,6 +46,8 @@ enum DevScenario: String, CaseIterable, Identifiable, Sendable {
             return "NotProton ready; MSFS installed in Steam, unpatched, never launched yet."
         case .msfsNeedsSetup:
             return "MSFS patched, but Steam compat tool mismatched and Launch Options missing."
+        case .msfsSteamOpen:
+            return "MSFS patched with missing Launch Options while Steam is simulated as running."
         case .msfsAddonsExternalATC:
             return "MSFS healthy with FSLTL, BeyondATC, vPilot, SimConnect, and External ATC Mode ON."
         case .msfsLiveFlight:
@@ -211,6 +216,8 @@ enum DevScenarioBuilder {
             compatToolName
         case .msfsNeedsSetup:
             "proton_experimental"
+        case .msfsSteamOpen:
+            compatToolName
         case .msfsUnpatchedFresh, .notProtonMissing:
             nil
         }
@@ -220,7 +227,7 @@ enum DevScenarioBuilder {
         case .msfsCleanNoAddons, .msfsAddonsExternalATC, .msfsLiveFlight:
             msfsManifest.map { SteamConfigManager.minimalLaunchOptions(for: $0, useAthenaHook: true) }
                 ?? "NOTPROTON_ATHENA_ENGINE=1 %command%"
-        case .msfsUnpatchedFresh, .msfsNeedsSetup, .notProtonMissing:
+        case .msfsUnpatchedFresh, .msfsNeedsSetup, .msfsSteamOpen, .notProtonMissing:
             ""
         }
         try writeLocalConfigVDF(
@@ -230,7 +237,7 @@ enum DevScenarioBuilder {
 
         // 4. Patched MSFS runner stack + .env profile
         let isPatched: Bool = switch scenario {
-        case .msfsCleanNoAddons, .msfsNeedsSetup, .msfsAddonsExternalATC, .msfsLiveFlight:
+        case .msfsCleanNoAddons, .msfsNeedsSetup, .msfsSteamOpen, .msfsAddonsExternalATC, .msfsLiveFlight:
             true
         case .msfsUnpatchedFresh, .notProtonMissing:
             false
@@ -290,7 +297,7 @@ enum DevScenarioBuilder {
 
         // 5. UserCfg.opt (omitted in fresh unpatched / NotProton missing scenarios)
         switch scenario {
-        case .msfsCleanNoAddons, .msfsNeedsSetup:
+        case .msfsCleanNoAddons, .msfsNeedsSetup, .msfsSteamOpen:
             try writeUserCfg(at: msfsAppData.appendingPathComponent("UserCfg.opt"), aiTrafficEnabled: true)
         case .msfsAddonsExternalATC, .msfsLiveFlight:
             try writeUserCfg(at: msfsAppData.appendingPathComponent("UserCfg.opt"), aiTrafficEnabled: false)
@@ -438,10 +445,11 @@ enum DevScenarioBuilder {
             repoRootPath: locations.root.path
         )
 
+        let simulatedSteamRunning = (scenario == .msfsSteamOpen)
         return AthenaServices(
             locations: locations,
             engine: engine,
-            steamConfig: SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { false }),
+            steamConfig: SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { simulatedSteamRunning }),
             hookManager: hookManager,
             payloadRepository: payloadRepository,
             updateAgent: UpdateAgentManager(home: sandboxHome, runner: noOpRunner),

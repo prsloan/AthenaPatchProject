@@ -320,6 +320,15 @@ public struct AthenaHookManager: Sendable {
         pluginsDirectory.appendingPathComponent(Self.prelaunchScriptFileName(for: appId))
     }
 
+    /// Whether the per-game NotProton plugin descriptor (`athena-<appId>.conf`) and prelaunch
+    /// auto-heal script (`athena-prelaunch-<appId>.sh`) are present on disk for a `.runnerStack` title.
+    /// Returns `true` for non-`.runnerStack` titles or titles without a Steam AppID.
+    public func hasGameProfilePluginConf(for manifest: GameManifest) -> Bool {
+        guard let appId = manifest.steamAppId, manifest.strategy == .runnerStack else { return true }
+        return fs.fileExists(at: installedProfileConfURL(for: appId))
+            && fs.fileExists(at: installedPrelaunchScriptURL(for: appId))
+    }
+
     /// Generates the executable NotProton `prelaunch` script that auto-heals a `.runnerStack` title's
     /// per-game runner clone after a NotProton update or compatibility-tool refresh wipes `runner/`.
     /// Performs an all-or-nothing read-only preflight before modifying any file: verifies the active

@@ -38,6 +38,18 @@ extension Copy {
             public static let failedTitle = CopyText(key: "app.updateDialog.failedTitle", english: "Update Check Failed")
         }
 
+        public enum steamDialog {
+            public static let title = CopyText(key: "app.steamDialog.title", english: "Quit Steam Before Continuing")
+            public static func messageApply(title: String, missingTokens: String) -> CopyText {
+                CopyText(key: "app.steamDialog.messageApply", english: "Steam is currently running. Athena Patch needs Steam closed to configure {title}'s required Steam Launch Options ({missingTokens}) — if Steam stays open, it will overwrite those settings when it exits.\n\nQuit Steam completely (⌘Q in Steam) and click Retry, or apply the patch files now and finish Steam setup afterward.", args: ["title": title, "missingTokens": missingTokens])
+            }
+            public static func messageSteamWrite(title: String) -> CopyText {
+                CopyText(key: "app.steamDialog.messageSteamWrite", english: "Steam is currently running and locks its configuration files. Quit Steam completely (⌘Q in Steam), then click Retry so Athena Patch can update {title}'s Steam settings.", args: ["title": title])
+            }
+            public static let retryAfterQuit = CopyText(key: "app.steamDialog.retryAfterQuit", english: "I've Quit Steam — Retry")
+            public static let applyFilesOnly = CopyText(key: "app.steamDialog.applyFilesOnly", english: "Apply Patch Files Only")
+        }
+
         public enum sidebar {
             public static let brandTitle = CopyText(key: "app.sidebar.brandTitle", english: "Athena Patch")
             public static func versionBadge(version: String) -> CopyText {

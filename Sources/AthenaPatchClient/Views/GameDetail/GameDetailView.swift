@@ -43,6 +43,10 @@ struct GameDetailView: View {
         let snapshot = viewModel.detailSnapshot(for: entry)
         let collapseSetup = (detailExtension?.prefersCollapsedSetupWhenHealthy == true)
             && isSetupHealthy(snapshot: snapshot)
+        let launchOptionsMissing: Bool = {
+            if case .missingTokens = snapshot.launchOptionsReport?.status { return true }
+            return false
+        }()
 
         ScrollViewReader { scrollProxy in
             ScrollView {
@@ -57,6 +61,9 @@ struct GameDetailView: View {
                     if collapseSetup {
                         HealthySetupDisclosureCard(entry: entry, snapshot: snapshot, viewModel: viewModel)
                     } else {
+                        if launchOptionsMissing, let launchLine = viewModel.minimalLaunchOptions(for: entry) {
+                            MinimalLaunchOptionsCard(entry: entry, launchLine: launchLine, viewModel: viewModel)
+                        }
                         if entry.manifest.recommendedCompatTool != nil {
                             CompatToolCard(entry: entry, viewModel: viewModel)
                         }
@@ -74,7 +81,7 @@ struct GameDetailView: View {
 
                     ProfileEditorCard(entry: entry, detailExtension: detailExtension, viewModel: viewModel)
 
-                    if !collapseSetup, let launchLine = viewModel.minimalLaunchOptions(for: entry) {
+                    if !collapseSetup, !launchOptionsMissing, let launchLine = viewModel.minimalLaunchOptions(for: entry) {
                         MinimalLaunchOptionsCard(entry: entry, launchLine: launchLine, viewModel: viewModel)
                     }
 

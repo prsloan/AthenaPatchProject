@@ -62,6 +62,9 @@ struct CompatToolCard: View {
                 Text(copy(Copy.gamedetail.compatTool.mismatchReason(reason: reason)))
                     .font(.caption)
                     .foregroundStyle(AthenaTheme.muted)
+                if viewModel.isSteamRunning {
+                    WarningBanner(text: copy(Copy.gamedetail.setup.steamOpenCardWarning))
+                }
             }
             .athenaCard()
 
@@ -115,6 +118,9 @@ struct LaunchOptionsMigrationCard: View {
             )))
                 .font(.caption)
                 .foregroundStyle(AthenaTheme.muted)
+            if viewModel.isSteamRunning {
+                WarningBanner(text: copy(Copy.gamedetail.setup.steamOpenCardWarning))
+            }
         }
         .athenaCard(elevated: true)
     }
@@ -159,6 +165,9 @@ struct MinimalLaunchOptionsCard: View {
             Text(caption(for: status))
                 .font(.caption)
                 .foregroundStyle(AthenaTheme.muted)
+            if case .missingTokens = status, viewModel.isSteamRunning {
+                WarningBanner(text: copy(Copy.gamedetail.setup.steamOpenCardWarning))
+            }
             Text(launchLine)
                 .font(.caption.monospaced())
                 .textSelection(.enabled)

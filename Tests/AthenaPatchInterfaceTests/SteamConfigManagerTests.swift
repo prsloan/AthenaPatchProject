@@ -570,4 +570,67 @@ final class SteamConfigManagerTests: XCTestCase {
         try FileManager.default.removeItem(at: compatDir.appendingPathComponent("notproton-fex-41428"))
         XCTAssertEqual(mgr.resolveRecommendedTool(for: rec), "notproton-fex-41303")
     }
+
+    func testMultiAccountLocalConfigPrefersMostRecentAccount() throws {
+        // Account 1111111 sorts alphabetically before 2222222, but 2222222 is MostRecent in loginusers.vdf.
+        let olderVDF = steamRoot.appendingPathComponent("userdata/1111111/config/localconfig.vdf")
+        let recentVDF = steamRoot.appendingPathComponent("userdata/2222222/config/localconfig.vdf")
+        try FileManager.default.createDirectory(at: olderVDF.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: recentVDF.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        func makeVDF(launchOptions: String) -> String {
+            """
+            "UserLocalConfigStore"
+            {
+            \t"Software"
+            \t{
+            \t\t"Valve"
+            \t\t{
+            \t\t\t"Steam"
+            \t\t\t{
+            \t\t\t\t"apps"
+            \t\t\t\t{
+            \t\t\t\t\t"\(Self.demoAppId)"
+            \t\t\t\t\t{
+            \t\t\t\t\t\t"LaunchOptions"\t\t"\(launchOptions)"
+            \t\t\t\t\t}
+            \t\t\t\t}
+            \t\t\t}
+            \t\t}
+            \t}
+            }
+            """
+        }
+        try makeVDF(launchOptions: "WINEMSYNC=1 NOTPROTON_ATHENA_ENGINE=1 %command%").write(to: olderVDF, atomically: true, encoding: .utf8)
+        try makeVDF(launchOptions: "").write(to: recentVDF, atomically: true, encoding: .utf8)
+
+        // SteamID64 = 76561197960265728 + accountId (low 32 bits == 2222222)
+        let recentSteamId64: UInt64 = 76561197960265728 + 2222222
+        let loginUsers = """
+        "users"
+        {
+        \t"76561197961376839"
+        \t{
+        \t\t"MostRecent"\t\t"0"
+        \t}
+        \t"\(recentSteamId64)"
+        \t{
+        \t\t"MostRecent"\t\t"1"
+        \t}
+        }
+        """
+        let loginUsersURL = steamRoot.appendingPathComponent("config/loginusers.vdf")
+        try FileManager.default.createDirectory(at: loginUsersURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try loginUsers.write(to: loginUsersURL, atomically: true, encoding: .utf8)
+
+        let mgr = SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { false })
+        let report = mgr.launchOptionsReport(for: aot3Manifest(), useAthenaHook: true, legacyHookInstalled: false)
+        guard case .missingTokens = report.status else {
+            return XCTFail("Expected missingTokens on most-recent account 2222222, got \(report.status)")
+        }
+
+        _ = try mgr.applyMinimalLaunchOptions(Self.minimalDemoLine, for: Self.demoAppId, legacyHookInstalled: false)
+        let updatedRecent = try String(contentsOf: recentVDF, encoding: .utf8)
+        XCTAssertTrue(updatedRecent.contains("NOTPROTON_ATHENA_ENGINE=1"), updatedRecent)
+    }
 }

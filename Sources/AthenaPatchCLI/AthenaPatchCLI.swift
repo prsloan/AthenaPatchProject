@@ -103,6 +103,10 @@ struct AthenaPatchCLI {
                             print("[\(statusText)] \(entry.manifest.title) (\(entry.manifest.id), appId=\(appIdStr), tier=\(entry.manifest.supportTier.rawValue)) — \(profileTag)")
                             if let dir = entry.installation?.installDirectory {
                                 print("    path: \(dir.path)")
+                                let issues = services.setupIssues(for: entry)
+                                for issue in issues {
+                                    print("    setup needed: \(describeSetupIssue(issue))")
+                                }
                             } else if let store = entry.manifest.steamWebStoreURL {
                                 print("    store: \(store.absoluteString)")
                             }
@@ -372,6 +376,19 @@ struct AthenaPatchCLI {
         let data = try encoder.encode(value)
         if let text = String(data: data, encoding: .utf8) {
             print(text)
+        }
+    }
+
+    private static func describeSetupIssue(_ issue: GameSetupIssue) -> String {
+        switch issue {
+        case .notProtonNotReady(let reason):
+            return "NotProton not ready — \(reason)"
+        case .hookNotInstalled:
+            return "Athena runtime hook not installed (run `\(AthenaIdentity.cliName) install-hook`)"
+        case .gamePluginConfMissing(let fileName):
+            return "Missing NotProton plugin descriptor '\(fileName)' (re-run `\(AthenaIdentity.cliName) apply`)"
+        case .launchOptionsMissing(let missingTokens, let minimalLine):
+            return "Steam Launch Options missing \(missingTokens.joined(separator: " ")) — set to: \(minimalLine)"
         }
     }
 

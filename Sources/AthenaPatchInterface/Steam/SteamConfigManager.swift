@@ -650,10 +650,20 @@ public struct SteamConfigManager: Sendable {
               let users = try? fs.contentsOfDirectory(at: userData) else {
             return []
         }
-        return users
+        let sorted = users
             .map { $0.appendingPathComponent("config/localconfig.vdf") }
             .filter { fs.fileExists(at: $0) }
             .sorted { $0.path < $1.path }
+        guard sorted.count > 1, let recentId = mostRecentAccountId() else {
+            return sorted
+        }
+        // Prefer the signed-in / most-recent Steam account when multiple userdata profiles exist.
+        return sorted.sorted { lhs, rhs in
+            let lhsIsRecent = lhs.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == recentId
+            let rhsIsRecent = rhs.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == recentId
+            if lhsIsRecent != rhsIsRecent { return lhsIsRecent }
+            return lhs.path < rhs.path
+        }
     }
 
     private func readText(at url: URL) -> String? {

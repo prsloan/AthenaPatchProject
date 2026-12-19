@@ -195,6 +195,35 @@ private struct RootContentView: View {
         } message: {
             Text(updateDialogMessage)
         }
+        .alert(
+            copy(Copy.app.steamDialog.title),
+            isPresented: Binding(
+                get: { viewModel.steamRunningPrompt != nil },
+                set: { if !$0 { viewModel.steamRunningPrompt = nil } }
+            ),
+            presenting: viewModel.steamRunningPrompt
+        ) { prompt in
+            Button(copy(Copy.app.steamDialog.retryAfterQuit)) {
+                Task { await viewModel.retrySteamBlockedAction() }
+            }
+            if prompt.allowsPatchFilesOnly {
+                Button(copy(Copy.app.steamDialog.applyFilesOnly)) {
+                    Task { await viewModel.proceedPatchFilesOnlyForSteamBlockedAction() }
+                }
+            }
+            Button(copy(Copy.common.action.cancel), role: .cancel) {
+                viewModel.steamRunningPrompt = nil
+            }
+        } message: { prompt in
+            if let tokens = prompt.missingLaunchTokens {
+                Text(copy(Copy.app.steamDialog.messageApply(
+                    title: prompt.gameTitle,
+                    missingTokens: tokens.joined(separator: " ")
+                )))
+            } else {
+                Text(copy(Copy.app.steamDialog.messageSteamWrite(title: prompt.gameTitle)))
+            }
+        }
     }
 
     #if DEBUG
