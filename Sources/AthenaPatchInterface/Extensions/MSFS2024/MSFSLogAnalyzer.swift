@@ -190,8 +190,10 @@ public struct AsoboCrashDiagnoser: CrashDiagnosing {
         #"page fault on read access to (0x)?0*28 at address (0x)?[0-9a-f]*7bb9\b"#
         + #"|\bdxgi(\.dll)? ?\(?\+0x[0-9a-f]*7bb9\b"#
 
-    /// The game asking for Shader Model 6.7 and being offered 6.2, on one line of lowercased text.
-    private static let stockShaderModelPattern = #"sha(der|red) model 6\.7[^\n]*\b6\.2\b"#
+    /// The game asking for Shader Model 6.7 and being offered 6.2, on one line or a two-line
+    /// Windows dialog ("Shader Model 6.7 ...!\nMaximum Shader Model supported is 6.2").
+    private static let stockShaderModelPattern =
+        #"sha(der|red) model 6\.7[^\n]*(?:\r?\n[^\n]*maximum sha(?:der|red) model[^\n]*)?\b6\.2\b"#
 
     public func diagnose(_ content: String) -> CrashDiagnosis {
         var details: [String: String] = [:]

@@ -494,6 +494,16 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertTrue(smDiag?.headline.contains("Shader Model 6.2") ?? false)
         XCTAssertTrue(smDiag?.headline.contains("NOTPROTON_ATHENA_2537590=1") ?? false)
 
+        let smTwoLineDiag = engine.diagnose(
+            fileName: "FlightSimulator2024.log",
+            content: """
+            Shader Model 6.7 is not supported by this device!
+            Maximum Shader Model supported is 6.2
+            """
+        )
+        XCTAssertEqual(smTwoLineDiag?.engineName, "Asobo")
+        XCTAssertTrue(smTwoLineDiag?.headline.contains("Shader Model 6.2") ?? false)
+
         let backtraceDiag = engine.diagnose(
             fileName: "FlightSimulator2024.log",
             content: "=>0 0x00006ffffa167bb9 in dxgi (+0x7bb9) (0x000000000011f6a0)"
