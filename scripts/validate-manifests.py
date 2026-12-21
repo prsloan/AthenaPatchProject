@@ -134,6 +134,9 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
         if not isinstance(runner_stack, dict):
             errors.append(f"{path.name}: runnerStack must be an object or null")
         else:
+            d3dm_env = runner_stack.get("d3dMetalEnv")
+            if d3dm_env is not None:
+                validate_env_map(path, "runnerStack.d3dMetalEnv", d3dm_env, errors)
             variants = runner_stack.get("runnerVariants")
             if variants is not None:
                 if not isinstance(variants, list):

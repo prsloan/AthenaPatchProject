@@ -38,6 +38,8 @@ final class MSFS2024DetailViewModel {
     /// Incrementing navigation request targeting a specific section inside `MSFSATCPanelCard`.
     private(set) var addOnSectionRequest: (id: Int, section: MSFSAddOnSection)?
     var vPilotProgress: String? = nil
+    /// Whether a graphics backend switch is currently in flight.
+    private(set) var isSwitchingBackend = false
     /// The latest step of a running FSLTL install. `nil` when none is running.
     private(set) var fsltlProgress: String? = nil
     /// Whether an FSLTL install is running. It is tracked here, not through the host's shared busy
@@ -157,6 +159,45 @@ final class MSFS2024DetailViewModel {
             _ = try await runOffMain { [service] in try service.setFlightMode(diagnostic ? .diagnostic : .clean, for: entry) }
             await host?.refreshLibrary()
             return text(diagnostic ? Copy.msfs2024.status.flightMode.diagnostic : Copy.msfs2024.status.flightMode.clean)
+        }
+    }
+
+    func applyGraphicsBackend(_ backend: MSFSGraphicsBackend, for entry: LibraryEntry) async {
+        isSwitchingBackend = true
+        defer { isSwitchingBackend = false }
+        await host?.perform { [self] in
+            _ = try await runOffMain { [service] in try service.setGraphicsBackend(backend, for: entry) }
+            await host?.refreshLibrary()
+            return text(
+                backend == .d3dMetalFX
+                    ? Copy.msfs2024.status.backend.d3dmetal
+                    : Copy.msfs2024.status.backend.vkd3d
+            )
+        }
+    }
+
+    func applyUpscaling(
+        antiAliasing: String,
+        dlssMode: String?,
+        frameGeneration: String,
+        for entry: LibraryEntry
+    ) async {
+        await host?.perform { [self] in
+            let state = try await runOffMain { [service] in
+                try service.setUpscaling(
+                    antiAliasing: antiAliasing,
+                    dlssMode: dlssMode,
+                    frameGeneration: frameGeneration,
+                    for: entry
+                )
+            }
+            updateATC(userCfg: state)
+            await host?.refreshLibrary()
+            let aaSummary = antiAliasing.uppercased() == "DLSS"
+                ? "DLSS \(dlssMode ?? state.dlssMode ?? "QUALITY")"
+                : antiAliasing
+            let fgSummary = frameGeneration.uppercased() == "DLSSG" ? "Frame Gen ON" : "Frame Gen OFF"
+            return text(Copy.msfs2024.status.graphics.upscalingApplied(summary: "\(aaSummary) · \(fgSummary)"))
         }
     }
 

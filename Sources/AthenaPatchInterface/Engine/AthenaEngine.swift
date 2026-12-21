@@ -62,11 +62,30 @@ public struct LibraryEntry: Equatable, Sendable, Identifiable {
 
     public var isOwnedAndInstalled: Bool { installation != nil }
 
+    /// Effective standard `.env` values for the active graphics backend. When a `.runnerStack`
+    /// manifest declares `d3dMetalEnv` and the user has selected `CX_GRAPHICS_BACKEND=d3dmetal`,
+    /// those backend-specific overrides replace the default backend keys so switching backends is
+    /// recognized as up-to-date rather than profile drift.
+    public var expectedProfileValues: [String: String] {
+        var expected = recommendedProfile.profile.values
+        if activeProfile?.values["CX_GRAPHICS_BACKEND"]?.lowercased() == "d3dmetal",
+           let overrides = manifest.runnerStack?.d3dMetalEnv {
+            for (k, v) in overrides {
+                if v.isEmpty {
+                    expected.removeValue(forKey: k)
+                } else {
+                    expected[k] = v
+                }
+            }
+        }
+        return expected
+    }
+
     /// Returns `true` when an `.env` profile exists on disk and differs from the standard
-    /// manifest/hardware defaults (either modified standard keys or extra user-added variables).
+    /// manifest/hardware defaults for the active backend (either modified standard keys or extra user-added variables).
     public var hasCustomProfileOverrides: Bool {
         guard let active = activeProfile else { return false }
-        return active.values != recommendedProfile.profile.values
+        return active.values != expectedProfileValues
     }
 
     /// Computes whether the game is unpatched, fully up to date, has profile drift, or has an update available.
@@ -87,8 +106,9 @@ public struct LibraryEntry: Equatable, Sendable, Identifiable {
             guard let active = activeProfile else {
                 return .profileDrifted(changedKeys: recommendedProfile.profile.values.keys.sorted())
             }
+            let expected = expectedProfileValues
             var diffKeys: [String] = []
-            for (k, expectedVal) in recommendedProfile.profile.values {
+            for (k, expectedVal) in expected {
                 if active.values[k] != expectedVal {
                     diffKeys.append(k)
                 }
@@ -178,10 +198,24 @@ public final class AthenaEngine: Sendable {
 
         let existing = try profileStore.loadProfile(for: appId)
         if !resetProfileToDefaults, let existing {
+            // Compute expected defaults for the user's currently selected backend so patching
+            // never re-introduces keys belonging only to the other backend (e.g. DXVK_RELAX_FEATURES
+            // when the user chose D3DMetal 4 + MetalFX).
+            var expectedValues = standard.values
+            if existing.values["CX_GRAPHICS_BACKEND"]?.lowercased() == "d3dmetal",
+               let overrides = entry.manifest.runnerStack?.d3dMetalEnv {
+                for (k, v) in overrides {
+                    if v.isEmpty {
+                        expectedValues.removeValue(forKey: k)
+                    } else {
+                        expectedValues[k] = v
+                    }
+                }
+            }
             // Preserve all existing user keys/values while filling in any new manifest defaults.
             var merged = existing.values
             var addedDefaults = 0
-            for (k, v) in standard.values where merged[k] == nil {
+            for (k, v) in expectedValues where merged[k] == nil {
                 merged[k] = v
                 addedDefaults += 1
             }

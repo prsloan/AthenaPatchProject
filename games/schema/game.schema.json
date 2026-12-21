@@ -101,6 +101,10 @@
         "moltenVKCacheFormat": { "type": ["string", "null"] },
         "moltenVKCacheSubpath": { "type": ["string", "null"] },
         "runningProcessPattern": { "type": ["string", "null"] },
+        "d3dMetalEnv": {
+          "type": ["object", "null"],
+          "additionalProperties": { "type": "string" }
+        },
         "runnerVariants": {
           "type": ["array", "null"],
           "items": {

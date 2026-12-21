@@ -82,8 +82,13 @@ struct MSFSGraphicsPresetCard: View {
                         if let aa = state.antiAliasing {
                             infoTag(label: copy(Copy.msfs2024.graphicsPresets.tag.aa), value: aa)
                         }
-                        if let fsr = state.fsrMode {
+                        if let dlss = state.dlssMode, state.antiAliasing?.uppercased() == "DLSS" {
+                            infoTag(label: copy(Copy.msfs2024.graphicsPresets.tag.dlss), value: dlss)
+                        } else if let fsr = state.fsrMode {
                             infoTag(label: copy(Copy.msfs2024.graphicsPresets.tag.fsr), value: fsr)
+                        }
+                        if let fg = state.frameGeneration {
+                            infoTag(label: copy(Copy.msfs2024.graphicsPresets.tag.frameGen), value: fg)
                         }
                         if let lod = state.terrainLoD {
                             infoTag(label: copy(Copy.msfs2024.graphicsPresets.tag.terrainLoD), value: String(format: "%.2f", lod))
@@ -154,6 +159,127 @@ struct MSFSGraphicsPresetCard: View {
                         }
                     }
 
+                    Divider().overlay(AthenaTheme.border)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        let activeBackend = MSFSGraphicsBackend.current(
+                            in: entry.activeProfile ?? entry.recommendedProfile.profile
+                        )
+                        let canSwitchToD3DMetal = viewModel.runnerStack?.supportsArm64D3DMetal == true
+
+                        Text(copy(Copy.msfs2024.graphicsPresets.upscaling.title))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Text(copy(Copy.msfs2024.graphicsPresets.upscaling.subtitle))
+                            .font(.caption2)
+                            .foregroundStyle(AthenaTheme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        if activeBackend != .d3dMetalFX {
+                            HStack(alignment: .center, spacing: 10) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(AthenaTheme.amber)
+                                Text(copy(Copy.msfs2024.graphicsPresets.upscaling.backendWarning))
+                                    .font(.caption)
+                                    .foregroundStyle(.white)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                if canSwitchToD3DMetal {
+                                    Button {
+                                        Task { await viewModel.applyGraphicsBackend(.d3dMetalFX, for: entry) }
+                                    } label: {
+                                        Text(copy(Copy.msfs2024.graphicsPresets.upscaling.switchBackendButton))
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(AthenaTheme.gold)
+                                    .foregroundStyle(.black)
+                                    .controlSize(.small)
+                                    .disabled(viewModel.isBusy)
+                                }
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(AthenaTheme.amber.opacity(0.14))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(AthenaTheme.amber.opacity(0.45), lineWidth: 1)
+                            )
+                        }
+
+                        let currentFG = state.isDLSSFrameGenEnabled ? "DLSSG" : "NONE"
+                        let isDLSS = state.antiAliasing?.uppercased() == "DLSS"
+                        let dlssUpper = state.dlssMode?.uppercased()
+                        HStack(spacing: 8) {
+                            upscalingButton(
+                                title: copy(Copy.msfs2024.graphicsPresets.upscaling.dlssQuality),
+                                isActive: isDLSS && dlssUpper == "QUALITY"
+                            ) {
+                                Task {
+                                    await viewModel.applyUpscaling(
+                                        antiAliasing: "DLSS",
+                                        dlssMode: "QUALITY",
+                                        frameGeneration: currentFG,
+                                        for: entry
+                                    )
+                                }
+                            }
+                            upscalingButton(
+                                title: copy(Copy.msfs2024.graphicsPresets.upscaling.dlaa),
+                                isActive: isDLSS && dlssUpper == "DLAA"
+                            ) {
+                                Task {
+                                    await viewModel.applyUpscaling(
+                                        antiAliasing: "DLSS",
+                                        dlssMode: "DLAA",
+                                        frameGeneration: currentFG,
+                                        for: entry
+                                    )
+                                }
+                            }
+                            upscalingButton(
+                                title: copy(Copy.msfs2024.graphicsPresets.upscaling.taa),
+                                isActive: state.antiAliasing?.uppercased() == "TAA"
+                            ) {
+                                Task {
+                                    await viewModel.applyUpscaling(
+                                        antiAliasing: "TAA",
+                                        dlssMode: nil,
+                                        frameGeneration: currentFG,
+                                        for: entry
+                                    )
+                                }
+                            }
+                            Spacer()
+                            Toggle(
+                                copy(Copy.msfs2024.graphicsPresets.upscaling.frameGenToggle),
+                                isOn: Binding(
+                                    get: { state.isDLSSFrameGenEnabled },
+                                    set: { enabled in
+                                        let aa = state.antiAliasing ?? "DLSS"
+                                        let mode = aa.uppercased() == "DLSS" ? (state.dlssMode ?? "QUALITY") : nil
+                                        Task {
+                                            await viewModel.applyUpscaling(
+                                                antiAliasing: aa,
+                                                dlssMode: mode,
+                                                frameGeneration: enabled ? "DLSSG" : "NONE",
+                                                for: entry
+                                            )
+                                        }
+                                    }
+                                )
+                            )
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white)
+                            .disabled(viewModel.isBusy)
+                        }
+                    }
+
                     if state.hasBackup {
                         HStack {
                             Label(copy(Copy.msfs2024.graphicsPresets.backupPreserved), systemImage: "checkmark.shield.fill")
@@ -174,6 +300,22 @@ struct MSFSGraphicsPresetCard: View {
             }
         }
         .athenaCard()
+    }
+
+    private func upscalingButton(title: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(isActive ? .black : .white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isActive ? AthenaTheme.gold : AthenaTheme.surfaceElevated)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(viewModel.isBusy)
     }
 
     private func infoTag(label: String, value: String) -> some View {

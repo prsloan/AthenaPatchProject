@@ -427,7 +427,10 @@ final class AthenaClientViewModel: GameExtensionHost {
         if let selectedEntry {
             await loadDetailSnapshot(for: selectedEntry)
         }
-        await refreshAllInstalledSnapshots(excluding: selectedEntry?.id)
+        let excludedId = selectedEntry?.id
+        Task { [weak self] in
+            await self?.refreshAllInstalledSnapshots(excluding: excludedId)
+        }
     }
 
     private func refreshAllInstalledSnapshots(excluding excludedId: String? = nil) async {

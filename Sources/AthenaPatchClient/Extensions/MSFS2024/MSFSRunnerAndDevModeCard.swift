@@ -29,6 +29,8 @@ struct MSFSRunnerAndDevModeCard: View {
         let appId = entry.manifest.steamAppId ?? MSFS2024.steamAppId
         let env = entry.activeProfile?.values ?? [:]
         let diagActive = entry.activeProfile.map(MSFSFlightMode.current(in:)) == .diagnostic
+        let activeBackend = MSFSGraphicsBackend.current(in: entry.activeProfile ?? entry.recommendedProfile.profile)
+        let d3dMetalUnsupportedByRunner = isLoaded && inspection.runnerCloneExists && !inspection.supportsArm64D3DMetal
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -61,7 +63,8 @@ struct MSFSRunnerAndDevModeCard: View {
                     tint: runnerPillTint
                 )
 
-                let aarch64Mat = inspection.materializedDirectories["lib/aarch64"] ?? false
+                let aarch64Mat = !inspection.materializedDirectories.isEmpty
+                    && inspection.materializedDirectories.values.allSatisfy { $0 }
                 AthenaStatusPill(
                     title: copy(Copy.msfs2024.runnerDiagnostics.pill.aarch64Title),
                     value: copy(aarch64Mat ? Copy.msfs2024.runnerDiagnostics.pill.aarch64Isolated : Copy.msfs2024.runnerDiagnostics.pill.aarch64AutoClone),
@@ -100,6 +103,46 @@ struct MSFSRunnerAndDevModeCard: View {
                         supported: supported
                     ))
                 )
+            }
+
+            Divider().overlay(AthenaTheme.border)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Text(copy(Copy.msfs2024.runnerDiagnostics.backend.title))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                    if viewModel.isSwitchingBackend {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Spacer()
+                    backendButton(
+                        title: copy(Copy.msfs2024.runnerDiagnostics.backend.vkd3d),
+                        backend: .vkd3dMoltenVK,
+                        isActive: activeBackend == .vkd3dMoltenVK,
+                        disabled: viewModel.isBusy
+                    )
+                    backendButton(
+                        title: copy(Copy.msfs2024.runnerDiagnostics.backend.d3dmetal),
+                        backend: .d3dMetalFX,
+                        isActive: activeBackend == .d3dMetalFX,
+                        disabled: viewModel.isBusy || d3dMetalUnsupportedByRunner
+                    )
+                }
+
+                Text(copy(Copy.msfs2024.runnerDiagnostics.backend.d3dmetalHint))
+                    .font(.caption2)
+                    .foregroundStyle(AthenaTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if d3dMetalUnsupportedByRunner {
+                    WarningBanner(
+                        text: copy(Copy.msfs2024.runnerDiagnostics.backend.warningUnsupportedRunner(
+                            active: inspection.activeRunnerName ?? "unknown"
+                        ))
+                    )
+                }
             }
 
             if devModeEnabled {
@@ -162,6 +205,30 @@ struct MSFSRunnerAndDevModeCard: View {
             }
         }
         .athenaCard()
+    }
+
+    private func backendButton(
+        title: String,
+        backend: MSFSGraphicsBackend,
+        isActive: Bool,
+        disabled: Bool
+    ) -> some View {
+        Button {
+            Task { await viewModel.applyGraphicsBackend(backend, for: entry) }
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(isActive ? .black : .white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isActive ? AthenaTheme.gold : AthenaTheme.surfaceElevated)
+                )
+        }
+        .buttonStyle(.plain)
+        .opacity(disabled && !isActive ? 0.45 : 1.0)
+        .disabled(disabled)
     }
 
     private func devToggle(

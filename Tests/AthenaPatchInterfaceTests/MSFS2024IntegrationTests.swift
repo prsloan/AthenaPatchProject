@@ -1574,4 +1574,104 @@ final class MSFS2024IntegrationTests: XCTestCase {
         let linkType = try fm.attributesOfItem(atPath: runnerDir.appendingPathComponent("lib/aarch64").path)[.type] as? FileAttributeType
         XCTAssertEqual(linkType, .typeSymbolicLink)
     }
+
+    func testMaterializesSymlinkedAarch64WindowsDirOnInstallAndPrelaunchHeal() async throws {
+        let fm = FileManager.default
+        let appId: UInt32 = 2537590
+        let fakeHome = tempRoot.appendingPathComponent("home-np132", isDirectory: true)
+        let launchersDir = fakeHome.appendingPathComponent("Library/Application Support/notproton/launchers", isDirectory: true)
+        let pluginsDir = fakeHome.appendingPathComponent("Library/Application Support/notproton/plugins", isDirectory: true)
+        let notProtonDir = fakeHome.appendingPathComponent("Library/Application Support/notproton", isDirectory: true)
+        let cx41428 = fakeHome.appendingPathComponent("Library/Application Support/notproton/runners/crossover-27.0.0.41428-fex/CrossOver", isDirectory: true)
+
+        try fm.createDirectory(at: cx41428.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cx41428.appendingPathComponent("lib/aarch64"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cx41428.appendingPathComponent("lib/wine/aarch64-windows"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: cx41428.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+        try Data("host".utf8).write(to: notProtonDir.appendingPathComponent("plugin-host.dylib"))
+        try Data("1.3.2\n".utf8).write(to: notProtonDir.appendingPathComponent("dylib.version"))
+
+        let stockXta = Data("stock-xtajit64-1.3.2".utf8)
+        let stockMvk = Data("stock-mvk-1.3.2".utf8)
+        try stockXta.write(to: cx41428.appendingPathComponent("lib/wine/aarch64-windows/xtajit64.dll"))
+        try stockMvk.write(to: cx41428.appendingPathComponent("lib/aarch64/libMoltenVK.dylib"))
+
+        let runnerDir = launchersDir.appendingPathComponent("\(appId)/runner", isDirectory: true)
+        func simulateNotProton132Clone() throws {
+            if fm.fileExists(atPath: runnerDir.path) { try fm.removeItem(at: runnerDir) }
+            try fm.createDirectory(at: runnerDir.appendingPathComponent("lib/wine/aarch64-unix"), withIntermediateDirectories: true)
+            try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("bin"), withDestinationURL: cx41428.appendingPathComponent("bin"))
+            try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("lib/aarch64"), withDestinationURL: cx41428.appendingPathComponent("lib/aarch64"))
+            // NotProton 1.3.2 symlinks lib/wine/aarch64-windows directly to the shared runner.
+            try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("lib/wine/aarch64-windows"), withDestinationURL: cx41428.appendingPathComponent("lib/wine/aarch64-windows"))
+        }
+        try simulateNotProton132Clone()
+
+        let patchedXta = Data("patched-xtajit64-keepafp".utf8)
+        let patchedMvk = Data("patched-mvk-b32".utf8)
+        let runtimeDir = tempRoot.appendingPathComponent("runtime-np132", isDirectory: true)
+        try fm.createDirectory(at: runtimeDir.appendingPathComponent("msfs2024"), withIntermediateDirectories: true)
+        try patchedXta.write(to: runtimeDir.appendingPathComponent("msfs2024/xtajit64.dll"))
+        try patchedMvk.write(to: runtimeDir.appendingPathComponent("msfs2024/libMoltenVK.dylib"))
+
+        let prefixDir = tempRoot.appendingPathComponent("pfx-np132", isDirectory: true)
+        try fm.createDirectory(at: prefixDir.appendingPathComponent("drive_c/windows/system32"), withIntermediateDirectories: true)
+
+        let manifest = GameManifest(
+            id: "msfs-2024",
+            title: "Microsoft Flight Simulator 2024",
+            steamAppId: appId,
+            executable: "FlightSimulator2024.exe",
+            supportTier: .playable,
+            graphicsBackend: "D3DMetal 4 + MetalFX",
+            summary: "test",
+            strategy: .runnerStack,
+            payloads: [
+                FilePayload(source: "msfs2024/xtajit64.dll", destination: "lib/wine/aarch64-windows/xtajit64.dll", targetScope: .notProtonRunner, sha256: sha256(patchedXta)),
+                FilePayload(source: "msfs2024/libMoltenVK.dylib", destination: "lib/aarch64/libMoltenVK.dylib", targetScope: .notProtonRunner, sha256: sha256(patchedMvk)),
+            ],
+            runnerStack: RunnerStackConfig(
+                materializePaths: ["lib/aarch64", "lib/wine/aarch64-windows", "lib/wine/aarch64-unix"],
+                moltenVKCacheFormat: "hb5",
+                moltenVKCacheSubpath: "highball/FlightSimulator2024.exe",
+                runningProcessPattern: "NeverRunningMSFSProcessXYZ"
+            )
+        )
+
+        let install = InstalledGame(
+            steamAppId: appId,
+            name: manifest.title,
+            installDirectory: tempRoot.appendingPathComponent("game-np132", isDirectory: true),
+            compatDataPrefix: prefixDir
+        )
+        let strategy = RunnerStackStrategy(
+            runtimeDirectory: runtimeDir,
+            notProtonLaunchersDirectory: launchersDir,
+            darwinUserCacheDirectory: tempRoot.appendingPathComponent("cache-np132", isDirectory: true),
+            isProcessRunning: { _ in false }
+        )
+
+        // 1. Fresh install materializes BOTH lib/aarch64 and lib/wine/aarch64-windows without mutating shared runner.
+        let res = await strategy.install(manifest: manifest, installation: install)
+        XCTAssertTrue(res.succeeded, res.message)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-windows/xtajit64.dll")), patchedXta)
+        XCTAssertEqual(try Data(contentsOf: cx41428.appendingPathComponent("lib/wine/aarch64-windows/xtajit64.dll")), stockXta)
+
+        // 2. After NotProton 1.3.2 re-clones (re-symlinking lib/wine/aarch64-windows), prelaunch auto-heal succeeds!
+        let hookMgr = AthenaHookManager(runtimeBuildDirectory: runtimeDir, home: fakeHome)
+        try hookMgr.syncGameProfilePluginConf(for: manifest, profile: GameProfile(appId: appId, values: ["CX_GRAPHICS_BACKEND": "d3dmetal"]))
+        try simulateNotProton132Clone()
+
+        let heal = await SystemProcessRunner().run(
+            executable: hookMgr.installedPrelaunchScriptURL(for: appId).path,
+            arguments: ["prelaunch", "FlightSimulator2024.exe"],
+            environment: ["HOME": fakeHome.path, "PATH": "/usr/bin:/bin"]
+        )
+        XCTAssertEqual(heal.exitCode, 0, heal.output)
+        XCTAssertTrue(heal.output.contains("Auto-healed 2537590 runner stack"), heal.output)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/wine/aarch64-windows/xtajit64.dll")), patchedXta)
+        XCTAssertEqual(try Data(contentsOf: runnerDir.appendingPathComponent("lib/aarch64/libMoltenVK.dylib")), patchedMvk)
+        XCTAssertEqual(try Data(contentsOf: cx41428.appendingPathComponent("lib/wine/aarch64-windows/xtajit64.dll")), stockXta)
+    }
 }

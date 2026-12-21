@@ -29,6 +29,26 @@ public enum MSFSFlightMode: String, Codable, Equatable, Sendable, CaseIterable {
     }
 }
 
+/// Which Direct3D 12 graphics translation backend MSFS 2024 runs on.
+public enum MSFSGraphicsBackend: String, Codable, Equatable, Sendable, CaseIterable, Identifiable {
+    /// Patched vkd3d-proton 3.0.1 + MoltenVK 1.4.2 stack (works on CrossOver Preview 41303 & 41428).
+    case vkd3dMoltenVK
+    /// Native ARM64EC D3DMetal 4.0b4 + MetalFX 4 Temporal & Frame Interpolation (requires CrossOver Preview 41428+).
+    case d3dMetalFX
+
+    public var id: String { rawValue }
+
+    /// DLL overrides used when D3DMetal handles D3D12/D3D11/DXGI natively (keeps Steam overlay disabled).
+    public static let d3dMetalOverrides = "gameoverlayrenderer64,gameoverlayrenderer=d"
+    /// Default DLL overrides for the patched vkd3d-proton + DXVK stack.
+    public static let vkd3dDefaultOverrides =
+        "d3d12,d3d12core,dxgi,d3d11,d3d10core=n,b;gameoverlayrenderer64,gameoverlayrenderer=d"
+
+    public static func current(in profile: GameProfile) -> MSFSGraphicsBackend {
+        profile.values["CX_GRAPHICS_BACKEND"]?.lowercased() == "d3dmetal" ? .d3dMetalFX : .vkd3dMoltenVK
+    }
+}
+
 /// What VATSIM Mode changed when it was switched on, so switching it off can undo exactly that.
 ///
 /// Stored as JSON under Application Support so the CLI, the app, and any other tool built on the
@@ -315,7 +335,76 @@ public struct MSFS2024Service: Sendable {
         try userCfg.setSimulatedAirTraffic(enabled: enabled, inPrefix: try prefix(for: entry))
     }
 
-    // MARK: - Flight mode (.env profile)
+    /// Updates MSFS 2024's upscaling (`AntiAliasing`, `DLSSMode`) and `FrameGeneration` (`DLSSG` / `NONE`)
+    /// in `UserCfg.opt` before launching so Frame Generation initializes cleanly on a cold boot.
+    @discardableResult
+    public func setUpscaling(
+        antiAliasing: String,
+        dlssMode: String? = nil,
+        frameGeneration: String,
+        for entry: LibraryEntry
+    ) throws -> MSFSUserCfgState {
+        try userCfg.setUpscaling(
+            antiAliasing: antiAliasing,
+            dlssMode: dlssMode,
+            frameGeneration: frameGeneration,
+            inPrefix: try prefix(for: entry)
+        )
+    }
+
+    // MARK: - Graphics backend & flight mode (.env profile)
+
+    /// The graphics backend of the saved profile, or of the recommended profile when none is saved yet.
+    public func graphicsBackend(for entry: LibraryEntry) -> MSFSGraphicsBackend {
+        MSFSGraphicsBackend.current(in: entry.activeProfile ?? entry.recommendedProfile.profile)
+    }
+
+    /// Switches MSFS 2024 between the patched vkd3d-proton + MoltenVK stack and native D3DMetal 4 + MetalFX 4
+    /// (CrossOver Preview 41428+), updating both `2537590.env` and `athena-2537590.conf`.
+    @discardableResult
+    public func setGraphicsBackend(_ backend: MSFSGraphicsBackend, for entry: LibraryEntry) throws -> GameProfile {
+        guard let appId = entry.manifest.steamAppId else {
+            throw AthenaServicesError.missingSteamAppId(gameId: entry.id)
+        }
+        var profile = try profileStore.loadProfile(for: appId) ?? entry.recommendedProfile.profile
+        switch backend {
+        case .d3dMetalFX:
+            if let overrides = entry.manifest.runnerStack?.d3dMetalEnv, !overrides.isEmpty {
+                for (k, v) in overrides {
+                    if v.isEmpty {
+                        profile.values.removeValue(forKey: k)
+                    } else {
+                        profile.values[k] = v
+                    }
+                }
+            } else {
+                profile.values["CX_GRAPHICS_BACKEND"] = "d3dmetal"
+                profile.values["D3DM_ENABLE_METALFX"] = "1"
+                profile.values["WINEDLLOVERRIDES"] = MSFSGraphicsBackend.d3dMetalOverrides
+                profile.values.removeValue(forKey: "DXVK_RELAX_FEATURES")
+            }
+        case .vkd3dMoltenVK:
+            if let overrides = entry.manifest.runnerStack?.d3dMetalEnv {
+                for key in overrides.keys {
+                    if let defaultVal = entry.recommendedProfile.profile.values[key] ?? entry.manifest.defaultEnv[key] {
+                        profile.values[key] = defaultVal
+                    } else {
+                        profile.values.removeValue(forKey: key)
+                    }
+                }
+            }
+            profile.values["CX_GRAPHICS_BACKEND"] =
+                entry.manifest.defaultEnv["CX_GRAPHICS_BACKEND"] ?? "wined3d"
+            profile.values.removeValue(forKey: "D3DM_ENABLE_METALFX")
+            profile.values["DXVK_RELAX_FEATURES"] =
+                entry.manifest.defaultEnv["DXVK_RELAX_FEATURES"] ?? "1"
+            profile.values["WINEDLLOVERRIDES"] =
+                entry.manifest.defaultEnv["WINEDLLOVERRIDES"] ?? MSFSGraphicsBackend.vkd3dDefaultOverrides
+        }
+        try profileStore.saveProfile(profile, headerComment: nil)
+        try hookManager.syncGameProfilePluginConf(for: entry.manifest, profile: profile)
+        return profile
+    }
 
     /// The flight mode of the saved profile, or of the recommended profile when none is saved yet.
     public func flightMode(for entry: LibraryEntry) -> MSFSFlightMode {

@@ -23,6 +23,8 @@ mkdir -p "$(dirname "$OUT")"
     "${ATHENA_UNIVERSAL_DYLIB_FLAGS[@]}" \
     -std=c17 \
     -install_name "@rpath/$DYLIB_NAME" \
+    -framework Foundation \
+    -framework Metal \
     -o "$OUT" \
     "$SRC/mgf-engine.c" \
     "$SRC/low-allocations/mgf-low-allocations.c" \
@@ -33,6 +35,7 @@ mkdir -p "$(dirname "$OUT")"
     "$SRC/direct-syscall/mgf-direct-syscall.c" \
     "$SRC/once-reentry/mgf-once-reentry.c" \
     "$SRC/enumerator-name/mgf-enumerator-name.c" \
+    "$SRC/msfs-d3dmetal/athena-msfs-d3dmetal.m" \
     "$SRC/mgf-signals.c" \
     -DMGF_ENGINE "$HOOKABLE"
 
