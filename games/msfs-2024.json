@@ -364,6 +364,7 @@
     "HB_FEX_MAPJIT": "1",
     "MVK_CONFIG_LOG_LEVEL": "1",
     "NOTPROTON_ENV_WINEDEBUG": "-all",
+    "NOTPROTON_ENV_JSC_useJIT": "false",
     "NOTPROTON_ATHENA_2537590": "1"
   },
   "builtInEnv": {
@@ -396,10 +397,10 @@
   ],
   "tips": [
     "First-time setup: select NotProton CrossOver Preview 41428 or 41303 (labeled 'CrossOver 2026 12 11 - ARM64' in NotProton 1.3.2+) in Steam and launch MSFS 2024 once so NotProton creates its per-game runner clone and Wine prefix, then quit and click Apply Latest Patch.",
-    "Athena Patch automatically loads the runtime flags from 2537590.env (via athena-2537590.conf + athena-engine.dylib) — only WINEMSYNC=1 NOTPROTON_ENV_WINEDEBUG=-all NOTPROTON_ATHENA_2537590=1 %command% is needed in Steam Launch Options.",
+    "Athena Patch automatically loads the runtime flags from 2537590.env (via athena-2537590.conf + athena-engine.dylib) — only WINEMSYNC=1 NOTPROTON_ENV_WINEDEBUG=-all NOTPROTON_ENV_JSC_useJIT=false NOTPROTON_ATHENA_2537590=1 %command% is needed in Steam Launch Options.",
     "D3DMetal 4 + MetalFX 4 (CrossOver Preview 41428+): switch the Graphics Backend in the Runner Stack card to unlock NVIDIA DLSS (mapped to MetalFX 4 Temporal) and DLSS Frame Generation (MetalFX Frame Interpolation). In a 787-10 at KLAX on M5 Pro, DLSS Quality + Frame Gen reaches 56-64 fps (and DLAA + Frame Gen reaches 49-64 fps with sharper glass-cockpit digits) vs. 29-39 fps on native TAA, with lower VRAM usage.",
     "Known Issue — Live Frame Generation Toggle: enabling NVIDIA DLSS Frame Generation (DLSSG) live mid-session can crash on Start Flight (SEH 0xC0000005). Toggle Frame Generation before launching using the Graphics Preset Helper below, or save it in Settings, quit MSFS 2024, and relaunch cold. Switching DLSS Quality / Balanced / DLAA live does not crash.",
-    "Cockpit Tooltip Hitches & Free-Look Panning: under heavy airliner cockpit load, hovering over switches triggers CoherentGT tooltip repaints that can briefly hitch. Workaround in Settings → General → Flight Interface: set Instrument Name Tooltips to Delayed (or Off), Instrument Description Tooltips to Off, and optionally Cockpit Interaction System to Legacy. On 36-48 GB Macs, setting Offscreen Terrain Pre-Caching to Ultra also smooths free-look panning.",
+    "Cockpit Tooltips & Free-Look Panning: Athena Patch disables CoherentGT JavaScriptCore double-JIT by default (NOTPROTON_ENV_JSC_useJIT=false) to eliminate severe cockpit hover-over tooltip hangs (zero 4 KB JIT VM fragmentation and NtProtectVirtualMemory SMC stalls). On 36-48 GB Macs, setting Offscreen Terrain Pre-Caching to Ultra also smooths fast free-look panning.",
     "Use the optional Graphics Preset helper (High / Medium / Low) if you want quick Apple Silicon-tuned UserCfg.opt presets, or leave it untouched to manage all graphics settings inside the simulator.",
     "Enable Dev Mode in the MSFS 2024 Runner Stack card when you need Metal HUD, 1-second frame/memory stats (HB_MVK_BARRIERSTAT), or fault counters (HB_FAULTSTAT).",
     "Startup takes ~3.5 minutes on all platforms because the simulator paces initialization against VBlank at 60 fps; subsequent launches reuse the preserved pipeline cache."

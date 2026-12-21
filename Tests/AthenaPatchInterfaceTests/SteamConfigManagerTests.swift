@@ -449,6 +449,48 @@ final class SteamConfigManagerTests: XCTestCase {
         )
     }
 
+    func testMixedCaseNotProtonEnvPassThroughIsPreWineAndUserTunable() throws {
+        let manifest = GameManifest(
+            id: "msfs-jsc-test",
+            title: "MSFS JSC Test",
+            steamAppId: Self.demoAppId,
+            executable: "FlightSimulator2024.exe",
+            supportTier: .playable,
+            graphicsBackend: "D3DMetal 4",
+            summary: "test",
+            strategy: .runnerStack,
+            defaultEnv: [
+                "WINEMSYNC": "1",
+                "NOTPROTON_ENV_WINEDEBUG": "-all",
+                "NOTPROTON_ENV_JSC_useJIT": "false",
+                "NOTPROTON_ATHENA_2537590": "1",
+            ]
+        )
+        XCTAssertTrue(SteamConfigManager.isPreWineKey("NOTPROTON_ENV_JSC_useJIT"))
+        let minimalLine = SteamConfigManager.minimalLaunchOptions(for: manifest, useAthenaHook: true)
+        XCTAssertEqual(
+            minimalLine,
+            "WINEMSYNC=1 NOTPROTON_ENV_WINEDEBUG=-all NOTPROTON_ENV_JSC_useJIT=false %command%"
+        )
+
+        let mgr = SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { false })
+        // User explicitly opting back into JIT satisfies the tunable token without being overwritten.
+        let customLine = "WINEMSYNC=1 NOTPROTON_ENV_WINEDEBUG=-all NOTPROTON_ENV_JSC_useJIT=true %command%"
+        try writeLocalConfig([Self.demoAppId: customLine])
+        XCTAssertEqual(
+            mgr.launchOptionsReport(for: manifest, useAthenaHook: true).status,
+            .configured(current: customLine, recommended: minimalLine)
+        )
+
+        // When missing, only the missing token is reported and inserted before %command%.
+        let oldLine = "WINEMSYNC=1 NOTPROTON_ENV_WINEDEBUG=-all %command%"
+        try writeLocalConfig([Self.demoAppId: oldLine])
+        guard case .missingTokens(_, _, let missing) = mgr.launchOptionsReport(for: manifest, useAthenaHook: true).status else {
+            return XCTFail("Expected NOTPROTON_ENV_JSC_useJIT=false to be reported as missing")
+        }
+        XCTAssertEqual(missing, ["NOTPROTON_ENV_JSC_useJIT=false"])
+    }
+
     func testLaunchOptionsReportForGamesThatNeedNoTokensOrHaveNoSteamEntry() throws {
         try writeLocalConfig([Self.demoAppId: "NOTPROTON_ATHENA_ENGINE=1 %command%"])
         let mgr = SteamConfigManager(steamRoot: steamRoot, isSteamRunning: { false })

@@ -580,12 +580,19 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertEqual(msfs.payloadArchive, "msfs2024-fex-stack.tar.gz")
         XCTAssertEqual(msfs.runnerStack?.moltenVKCacheFormat, "hb5")
         XCTAssertEqual(msfs.defaultEnv["NOTPROTON_ATHENA_2537590"], "1")
+        XCTAssertEqual(msfs.defaultEnv["NOTPROTON_ENV_JSC_useJIT"], "false")
         XCTAssertEqual(msfs.defaultEnv["CX_GRAPHICS_BACKEND"], "wined3d")
+        XCTAssertEqual(
+            SteamConfigManager.minimalLaunchOptions(for: msfs, useAthenaHook: true),
+            "WINEMSYNC=1 NOTPROTON_ENV_WINEDEBUG=-all NOTPROTON_ENV_JSC_useJIT=false NOTPROTON_ATHENA_2537590=1 %command%"
+        )
         try msfs.validate()
 
         // Verify NotProton FEX per-game plugin conf rendering stays within NotProton's 16-env limit
+        // and never emits mixed-case NOTPROTON_ENV_* keys (which NotProton's plugin envok() rejects).
         let profile = GameProfile(appId: 2537590, values: msfs.defaultEnv)
         let conf = AthenaHookManager.renderGameProfileConf(for: msfs, profile: profile)
+        XCTAssertFalse(conf.contains("JSC_useJIT"))
         XCTAssertTrue(conf.contains("[NOTPROTON_ATHENA_2537590]"))
         XCTAssertTrue(conf.contains("apps = 2537590"))
         XCTAssertTrue(conf.contains("inject = 1"))
