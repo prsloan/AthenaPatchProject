@@ -25,6 +25,9 @@ protocol GameExtensionHost: AnyObject {
     func scrollToSection(_ sectionId: String)
     func refreshLibrary() async
     func setProfileValue(_ value: String?, forKey key: String, appId: UInt32) async
+    /// Refreshes the Athena runtime hook from this app version's release if needed (e.g. before
+    /// switching to a graphics backend that relies on fixes in the latest `athena-engine.dylib`).
+    func ensureRuntimeHookUpToDate(for manifest: GameManifest) async -> FixOperationResult?
 
     /// Runs one user-initiated operation with the shared busy indicator on.
     /// A returned message replaces the status banner and clears the error banner; a thrown error

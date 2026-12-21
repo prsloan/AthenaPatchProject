@@ -181,10 +181,23 @@ final class MSFS2024DetailViewModel {
                 throw error
             }
             if let upscalingReset { updateATC(userCfg: upscalingReset) }
+            // D3DMetal 4 + MetalFX relies on the BC1 heap-alias & video-sync hooks in the latest
+            // `athena-engine.dylib`; refresh it automatically so upgraders never launch with a
+            // stale hook from an earlier release.
+            let hookOutcome = backend == .d3dMetalFX
+                ? await host?.ensureRuntimeHookUpToDate(for: entry.manifest)
+                : nil
             await host?.refreshLibrary()
             switch backend {
             case .d3dMetalFX:
-                return text(Copy.msfs2024.status.backend.d3dmetal)
+                let base = text(Copy.msfs2024.status.backend.d3dmetal)
+                if let hookOutcome, !hookOutcome.warnings.isEmpty {
+                    return "\(base) \(hookOutcome.warnings.joined(separator: " "))"
+                }
+                if let hookOutcome, hookOutcome.succeeded {
+                    return "\(base) \(hookOutcome.message)"
+                }
+                return base
             case .vkd3dMoltenVK:
                 return text(upscalingReset == nil
                     ? Copy.msfs2024.status.backend.vkd3d

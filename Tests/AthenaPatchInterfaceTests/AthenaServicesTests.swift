@@ -1336,6 +1336,98 @@ final class AthenaServicesTests: XCTestCase {
         XCTAssertTrue(try launchOptionsLine(in: vdfURL).contains("NOTPROTON_ATHENA_ENGINE=1"))
     }
 
+    func testEnsureRuntimeHookUpToDateRefreshesStaleCachedHookFromRelease() async throws {
+        let home = try makeDirectory("home")
+        let gameDir = try makeDirectory("game")
+        let notProton = try makeNotProton(in: home, version: "1.3.2")
+        let plugins = notProton.appendingPathComponent("plugins", isDirectory: true)
+        try FileManager.default.createDirectory(at: plugins, withIntermediateDirectories: true)
+        _ = try writeLocalConfig(in: home, appId: Self.hookGameAppId, launchOptions: Self.hookGameLine)
+
+        let staleHook = Data("V043-STALE-HOOK".utf8)
+        let releaseHook = Data("V051-RELEASE-HOOK".utf8)
+        let game = hookGame()
+        let http = RecordingHTTPFetcher(responses: try releaseResponses([AthenaHookManager.dylibName: releaseHook]))
+        let services = try services(catalog: [game], home: home, http: http, isSteamRunning: { false })
+
+        // Simulate an upgrader whose plugins/ and payloads/ cache both still carry v0.4.3's hook.
+        let installed = plugins.appendingPathComponent(AthenaHookManager.dylibName)
+        let cached = services.locations.payloadCacheDirectory.appendingPathComponent(AthenaHookManager.dylibName)
+        try staleHook.write(to: installed)
+        try Data(AthenaHookManager.renderPluginConf().utf8)
+            .write(to: plugins.appendingPathComponent(AthenaHookManager.confName))
+        try staleHook.write(to: cached)
+        if case .upToDate = services.hookManager.status() {} else {
+            return XCTFail("Expected .upToDate before release refresh, got \(services.hookManager.status())")
+        }
+
+        // Calling finishSetup (or ensureRuntimeHookUpToDate during backend switch) must fetch the
+        // running release's hook rather than trusting the stale cache.
+        let finished = await services.finishSetup(for: patchedEntry(for: game, installedAt: gameDir))
+        XCTAssertTrue(finished.succeeded, finished.message)
+        XCTAssertTrue(finished.warnings.isEmpty, "\(finished.warnings)")
+        XCTAssertTrue(finished.message.contains("Updated Athena runtime hook."), finished.message)
+        XCTAssertEqual(try Data(contentsOf: installed), releaseHook)
+        XCTAssertEqual(try Data(contentsOf: cached), releaseHook)
+
+        // Second check sees the hook is already verified for this app version and makes no HTTP calls.
+        let requestsAfterFirstSync = http.requestedURLs.count
+        let second = await services.ensureRuntimeHookUpToDate(for: game)
+        XCTAssertNil(second)
+        XCTAssertEqual(http.requestedURLs.count, requestsAfterFirstSync)
+    }
+
+    func testEnsureRuntimeHookUpToDateNeverDowngradesInstalledHookToStaleCacheWhenOffline() async throws {
+        let home = try makeDirectory("home")
+        let notProton = try makeNotProton(in: home, version: "1.3.2")
+        let plugins = notProton.appendingPathComponent("plugins", isDirectory: true)
+        try FileManager.default.createDirectory(at: plugins, withIntermediateDirectories: true)
+
+        let game = hookGame()
+        let http = RecordingHTTPFetcher() // offline
+        let services = try services(catalog: [game], home: home, http: http, isSteamRunning: { false })
+
+        let installed = plugins.appendingPathComponent(AthenaHookManager.dylibName)
+        let cached = services.locations.payloadCacheDirectory.appendingPathComponent(AthenaHookManager.dylibName)
+        try Data("NEWER-INSTALLED-HOOK".utf8).write(to: installed)
+        try Data(AthenaHookManager.renderPluginConf().utf8)
+            .write(to: plugins.appendingPathComponent(AthenaHookManager.confName))
+        try Data("STALE-V043-CACHE".utf8).write(to: cached)
+
+        let rawResult = await services.ensureRuntimeHookUpToDate(for: game)
+        let result = try XCTUnwrap(rawResult)
+        XCTAssertTrue(result.succeeded)
+        XCTAssertEqual(result.warnings.count, 1)
+        XCTAssertTrue(result.warnings[0].contains("currently installed hook was kept"), result.warnings[0])
+        XCTAssertEqual(try Data(contentsOf: installed), Data("NEWER-INSTALLED-HOOK".utf8))
+    }
+
+    func testEnsureRuntimeHookUpToDateReplacesStaleCacheWithReleaseInsteadOfDowngrading() async throws {
+        let home = try makeDirectory("home")
+        let notProton = try makeNotProton(in: home, version: "1.3.2")
+        let plugins = notProton.appendingPathComponent("plugins", isDirectory: true)
+        try FileManager.default.createDirectory(at: plugins, withIntermediateDirectories: true)
+
+        let releaseHook = Data("V051-RELEASE-HOOK".utf8)
+        let game = hookGame()
+        let http = RecordingHTTPFetcher(responses: try releaseResponses([AthenaHookManager.dylibName: releaseHook]))
+        let services = try services(catalog: [game], home: home, http: http, isSteamRunning: { false })
+
+        let installed = plugins.appendingPathComponent(AthenaHookManager.dylibName)
+        let cached = services.locations.payloadCacheDirectory.appendingPathComponent(AthenaHookManager.dylibName)
+        try Data("LOCAL-DEV-HOOK".utf8).write(to: installed)
+        try Data(AthenaHookManager.renderPluginConf().utf8)
+            .write(to: plugins.appendingPathComponent(AthenaHookManager.confName))
+        try Data("STALE-V043-CACHE".utf8).write(to: cached)
+
+        let rawResult = await services.ensureRuntimeHookUpToDate(for: game)
+        let result = try XCTUnwrap(rawResult)
+        XCTAssertTrue(result.succeeded)
+        XCTAssertTrue(result.warnings.isEmpty, "\(result.warnings)")
+        XCTAssertEqual(try Data(contentsOf: installed), releaseHook)
+        XCTAssertEqual(try Data(contentsOf: cached), releaseHook)
+    }
+
     func testLibraryVersionMatchesVERSIONFile() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

@@ -811,6 +811,17 @@ final class AthenaClientViewModel: GameExtensionHost {
         }
     }
 
+    func ensureRuntimeHookUpToDate(for manifest: GameManifest) async -> FixOperationResult? {
+        let result = await services.ensureRuntimeHookUpToDate(for: manifest)
+        if result != nil {
+            await refreshReadiness()
+            if remoteHookUpdate != nil {
+                await checkForUpdatesQuietly()
+            }
+        }
+        return result
+    }
+
     // MARK: - Payloads, updates and the runtime hook
 
     func fetchPayloads(for entry: LibraryEntry? = nil) async {

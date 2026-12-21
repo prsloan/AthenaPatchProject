@@ -528,26 +528,69 @@ public struct AthenaServices: Sendable {
         }
     }
 
-    /// Installs or updates the Athena runtime hook for a game that relies on NotProton plugins.
-    /// Never throws: a hook that cannot be installed must not stop the game being patched.
-    private func prepareRuntimeHook(for manifest: GameManifest) async -> SetupOutcome {
-        guard manifest.reliesOnNotProtonPlugins else { return SetupOutcome() }
+    /// Refreshes the Athena runtime hook from this app version's release manifest when no local
+    /// developer build is present, and installs or updates it into NotProton's plugins folder if
+    /// missing or out of date.
+    ///
+    /// Returns `nil` when `manifest` does not rely on NotProton plugins or when the installed hook
+    /// already matches the available build. Never throws: network or install issues come back in
+    /// `warnings` so patching, Finish Setup, and backend switches stay resilient offline.
+    public func ensureRuntimeHookUpToDate(for manifest: GameManifest) async -> FixOperationResult? {
+        guard manifest.reliesOnNotProtonPlugins else { return nil }
         // Whenever NotProton cannot load plugins, say so, whether or not a hook file is in place.
         if let notReady = hookManager.notProtonPluginWarning(for: manifest) {
-            return SetupOutcome(warnings: [notReady])
+            return FixOperationResult(succeeded: false, message: notReady, warnings: [notReady])
         }
 
         let before = hookManager.status()
-        guard before.needsInstallOrUpdate else { return SetupOutcome() }
-        do {
-            let hookResult = try await installOrUpdateHook()
-            guard hookResult.succeeded else { return SetupOutcome(warnings: [hookResult.message]) }
-            return SetupOutcome(notes: [before.isInstalled ? "Updated Athena runtime hook." : "Installed Athena runtime hook."])
-        } catch {
-            return SetupOutcome(warnings: [
-                "The Athena runtime hook was not installed, so \(manifest.title)'s profile will not load in game yet. \(error.localizedDescription)"
-            ])
+        let hasLocalDevHook = FileManager.default.fileExists(
+            atPath: locations.runtimeBuildDirectory.appendingPathComponent(AthenaHookManager.dylibName).path
+        )
+
+        if !hasLocalDevHook,
+           !hookManager.needsSourceDownload,
+           !payloadRepository.isCachedPayloadVerifiedForCurrentVersion(AthenaHookManager.dylibName) {
+            do {
+                _ = try await payloadRepository.syncPayloads(names: [AthenaHookManager.dylibName])
+            } catch {
+                // Offline or release unreachable. If a hook is already installed, keep it as-is
+                // rather than risking a downgrade to a stale cached copy from an earlier version.
+                if before.isInstalled {
+                    if case .updateAvailable = before {
+                        let warning = "The release could not be checked for a newer Athena runtime hook (\(error.localizedDescription)), so your currently installed hook was kept."
+                        return FixOperationResult(succeeded: true, message: warning, warnings: [warning])
+                    }
+                    return nil
+                }
+            }
         }
+
+        let current = hookManager.status()
+        guard current.needsInstallOrUpdate else { return nil }
+        do {
+            let hookResult = try await installOrUpdateHook(refreshFromRelease: false)
+            guard hookResult.succeeded else {
+                return FixOperationResult(succeeded: false, message: hookResult.message, warnings: [hookResult.message])
+            }
+            return FixOperationResult(
+                succeeded: true,
+                message: before.isInstalled ? "Updated Athena runtime hook." : "Installed Athena runtime hook.",
+                warnings: hookResult.warnings
+            )
+        } catch {
+            let warning = "The Athena runtime hook was not installed, so \(manifest.title)'s profile will not load in game yet. \(error.localizedDescription)"
+            return FixOperationResult(succeeded: false, message: warning, warnings: [warning])
+        }
+    }
+
+    /// Installs or updates the Athena runtime hook for a game that relies on NotProton plugins.
+    /// Never throws: a hook that cannot be installed must not stop the game being patched.
+    private func prepareRuntimeHook(for manifest: GameManifest) async -> SetupOutcome {
+        guard let result = await ensureRuntimeHookUpToDate(for: manifest) else { return SetupOutcome() }
+        if result.succeeded && result.warnings.isEmpty {
+            return SetupOutcome(notes: [result.message])
+        }
+        return SetupOutcome(warnings: result.warnings.isEmpty ? [result.message] : result.warnings)
     }
 
     /// Adds the minimal Launch Options `manifest` needs when Steam's are missing any, creating the
