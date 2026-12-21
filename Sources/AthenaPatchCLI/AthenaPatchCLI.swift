@@ -204,8 +204,9 @@ struct AthenaPatchCLI {
                 printWarning(services.hookManager.notProtonPluginWarning(subject: profileSubject(appId: appId, catalog: catalog)))
 
             case "install-hook":
-                let res = try await services.installOrUpdateHook()
+                let res = try await services.installOrUpdateHook(refreshFromRelease: true)
                 print(res.message)
+                for warning in res.warnings { printWarning(warning) }
                 exit(res.succeeded ? 0 : 1)
 
             case "fetch-payloads":

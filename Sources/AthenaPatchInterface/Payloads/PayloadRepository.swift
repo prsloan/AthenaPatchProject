@@ -380,10 +380,55 @@ public struct PayloadRepository: Sendable {
 
         let destination = cacheDirectory.appendingPathComponent(fileName)
         try fs.writeDataAtomically(data, to: destination)
+        recordSyncedVersion(for: fileName, sha256: actualHash)
         if let sourceSha256 = artifact.sourceSha256 {
             recordSourceProvenance(binarySha256: actualHash, sourceSha256: sourceSha256)
         }
         return destination
+    }
+
+    private struct SyncedVersionStamp: Codable, Equatable {
+        let appVersion: String
+        let sha256: String
+    }
+
+    private var syncedVersionsURL: URL {
+        cacheDirectory.appendingPathComponent(".synced-versions.json")
+    }
+
+    private func loadSyncedVersions() -> [String: SyncedVersionStamp] {
+        guard fs.fileExists(at: syncedVersionsURL),
+              let data = try? fs.readData(at: syncedVersionsURL),
+              let map = try? JSONDecoder().decode([String: SyncedVersionStamp].self, from: data) else {
+            return [:]
+        }
+        return map
+    }
+
+    private func recordSyncedVersion(for fileName: String, sha256: String) {
+        var map = loadSyncedVersions()
+        let stamp = SyncedVersionStamp(appVersion: currentAppVersion, sha256: sha256.lowercased())
+        guard map[fileName] != stamp else { return }
+        map[fileName] = stamp
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let encoded = try? encoder.encode(map) {
+            try? fs.createDirectory(at: cacheDirectory)
+            try? fs.writeDataAtomically(encoded, to: syncedVersionsURL)
+        }
+    }
+
+    /// Returns `true` when `fileName` exists in `cacheDirectory` and its exact SHA-256 was already
+    /// downloaded or verified against this `currentAppVersion`'s release manifest.
+    public func isCachedPayloadVerifiedForCurrentVersion(_ fileName: String) -> Bool {
+        let cachedURL = cacheDirectory.appendingPathComponent(fileName)
+        guard fs.fileExists(at: cachedURL),
+              let stamp = loadSyncedVersions()[fileName],
+              stamp.appVersion == currentAppVersion,
+              let actualHash = try? fs.sha256Hex(at: cachedURL) else {
+            return false
+        }
+        return actualHash.lowercased() == stamp.sha256.lowercased()
     }
 
     private var sourceProvenanceURL: URL {
@@ -647,6 +692,7 @@ public struct PayloadRepository: Sendable {
             if fs.fileExists(at: cachedURL),
                let existingHash = try? fs.sha256Hex(at: cachedURL),
                existingHash.lowercased() == artifact.sha256.lowercased() {
+                recordSyncedVersion(for: name, sha256: existingHash)
                 if let sourceSha256 = artifact.sourceSha256 {
                     recordSourceProvenance(binarySha256: existingHash, sourceSha256: sourceSha256)
                 }
