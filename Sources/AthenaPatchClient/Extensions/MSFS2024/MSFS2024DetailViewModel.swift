@@ -166,13 +166,30 @@ final class MSFS2024DetailViewModel {
         isSwitchingBackend = true
         defer { isSwitchingBackend = false }
         await host?.perform { [self] in
-            _ = try await runOffMain { [service] in try service.setGraphicsBackend(backend, for: entry) }
+            // DLSS and its Frame Generation exist on D3DMetal only: back on vkd3d, UserCfg.opt must
+            // not go on asking for them.
+            let upscalingReset: MSFSUserCfgState?
+            do {
+                upscalingReset = try await runOffMain { [service] () -> MSFSUserCfgState? in
+                    try service.setGraphicsBackend(backend, for: entry)
+                    return backend == .vkd3dMoltenVK ? try service.resetD3DMetalOnlyUpscaling(for: entry) : nil
+                }
+            } catch {
+                // `setGraphicsBackend` may already have written `.env` before the `UserCfg.opt`
+                // reset failed; refresh so the selected backend pill never disagrees with disk.
+                await host?.refreshLibrary()
+                throw error
+            }
+            if let upscalingReset { updateATC(userCfg: upscalingReset) }
             await host?.refreshLibrary()
-            return text(
-                backend == .d3dMetalFX
-                    ? Copy.msfs2024.status.backend.d3dmetal
-                    : Copy.msfs2024.status.backend.vkd3d
-            )
+            switch backend {
+            case .d3dMetalFX:
+                return text(Copy.msfs2024.status.backend.d3dmetal)
+            case .vkd3dMoltenVK:
+                return text(upscalingReset == nil
+                    ? Copy.msfs2024.status.backend.vkd3d
+                    : Copy.msfs2024.status.backend.vkd3dUpscalingReset)
+            }
         }
     }
 
@@ -193,10 +210,12 @@ final class MSFS2024DetailViewModel {
             }
             updateATC(userCfg: state)
             await host?.refreshLibrary()
-            let aaSummary = antiAliasing.uppercased() == "DLSS"
-                ? "DLSS \(dlssMode ?? state.dlssMode ?? "QUALITY")"
-                : antiAliasing
-            let fgSummary = frameGeneration.uppercased() == "DLSSG" ? "Frame Gen ON" : "Frame Gen OFF"
+            // What the file now says, not what was asked for.
+            let savedAA = state.antiAliasing ?? antiAliasing
+            let aaSummary = savedAA.uppercased() == "DLSS"
+                ? (state.dlssMode.map { "DLSS \($0)" } ?? "DLSS")
+                : savedAA
+            let fgSummary = state.isDLSSFrameGenEnabled ? "Frame Gen ON" : "Frame Gen OFF"
             return text(Copy.msfs2024.status.graphics.upscalingApplied(summary: "\(aaSummary) · \(fgSummary)"))
         }
     }

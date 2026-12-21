@@ -44,8 +44,47 @@ public enum MSFSGraphicsBackend: String, Codable, Equatable, Sendable, CaseItera
     public static let vkd3dDefaultOverrides =
         "d3d12,d3d12core,dxgi,d3d11,d3d10core=n,b;gameoverlayrenderer64,gameoverlayrenderer=d"
 
+    /// What D3DMetal 4 + MetalFX sets in the `.env` profile when the manifest declares no
+    /// `runnerStack.d3dMetalEnv`. An empty value: the key is not set.
+    static let builtInD3DMetalEnv: [String: String] = [
+        "CX_GRAPHICS_BACKEND": "d3dmetal",
+        "D3DM_ENABLE_METALFX": "1",
+        "WINEDLLOVERRIDES": d3dMetalOverrides,
+        "DXVK_RELAX_FEATURES": "",
+    ]
+    /// What vkd3d-proton + MoltenVK sets for a key neither the recommended profile nor the manifest's
+    /// `defaultEnv` has a value for.
+    static let builtInVkd3dEnv: [String: String] = [
+        "CX_GRAPHICS_BACKEND": "wined3d",
+        "DXVK_RELAX_FEATURES": "1",
+        "WINEDLLOVERRIDES": vkd3dDefaultOverrides,
+    ]
+
     public static func current(in profile: GameProfile) -> MSFSGraphicsBackend {
-        profile.values["CX_GRAPHICS_BACKEND"]?.lowercased() == "d3dmetal" ? .d3dMetalFX : .vkd3dMoltenVK
+        RunnerStackConfig.selectsD3DMetal(profile.values) ? .d3dMetalFX : .vkd3dMoltenVK
+    }
+
+    /// The `WINEDLLOVERRIDES` of a profile after a backend switch: `target`, the new backend's own,
+    /// and after it the entries of `current` that are the user's. An entry (`a,b=n,b`, entries
+    /// separated by `;`) is the user's when it names no DLL that `standards`, each backend's own
+    /// value, or `target` names; an entry that does is dropped, as it would set one of the DLLs the
+    /// switch is about.
+    public static func mergingDLLOverrides(current: String?, standards: [String], target: String) -> String {
+        func entries(_ value: String) -> [String] {
+            value.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        func dllNames(_ entry: String) -> [String] {
+            let list = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+            return list.split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                .filter { !$0.isEmpty }
+        }
+        let managed = Set((standards + [target]).flatMap(entries).flatMap(dllNames))
+        let usersOwn = entries(current ?? "").filter { entry in
+            let names = dllNames(entry)
+            return !names.isEmpty && managed.isDisjoint(with: names)
+        }
+        return ([target] + usersOwn).filter { !$0.isEmpty }.joined(separator: ";")
     }
 }
 
@@ -339,9 +378,9 @@ public struct MSFS2024Service: Sendable {
     /// in `UserCfg.opt` before launching so Frame Generation initializes cleanly on a cold boot.
     @discardableResult
     public func setUpscaling(
-        antiAliasing: String,
+        antiAliasing: String? = nil,
         dlssMode: String? = nil,
-        frameGeneration: String,
+        frameGeneration: String? = nil,
         for entry: LibraryEntry
     ) throws -> MSFSUserCfgState {
         try userCfg.setUpscaling(
@@ -349,6 +388,25 @@ public struct MSFS2024Service: Sendable {
             dlssMode: dlssMode,
             frameGeneration: frameGeneration,
             inPrefix: try prefix(for: entry)
+        )
+    }
+
+    /// Sets `UserCfg.opt` back to TAA and Frame Generation off where it asks for DLSS or DLSS Frame
+    /// Generation, which only the D3DMetal 4 + MetalFX backend provides. Called after a switch to
+    /// vkd3d-proton + MoltenVK.
+    ///
+    /// - Returns: The state as written, or `nil` when there was nothing to change (no `UserCfg.opt`
+    ///   yet, or neither setting in use).
+    @discardableResult
+    public func resetD3DMetalOnlyUpscaling(for entry: LibraryEntry) throws -> MSFSUserCfgState? {
+        let state = userCfgState(for: entry)
+        let usesDLSS = state.antiAliasing?.uppercased() == "DLSS"
+        let usesDLSSG = state.isDLSSFrameGenEnabled
+        guard state.exists, usesDLSS || usesDLSSG else { return nil }
+        return try setUpscaling(
+            antiAliasing: usesDLSS ? "TAA" : nil,
+            frameGeneration: usesDLSSG ? "NONE" : nil,
+            for: entry
         )
     }
 
@@ -367,39 +425,38 @@ public struct MSFS2024Service: Sendable {
             throw AthenaServicesError.missingSteamAppId(gameId: entry.id)
         }
         var profile = try profileStore.loadProfile(for: appId) ?? entry.recommendedProfile.profile
-        switch backend {
-        case .d3dMetalFX:
-            if let overrides = entry.manifest.runnerStack?.d3dMetalEnv, !overrides.isEmpty {
-                for (k, v) in overrides {
-                    if v.isEmpty {
-                        profile.values.removeValue(forKey: k)
-                    } else {
-                        profile.values[k] = v
-                    }
-                }
+
+        // What each backend sets. D3DMetal: the manifest's `d3dMetalEnv`. vkd3d: for each of those keys
+        // the recommended profile's value, else the manifest's default, else the built-in one.
+        let declared = entry.manifest.runnerStack?.d3dMetalEnv ?? [:]
+        let d3dMetal = declared.isEmpty ? MSFSGraphicsBackend.builtInD3DMetalEnv : declared
+        let vkd3dKeys = Set(d3dMetal.keys)
+            .union(MSFSGraphicsBackend.builtInD3DMetalEnv.keys)
+            .union(MSFSGraphicsBackend.builtInVkd3dEnv.keys)
+        var vkd3d: [String: String] = [:]
+        for key in vkd3dKeys {
+            vkd3d[key] = entry.recommendedProfile.profile.values[key]
+                ?? entry.manifest.defaultEnv[key]
+                ?? MSFSGraphicsBackend.builtInVkd3dEnv[key]
+        }
+
+        let target = backend == .d3dMetalFX ? d3dMetal : vkd3d
+        let overridesKey = "WINEDLLOVERRIDES"
+        for key in backend == .d3dMetalFX ? Set(d3dMetal.keys) : vkd3dKeys {
+            var value = target[key] ?? ""
+            if key == overridesKey {
+                // The backend's own overrides replace the other backend's; what the user added stays.
+                value = MSFSGraphicsBackend.mergingDLLOverrides(
+                    current: profile.values[key],
+                    standards: [d3dMetal[key], vkd3d[key]].compactMap { $0 },
+                    target: value
+                )
+            }
+            if value.isEmpty {
+                profile.values.removeValue(forKey: key)
             } else {
-                profile.values["CX_GRAPHICS_BACKEND"] = "d3dmetal"
-                profile.values["D3DM_ENABLE_METALFX"] = "1"
-                profile.values["WINEDLLOVERRIDES"] = MSFSGraphicsBackend.d3dMetalOverrides
-                profile.values.removeValue(forKey: "DXVK_RELAX_FEATURES")
+                profile.values[key] = value
             }
-        case .vkd3dMoltenVK:
-            if let overrides = entry.manifest.runnerStack?.d3dMetalEnv {
-                for key in overrides.keys {
-                    if let defaultVal = entry.recommendedProfile.profile.values[key] ?? entry.manifest.defaultEnv[key] {
-                        profile.values[key] = defaultVal
-                    } else {
-                        profile.values.removeValue(forKey: key)
-                    }
-                }
-            }
-            profile.values["CX_GRAPHICS_BACKEND"] =
-                entry.manifest.defaultEnv["CX_GRAPHICS_BACKEND"] ?? "wined3d"
-            profile.values.removeValue(forKey: "D3DM_ENABLE_METALFX")
-            profile.values["DXVK_RELAX_FEATURES"] =
-                entry.manifest.defaultEnv["DXVK_RELAX_FEATURES"] ?? "1"
-            profile.values["WINEDLLOVERRIDES"] =
-                entry.manifest.defaultEnv["WINEDLLOVERRIDES"] ?? MSFSGraphicsBackend.vkd3dDefaultOverrides
         }
         try profileStore.saveProfile(profile, headerComment: nil)
         try hookManager.syncGameProfilePluginConf(for: entry.manifest, profile: profile)

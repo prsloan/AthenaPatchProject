@@ -23,8 +23,7 @@ mkdir -p "$(dirname "$OUT")"
     "${ATHENA_UNIVERSAL_DYLIB_FLAGS[@]}" \
     -std=c17 \
     -install_name "@rpath/$DYLIB_NAME" \
-    -framework Foundation \
-    -framework Metal \
+    -lobjc \
     -o "$OUT" \
     "$SRC/mgf-engine.c" \
     "$SRC/low-allocations/mgf-low-allocations.c" \

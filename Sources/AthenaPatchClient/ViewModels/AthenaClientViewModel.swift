@@ -181,6 +181,8 @@ final class AthenaClientViewModel: GameExtensionHost {
     private(set) var scrollRequest: (id: Int, targetId: String)?
     private var detailSnapshots: [String: GameDetailSnapshot] = [:]
     @ObservationIgnored private var lastFocusRefreshAt: Date?
+    /// The pass that refreshes the games other than the selected one, behind `refreshLibrary()`.
+    @ObservationIgnored private var otherSnapshotsRefresh: Task<Void, Never>?
     /// When the latest release was last asked about, by the user or automatically.
     @ObservationIgnored private var lastUpdateCheckAt: Date?
     /// How stale the last check may get before returning to the app asks again.
@@ -427,14 +429,19 @@ final class AthenaClientViewModel: GameExtensionHost {
         if let selectedEntry {
             await loadDetailSnapshot(for: selectedEntry)
         }
+        // The other games are refreshed behind this call, so it returns once the selected game is
+        // current. One pass at a time: a newer refresh replaces the pass before it, which then
+        // stops and writes nothing more, so an older reading never lands on top of a newer one.
         let excludedId = selectedEntry?.id
-        Task { [weak self] in
+        otherSnapshotsRefresh?.cancel()
+        otherSnapshotsRefresh = Task { [weak self] in
             await self?.refreshAllInstalledSnapshots(excluding: excludedId)
         }
     }
 
     private func refreshAllInstalledSnapshots(excluding excludedId: String? = nil) async {
         for entry in entries where entry.isOwnedAndInstalled && entry.id != excludedId {
+            if Task.isCancelled { return }
             await loadDetailSnapshot(for: entry)
         }
     }
@@ -455,6 +462,8 @@ final class AthenaClientViewModel: GameExtensionHost {
             )
             return (snap, services.isSteamRunning)
         }
+        // Cancelled while it was read: something newer is on its way, or nobody is looking.
+        if Task.isCancelled { return }
         isSteamRunning = steamRunning
         if detailSnapshots[entry.id] != snapshot {
             detailSnapshots[entry.id] = snapshot

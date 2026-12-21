@@ -359,7 +359,7 @@ extension Copy {
                 public static let dlssQuality = CopyText(key: "msfs2024.graphicsPresets.upscaling.dlssQuality", english: "DLSS Quality")
                 public static let dlaa = CopyText(key: "msfs2024.graphicsPresets.upscaling.dlaa", english: "DLAA (Native)")
                 public static let taa = CopyText(key: "msfs2024.graphicsPresets.upscaling.taa", english: "TAA")
-                public static let backendWarning = CopyText(key: "msfs2024.graphicsPresets.upscaling.backendWarning", english: "Graphics Backend is currently set to vkd3d-proton + MoltenVK. Switch to D3DMetal 4 + MetalFX for NVIDIA DLSS / MetalFX 4 to appear in-sim.")
+                public static let backendWarning = CopyText(key: "msfs2024.graphicsPresets.upscaling.backendWarning", english: "Graphics Backend is currently set to vkd3d-proton + MoltenVK, where only TAA can be chosen here. Switch to D3DMetal 4 + MetalFX for NVIDIA DLSS / MetalFX 4 to appear in-sim.")
                 public static let switchBackendButton = CopyText(key: "msfs2024.graphicsPresets.upscaling.switchBackendButton", english: "Switch to D3DMetal 4 + MetalFX")
             }
 
@@ -442,6 +442,7 @@ extension Copy {
             public enum backend {
                 public static let d3dmetal = CopyText(key: "msfs2024.status.backend.d3dmetal", english: "Switched MSFS 2024 to D3DMetal 4 + MetalFX. Relaunch MSFS 2024 to use DLSS / MetalFX 4.")
                 public static let vkd3d = CopyText(key: "msfs2024.status.backend.vkd3d", english: "Switched MSFS 2024 to vkd3d-proton + MoltenVK. Relaunch MSFS 2024 to apply.")
+                public static let vkd3dUpscalingReset = CopyText(key: "msfs2024.status.backend.vkd3dUpscalingReset", english: "Switched MSFS 2024 to vkd3d-proton + MoltenVK, and set UserCfg.opt back to TAA with Frame Generation off (DLSS needs D3DMetal 4 + MetalFX). Relaunch MSFS 2024 to apply.")
             }
 
             public enum flightMode {

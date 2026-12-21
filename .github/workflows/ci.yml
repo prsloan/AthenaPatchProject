@@ -35,6 +35,11 @@ jobs:
       - name: Build universal athena-engine.dylib and run dyld E2E profile test
         run: bash runtime/tests/engine_profile_e2e/run.sh
 
+      # On the runner's virtual GPU this checks that the library builds without linking Metal and
+      # arms without failing; the Metal checks themselves run on an Apple GPU (scripts/test-all.sh).
+      - name: Run MSFS 2024 D3DMetal hook tests
+        run: bash runtime/tests/msfs_d3dmetal/run.sh
+
       - name: Build universal athena-winemac.dylib and run Objective-C hook tests
         run: bash runtime/tests/winemac_hooks/run.sh
 

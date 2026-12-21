@@ -331,9 +331,9 @@ public struct MSFSUserCfgManager: Sendable {
     /// cleanly on a cold boot without triggering the live Streamline swapchain-recreate crash.
     @discardableResult
     public func setUpscaling(
-        antiAliasing: String,
+        antiAliasing: String? = nil,
         dlssMode: String? = nil,
-        frameGeneration: String,
+        frameGeneration: String? = nil,
         inPrefix prefix: URL
     ) throws -> MSFSUserCfgState {
         try setUpscaling(
@@ -346,9 +346,9 @@ public struct MSFSUserCfgManager: Sendable {
 
     @discardableResult
     public func setUpscaling(
-        antiAliasing: String,
+        antiAliasing: String? = nil,
         dlssMode: String? = nil,
-        frameGeneration: String,
+        frameGeneration: String? = nil,
         at url: URL
     ) throws -> MSFSUserCfgState {
         guard fs.fileExists(at: url) else {
@@ -358,21 +358,43 @@ public struct MSFSUserCfgManager: Sendable {
                 userInfo: [NSLocalizedDescriptionKey: "UserCfg.opt was not found at \(url.path). Launch MSFS 2024 once first."]
             )
         }
-        let backup = Self.backupURL(for: url)
-        if !fs.fileExists(at: backup) {
-            try fs.copyItem(from: url, to: backup)
-        }
         let original = String(decoding: try fs.readData(at: url), as: UTF8.self)
-        var overrides: [String: String] = [
-            "Video.AntiAliasing": antiAliasing,
-            "Video.FrameGeneration": frameGeneration,
-        ]
+        var overrides: [String: String] = [:]
+        if let antiAliasing, !antiAliasing.isEmpty {
+            overrides["Video.AntiAliasing"] = antiAliasing
+        }
+        if let frameGeneration, !frameGeneration.isEmpty {
+            overrides["Video.FrameGeneration"] = frameGeneration
+        }
         if let dlssMode, !dlssMode.isEmpty {
             overrides["Video.DLSSMode"] = dlssMode
         }
         let updated = Self.rewriting(original, overrides: overrides)
+        let state = Self.parse(updated, filePath: url.path, hasBackup: true)
+
+        // `rewriting` changes the value of a setting the file has, and adds none. A setting the file
+        // lacks would be left as it was: say so, and write nothing, rather than report half a change.
+        let written = [
+            "Video.AntiAliasing": state.antiAliasing,
+            "Video.FrameGeneration": state.frameGeneration,
+            "Video.DLSSMode": state.dlssMode,
+        ].compactMapValues { $0 }
+        let missing = overrides.filter { written[$0.key] != $0.value }
+            .map { String($0.key.dropFirst("Video.".count)) }
+            .sorted()
+        guard missing.isEmpty else {
+            throw NSError(
+                domain: "MSFSUserCfgManager",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "UserCfg.opt has no \(missing.joined(separator: ", ")) setting to change, so nothing was written. Launch MSFS 2024 once and quit so it writes its video settings, then try again."]
+            )
+        }
+        let backup = Self.backupURL(for: url)
+        if !fs.fileExists(at: backup) {
+            try fs.copyItem(from: url, to: backup)
+        }
         try fs.writeDataAtomically(Data(updated.utf8), to: url)
-        return Self.parse(updated, filePath: url.path, hasBackup: true)
+        return state
     }
 
     /// Pure text transform replacing only `{Graphics ...}` quality knobs and `{Video} VSync/FrameLimiter`.

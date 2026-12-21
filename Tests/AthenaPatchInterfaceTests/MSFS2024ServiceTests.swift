@@ -386,6 +386,103 @@ final class MSFS2024ServiceTests: XCTestCase {
         XCTAssertEqual(vkd3dProfile.values["WINEDLLOVERRIDES"], MSFSGraphicsBackend.vkd3dDefaultOverrides)
     }
 
+    func testMergingDLLOverridesKeepsOnlyTheUsersOwnEntries() {
+        let vkd3d = MSFSGraphicsBackend.vkd3dDefaultOverrides
+        let d3dMetal = MSFSGraphicsBackend.d3dMetalOverrides
+        func merged(_ current: String?, to target: String) -> String {
+            MSFSGraphicsBackend.mergingDLLOverrides(current: current, standards: [vkd3d, d3dMetal], target: target)
+        }
+
+        // A profile with a backend's own value, or none, gets exactly the other backend's.
+        XCTAssertEqual(merged(vkd3d, to: d3dMetal), d3dMetal)
+        XCTAssertEqual(merged(d3dMetal, to: vkd3d), vkd3d)
+        XCTAssertEqual(merged(nil, to: d3dMetal), d3dMetal)
+
+        // What the user added, about DLLs neither backend names, goes with the switch both ways.
+        let custom = vkd3d + ";winhttp=n,b; dinput8 = n "
+        XCTAssertEqual(merged(custom, to: d3dMetal), d3dMetal + ";winhttp=n,b;dinput8 = n")
+        XCTAssertEqual(merged(d3dMetal + ";winhttp=n,b", to: vkd3d), vkd3d + ";winhttp=n,b")
+
+        // An entry the user edited that names a backend's DLL does not: on D3DMetal it would
+        // force vkd3d's d3d12 back in.
+        XCTAssertEqual(merged("d3d12,D3D11=n,b;winhttp=n,b;gameoverlayrenderer=n", to: d3dMetal), d3dMetal + ";winhttp=n,b")
+        XCTAssertEqual(merged("winhttp=n,b", to: ""), "winhttp=n,b")
+    }
+
+    func testSetGraphicsBackendKeepsTheUsersOwnDLLOverridesAcrossARoundTrip() throws {
+        let msfs = services.msfs2024
+        var profile = try msfs.setGraphicsBackend(.vkd3dMoltenVK, for: entry())
+        profile.values["WINEDLLOVERRIDES"] = MSFSGraphicsBackend.vkd3dDefaultOverrides + ";winhttp=n,b"
+        profile.values["MY_OWN_SETTING"] = "1"
+        try services.engine.profileStore.saveProfile(profile, headerComment: nil)
+
+        let d3dm = try msfs.setGraphicsBackend(.d3dMetalFX, for: entry())
+        XCTAssertEqual(d3dm.values["WINEDLLOVERRIDES"], MSFSGraphicsBackend.d3dMetalOverrides + ";winhttp=n,b")
+        XCTAssertEqual(d3dm.values["MY_OWN_SETTING"], "1")
+        XCTAssertNil(d3dm.values["DXVK_RELAX_FEATURES"])
+
+        let back = try msfs.setGraphicsBackend(.vkd3dMoltenVK, for: entry())
+        XCTAssertEqual(back.values["WINEDLLOVERRIDES"], MSFSGraphicsBackend.vkd3dDefaultOverrides + ";winhttp=n,b")
+        XCTAssertEqual(back.values["MY_OWN_SETTING"], "1")
+        XCTAssertNil(back.values["D3DM_ENABLE_METALFX"])
+        XCTAssertEqual(back.values, profile.values)
+    }
+
+    func testSetUpscalingWritesNothingWhenUserCfgLacksASetting() throws {
+        // The fixture's {Video} has a Resolution only.
+        let before = try Data(contentsOf: userCfgURL)
+        XCTAssertThrowsError(
+            try services.msfs2024.setUpscaling(antiAliasing: "DLSS", dlssMode: "QUALITY", frameGeneration: "DLSSG", for: entry())
+        ) { error in
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains("AntiAliasing, DLSSMode, FrameGeneration"), message)
+            XCTAssertTrue(message.contains("nothing was written"), message)
+        }
+        XCTAssertEqual(try Data(contentsOf: userCfgURL), before)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: MSFSUserCfgManager.backupURL(for: userCfgURL).path))
+
+        // One setting short is as much a refusal as three.
+        let partial = "Version 66\n{Video\n\tAntiAliasing TAA\n\tDLSSMode AUTO\n}\n"
+        try Data(partial.utf8).write(to: userCfgURL)
+        XCTAssertThrowsError(
+            try services.msfs2024.setUpscaling(antiAliasing: "DLSS", dlssMode: "DLAA", frameGeneration: "NONE", for: entry())
+        ) { error in
+            XCTAssertTrue(error.localizedDescription.contains("no FrameGeneration setting"), error.localizedDescription)
+        }
+        XCTAssertEqual(try String(contentsOf: userCfgURL, encoding: .utf8), partial)
+    }
+
+    func testSwitchingBackToVkd3dResetsDLSSAndFrameGenerationInUserCfg() throws {
+        let cfg = "Version 66\n{Video\n\tAntiAliasing DLSS\n\tDLSSMode DLAA\n\tFSRMode BALANCED\n\tFrameGeneration DLSSG\n}\n"
+        try Data(cfg.utf8).write(to: userCfgURL)
+        let msfs = services.msfs2024
+
+        let reset = try XCTUnwrap(try msfs.resetD3DMetalOnlyUpscaling(for: entry()))
+        XCTAssertEqual(reset.antiAliasing, "TAA")
+        XCTAssertEqual(reset.frameGeneration, "NONE")
+        XCTAssertEqual(reset.dlssMode, "DLAA", "the DLSS quality is kept for a switch back to D3DMetal")
+        XCTAssertTrue(reset.hasBackup)
+
+        // With neither in use there is nothing to do, and no write.
+        XCTAssertNil(try msfs.resetD3DMetalOnlyUpscaling(for: entry()))
+
+        // Frame Generation alone is switched off, and another anti-aliasing is left as it is.
+        try Data(cfg.replacingOccurrences(of: "AntiAliasing DLSS", with: "AntiAliasing FSR2").utf8).write(to: userCfgURL)
+        let fgOnly = try XCTUnwrap(try msfs.resetD3DMetalOnlyUpscaling(for: entry()))
+        XCTAssertEqual(fgOnly.antiAliasing, "FSR2")
+        XCTAssertEqual(fgOnly.frameGeneration, "NONE")
+
+        // A partial UserCfg.opt with AntiAliasing DLSS but no FrameGeneration line still resets cleanly.
+        try Data("Version 66\n{Video\n\tAntiAliasing DLSS\n}\n".utf8).write(to: userCfgURL)
+        let aaOnly = try XCTUnwrap(try msfs.resetD3DMetalOnlyUpscaling(for: entry()))
+        XCTAssertEqual(aaOnly.antiAliasing, "TAA")
+        XCTAssertNil(aaOnly.frameGeneration)
+
+        // Nor before the simulator has written a UserCfg.opt.
+        try FileManager.default.removeItem(at: userCfgURL)
+        XCTAssertNil(try msfs.resetD3DMetalOnlyUpscaling(for: entry()))
+    }
+
     func testSetUpscalingUpdatesDLSSAndFrameGenerationPreLaunch() throws {
         let cfgWithUpscaling = """
         Version 66

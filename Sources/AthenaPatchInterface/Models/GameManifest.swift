@@ -131,6 +131,35 @@ public struct RunnerStackConfig: Codable, Equatable, Sendable {
         self.runnerVariants = runnerVariants
         self.d3dMetalEnv = d3dMetalEnv
     }
+
+    /// Whether a profile's `values` select D3DMetal as the graphics backend.
+    public static func selectsD3DMetal(_ values: [String: String]) -> Bool {
+        values["CX_GRAPHICS_BACKEND"]?.lowercased() == "d3dmetal"
+    }
+
+    /// `values` with `d3dMetalEnv` laid over them: each of its keys set, or removed where its value
+    /// is empty. `values` unchanged when the manifest declares no `d3dMetalEnv`.
+    public func applyingD3DMetalEnv(to values: [String: String]) -> [String: String] {
+        var result = values
+        for (key, value) in d3dMetalEnv ?? [:] {
+            if value.isEmpty {
+                result.removeValue(forKey: key)
+            } else {
+                result[key] = value
+            }
+        }
+        return result
+    }
+}
+
+extension GameManifest {
+    /// The standard `.env` values for the graphics backend a saved profile selects: `standard`
+    /// itself, or with `runnerStack.d3dMetalEnv` laid over it once `saved` selects D3DMetal. So a
+    /// backend switch reads as up to date, and patching adds no key that belongs to the other backend.
+    public func standardProfileValues(_ standard: [String: String], forBackendOf saved: [String: String]?) -> [String: String] {
+        guard let saved, RunnerStackConfig.selectsD3DMetal(saved), let runnerStack else { return standard }
+        return runnerStack.applyingD3DMetalEnv(to: standard)
+    }
 }
 
 /// Configuration for a declarative NotProton `.conf` plugin (`strategy == .notProtonPlugin`).

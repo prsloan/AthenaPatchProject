@@ -67,18 +67,7 @@ public struct LibraryEntry: Equatable, Sendable, Identifiable {
     /// those backend-specific overrides replace the default backend keys so switching backends is
     /// recognized as up-to-date rather than profile drift.
     public var expectedProfileValues: [String: String] {
-        var expected = recommendedProfile.profile.values
-        if activeProfile?.values["CX_GRAPHICS_BACKEND"]?.lowercased() == "d3dmetal",
-           let overrides = manifest.runnerStack?.d3dMetalEnv {
-            for (k, v) in overrides {
-                if v.isEmpty {
-                    expected.removeValue(forKey: k)
-                } else {
-                    expected[k] = v
-                }
-            }
-        }
-        return expected
+        manifest.standardProfileValues(recommendedProfile.profile.values, forBackendOf: activeProfile?.values)
     }
 
     /// Returns `true` when an `.env` profile exists on disk and differs from the standard
@@ -201,17 +190,7 @@ public final class AthenaEngine: Sendable {
             // Compute expected defaults for the user's currently selected backend so patching
             // never re-introduces keys belonging only to the other backend (e.g. DXVK_RELAX_FEATURES
             // when the user chose D3DMetal 4 + MetalFX).
-            var expectedValues = standard.values
-            if existing.values["CX_GRAPHICS_BACKEND"]?.lowercased() == "d3dmetal",
-               let overrides = entry.manifest.runnerStack?.d3dMetalEnv {
-                for (k, v) in overrides {
-                    if v.isEmpty {
-                        expectedValues.removeValue(forKey: k)
-                    } else {
-                        expectedValues[k] = v
-                    }
-                }
-            }
+            let expectedValues = entry.manifest.standardProfileValues(standard.values, forBackendOf: existing.values)
             // Preserve all existing user keys/values while filling in any new manifest defaults.
             var merged = existing.values
             var addedDefaults = 0

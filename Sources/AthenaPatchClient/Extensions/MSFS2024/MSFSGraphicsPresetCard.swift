@@ -213,10 +213,14 @@ struct MSFSGraphicsPresetCard: View {
                         let currentFG = state.isDLSSFrameGenEnabled ? "DLSSG" : "NONE"
                         let isDLSS = state.antiAliasing?.uppercased() == "DLSS"
                         let dlssUpper = state.dlssMode?.uppercased()
+                        // DLSS and its Frame Generation are D3DMetal's: on vkd3d they can be switched
+                        // off here, and not on.
+                        let dlssAvailable = activeBackend == .d3dMetalFX
                         HStack(spacing: 8) {
                             upscalingButton(
                                 title: copy(Copy.msfs2024.graphicsPresets.upscaling.dlssQuality),
-                                isActive: isDLSS && dlssUpper == "QUALITY"
+                                isActive: isDLSS && dlssUpper == "QUALITY",
+                                isEnabled: dlssAvailable
                             ) {
                                 Task {
                                     await viewModel.applyUpscaling(
@@ -229,7 +233,8 @@ struct MSFSGraphicsPresetCard: View {
                             }
                             upscalingButton(
                                 title: copy(Copy.msfs2024.graphicsPresets.upscaling.dlaa),
-                                isActive: isDLSS && dlssUpper == "DLAA"
+                                isActive: isDLSS && dlssUpper == "DLAA",
+                                isEnabled: dlssAvailable
                             ) {
                                 Task {
                                     await viewModel.applyUpscaling(
@@ -276,7 +281,7 @@ struct MSFSGraphicsPresetCard: View {
                             .controlSize(.small)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.white)
-                            .disabled(viewModel.isBusy)
+                            .disabled(viewModel.isBusy || (!dlssAvailable && !state.isDLSSFrameGenEnabled))
                         }
                     }
 
@@ -302,7 +307,12 @@ struct MSFSGraphicsPresetCard: View {
         .athenaCard()
     }
 
-    private func upscalingButton(title: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+    private func upscalingButton(
+        title: String,
+        isActive: Bool,
+        isEnabled: Bool = true,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.caption.weight(.semibold))
@@ -315,7 +325,8 @@ struct MSFSGraphicsPresetCard: View {
                 )
         }
         .buttonStyle(.plain)
-        .disabled(viewModel.isBusy)
+        .opacity(isEnabled || isActive ? 1.0 : 0.45)
+        .disabled(viewModel.isBusy || !isEnabled)
     }
 
     private func infoTag(label: String, value: String) -> some View {
