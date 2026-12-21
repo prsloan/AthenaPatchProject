@@ -341,6 +341,8 @@ extension Copy {
                 public static let custom = CopyText(key: "msfs2024.graphicsPresets.tag.custom", english: "Custom")
                 public static let aa = CopyText(key: "msfs2024.graphicsPresets.tag.aa", english: "AA")
                 public static let fsr = CopyText(key: "msfs2024.graphicsPresets.tag.fsr", english: "FSR")
+                public static let dlss = CopyText(key: "msfs2024.graphicsPresets.tag.dlss", english: "DLSS")
+                public static let frameGen = CopyText(key: "msfs2024.graphicsPresets.tag.frameGen", english: "Frame Gen")
                 public static let terrainLoD = CopyText(key: "msfs2024.graphicsPresets.tag.terrainLoD", english: "Terrain LoD")
                 public static let rtShadows = CopyText(key: "msfs2024.graphicsPresets.tag.rtShadows", english: "RT Shadows")
                 public static let vsync = CopyText(key: "msfs2024.graphicsPresets.tag.vsync", english: "VSync")
@@ -349,12 +351,35 @@ extension Copy {
             public static func recommendedBadge(memoryGB: String) -> CopyText {
                 CopyText(key: "msfs2024.graphicsPresets.recommendedBadge", english: "Rec · {memoryGB} GB", args: ["memoryGB": memoryGB])
             }
+
+            public enum upscaling {
+                public static let title = CopyText(key: "msfs2024.graphicsPresets.upscaling.title", english: "MetalFX Upscaling & Frame Generation (Pre-Launch)")
+                public static let subtitle = CopyText(key: "msfs2024.graphicsPresets.upscaling.subtitle", english: "Written to UserCfg.opt before launch (avoids MSFS's live Frame Generation toggle crash). Requires D3DMetal 4 + MetalFX backend.")
+                public static let frameGenToggle = CopyText(key: "msfs2024.graphicsPresets.upscaling.frameGenToggle", english: "DLSS Frame Generation (MetalFX Interpolation)")
+                public static let dlssQuality = CopyText(key: "msfs2024.graphicsPresets.upscaling.dlssQuality", english: "DLSS Quality")
+                public static let dlaa = CopyText(key: "msfs2024.graphicsPresets.upscaling.dlaa", english: "DLAA (Native)")
+                public static let taa = CopyText(key: "msfs2024.graphicsPresets.upscaling.taa", english: "TAA")
+                public static let backendWarning = CopyText(key: "msfs2024.graphicsPresets.upscaling.backendWarning", english: "Graphics Backend is currently set to vkd3d-proton + MoltenVK, where only TAA can be chosen here. Switch to D3DMetal 4 + MetalFX for NVIDIA DLSS / MetalFX 4 to appear in-sim.")
+                public static let switchBackendButton = CopyText(key: "msfs2024.graphicsPresets.upscaling.switchBackendButton", english: "Switch to D3DMetal 4 + MetalFX")
+            }
+
             public static let backupPreserved = CopyText(key: "msfs2024.graphicsPresets.backupPreserved", english: "Original UserCfg.opt backup preserved")
             public static let restoreBackup = CopyText(key: "msfs2024.graphicsPresets.restoreBackup", english: "Restore My Original Settings")
         }
 
         public enum runnerDiagnostics {
             public static let title = CopyText(key: "msfs2024.runnerDiagnostics.title", english: "MSFS 2024 Runner Stack & Diagnostics")
+
+            public enum backend {
+                public static let title = CopyText(key: "msfs2024.runnerDiagnostics.backend.title", english: "Graphics Backend")
+                public static let vkd3d = CopyText(key: "msfs2024.runnerDiagnostics.backend.vkd3d", english: "vkd3d-proton + MoltenVK")
+                public static let d3dmetal = CopyText(key: "msfs2024.runnerDiagnostics.backend.d3dmetal", english: "D3DMetal 4 + MetalFX")
+                public static let d3dmetalHint = CopyText(key: "msfs2024.runnerDiagnostics.backend.d3dmetalHint", english: "D3DMetal 4 + MetalFX unlocks DLSS → MetalFX 4 Temporal & Frame Interpolation on CrossOver runners with native ARM64EC D3DMetal support.")
+                public static func warningUnsupportedRunner(active: String) -> CopyText {
+                    CopyText(key: "msfs2024.runnerDiagnostics.backend.warningUnsupportedRunner", english: "Active runner ({active}) does not ship native ARM64EC D3DMetal + MetalFX libraries. Switch Steam Compatibility to a CrossOver Preview with ARM64EC D3DMetal support or use vkd3d-proton + MoltenVK.", args: ["active": active])
+                }
+            }
+
             public static let devModeToggle = CopyText(key: "msfs2024.runnerDiagnostics.devModeToggle", english: "Dev Mode")
             public static let devModeHelp = CopyText(key: "msfs2024.runnerDiagnostics.devModeHelp", english: "Show MoltenVK/Wine diagnostic switches and frame/memory log analyzers.")
 
@@ -408,7 +433,16 @@ extension Copy {
                 public static func presetApplied(preset: String, currentPreset: String) -> CopyText {
                     CopyText(key: "msfs2024.status.graphics.presetApplied", english: "Applied {preset} preset to UserCfg.opt (original preserved at UserCfg.opt.athena-backup; Preset={currentPreset}).", args: ["preset": preset, "currentPreset": currentPreset])
                 }
+                public static func upscalingApplied(summary: String) -> CopyText {
+                    CopyText(key: "msfs2024.status.graphics.upscalingApplied", english: "Saved pre-launch upscaling to UserCfg.opt ({summary}). Launch MSFS 2024 cold for Frame Generation changes to take effect.", args: ["summary": summary])
+                }
                 public static let backupRestored = CopyText(key: "msfs2024.status.graphics.backupRestored", english: "Restored your original UserCfg.opt settings.")
+            }
+
+            public enum backend {
+                public static let d3dmetal = CopyText(key: "msfs2024.status.backend.d3dmetal", english: "Switched MSFS 2024 to D3DMetal 4 + MetalFX. Relaunch MSFS 2024 to use DLSS / MetalFX 4.")
+                public static let vkd3d = CopyText(key: "msfs2024.status.backend.vkd3d", english: "Switched MSFS 2024 to vkd3d-proton + MoltenVK. Relaunch MSFS 2024 to apply.")
+                public static let vkd3dUpscalingReset = CopyText(key: "msfs2024.status.backend.vkd3dUpscalingReset", english: "Switched MSFS 2024 to vkd3d-proton + MoltenVK, and set UserCfg.opt back to TAA with Frame Generation off (DLSS needs D3DMetal 4 + MetalFX). Relaunch MSFS 2024 to apply.")
             }
 
             public enum flightMode {

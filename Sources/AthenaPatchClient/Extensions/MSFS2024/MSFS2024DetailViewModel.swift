@@ -38,6 +38,8 @@ final class MSFS2024DetailViewModel {
     /// Incrementing navigation request targeting a specific section inside `MSFSATCPanelCard`.
     private(set) var addOnSectionRequest: (id: Int, section: MSFSAddOnSection)?
     var vPilotProgress: String? = nil
+    /// Whether a graphics backend switch is currently in flight.
+    private(set) var isSwitchingBackend = false
     /// The latest step of a running FSLTL install. `nil` when none is running.
     private(set) var fsltlProgress: String? = nil
     /// Whether an FSLTL install is running. It is tracked here, not through the host's shared busy
@@ -157,6 +159,64 @@ final class MSFS2024DetailViewModel {
             _ = try await runOffMain { [service] in try service.setFlightMode(diagnostic ? .diagnostic : .clean, for: entry) }
             await host?.refreshLibrary()
             return text(diagnostic ? Copy.msfs2024.status.flightMode.diagnostic : Copy.msfs2024.status.flightMode.clean)
+        }
+    }
+
+    func applyGraphicsBackend(_ backend: MSFSGraphicsBackend, for entry: LibraryEntry) async {
+        isSwitchingBackend = true
+        defer { isSwitchingBackend = false }
+        await host?.perform { [self] in
+            // DLSS and its Frame Generation exist on D3DMetal only: back on vkd3d, UserCfg.opt must
+            // not go on asking for them.
+            let upscalingReset: MSFSUserCfgState?
+            do {
+                upscalingReset = try await runOffMain { [service] () -> MSFSUserCfgState? in
+                    try service.setGraphicsBackend(backend, for: entry)
+                    return backend == .vkd3dMoltenVK ? try service.resetD3DMetalOnlyUpscaling(for: entry) : nil
+                }
+            } catch {
+                // `setGraphicsBackend` may already have written `.env` before the `UserCfg.opt`
+                // reset failed; refresh so the selected backend pill never disagrees with disk.
+                await host?.refreshLibrary()
+                throw error
+            }
+            if let upscalingReset { updateATC(userCfg: upscalingReset) }
+            await host?.refreshLibrary()
+            switch backend {
+            case .d3dMetalFX:
+                return text(Copy.msfs2024.status.backend.d3dmetal)
+            case .vkd3dMoltenVK:
+                return text(upscalingReset == nil
+                    ? Copy.msfs2024.status.backend.vkd3d
+                    : Copy.msfs2024.status.backend.vkd3dUpscalingReset)
+            }
+        }
+    }
+
+    func applyUpscaling(
+        antiAliasing: String,
+        dlssMode: String?,
+        frameGeneration: String,
+        for entry: LibraryEntry
+    ) async {
+        await host?.perform { [self] in
+            let state = try await runOffMain { [service] in
+                try service.setUpscaling(
+                    antiAliasing: antiAliasing,
+                    dlssMode: dlssMode,
+                    frameGeneration: frameGeneration,
+                    for: entry
+                )
+            }
+            updateATC(userCfg: state)
+            await host?.refreshLibrary()
+            // What the file now says, not what was asked for.
+            let savedAA = state.antiAliasing ?? antiAliasing
+            let aaSummary = savedAA.uppercased() == "DLSS"
+                ? (state.dlssMode.map { "DLSS \($0)" } ?? "DLSS")
+                : savedAA
+            let fgSummary = state.isDLSSFrameGenEnabled ? "Frame Gen ON" : "Frame Gen OFF"
+            return text(Copy.msfs2024.status.graphics.upscalingApplied(summary: "\(aaSummary) · \(fgSummary)"))
         }
     }
 

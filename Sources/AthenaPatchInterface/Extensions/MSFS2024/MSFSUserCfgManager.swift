@@ -55,6 +55,8 @@ public struct MSFSUserCfgState: Equatable, Sendable {
     public let currentPreset: String?
     public let antiAliasing: String?
     public let fsrMode: String?
+    public let dlssMode: String?
+    public let frameGeneration: String?
     public let vsync: Bool?
     public let frameLimiter: Int?
     public let raytracedShadows: Bool?
@@ -69,6 +71,10 @@ public struct MSFSUserCfgState: Equatable, Sendable {
         (airTrafficQuantity ?? -1) >= 0 || (parkedAircraftQuantity ?? -1) >= 0
     }
 
+    public var isDLSSFrameGenEnabled: Bool {
+        frameGeneration?.uppercased() == "DLSSG"
+    }
+
     public init(
         exists: Bool,
         filePath: String,
@@ -76,6 +82,8 @@ public struct MSFSUserCfgState: Equatable, Sendable {
         currentPreset: String? = nil,
         antiAliasing: String? = nil,
         fsrMode: String? = nil,
+        dlssMode: String? = nil,
+        frameGeneration: String? = nil,
         vsync: Bool? = nil,
         frameLimiter: Int? = nil,
         raytracedShadows: Bool? = nil,
@@ -92,6 +100,8 @@ public struct MSFSUserCfgState: Equatable, Sendable {
         self.currentPreset = currentPreset
         self.antiAliasing = antiAliasing
         self.fsrMode = fsrMode
+        self.dlssMode = dlssMode
+        self.frameGeneration = frameGeneration
         self.vsync = vsync
         self.frameLimiter = frameLimiter
         self.raytracedShadows = raytracedShadows
@@ -144,6 +154,8 @@ public struct MSFSUserCfgManager: Sendable {
         var preset: String?
         var aa: String?
         var fsr: String?
+        var dlss: String?
+        var frameGen: String?
         var vsync: Bool?
         var frameLimiter: Int?
         var rtShadows: Bool?
@@ -178,6 +190,8 @@ public struct MSFSUserCfgManager: Sendable {
             case "Video":
                 if key == "AntiAliasing" { aa = value }
                 else if key == "FSRMode" { fsr = value }
+                else if key == "DLSSMode" { dlss = value }
+                else if key == "FrameGeneration" { frameGen = value }
                 else if key == "VSync" { vsync = (value == "1") }
                 else if key == "FrameLimiter" { frameLimiter = Int(value) }
             case "Graphics":
@@ -210,6 +224,8 @@ public struct MSFSUserCfgManager: Sendable {
             currentPreset: preset,
             antiAliasing: aa,
             fsrMode: fsr,
+            dlssMode: dlss,
+            frameGeneration: frameGen,
             vsync: vsync,
             frameLimiter: frameLimiter,
             raytracedShadows: rtShadows,
@@ -308,6 +324,77 @@ public struct MSFSUserCfgManager: Sendable {
         ])
         try fs.writeDataAtomically(Data(updated.utf8), to: url)
         return Self.parse(updated, filePath: url.path, hasBackup: true)
+    }
+
+    /// Surgically updates MSFS 2024's upscaling (`AntiAliasing`, `DLSSMode`) and `FrameGeneration`
+    /// (`DLSSG` / `NONE`) in `UserCfg.opt` before launching the simulator so Frame Generation initializes
+    /// cleanly on a cold boot without triggering the live Streamline swapchain-recreate crash.
+    @discardableResult
+    public func setUpscaling(
+        antiAliasing: String? = nil,
+        dlssMode: String? = nil,
+        frameGeneration: String? = nil,
+        inPrefix prefix: URL
+    ) throws -> MSFSUserCfgState {
+        try setUpscaling(
+            antiAliasing: antiAliasing,
+            dlssMode: dlssMode,
+            frameGeneration: frameGeneration,
+            at: Self.userCfgURL(for: prefix)
+        )
+    }
+
+    @discardableResult
+    public func setUpscaling(
+        antiAliasing: String? = nil,
+        dlssMode: String? = nil,
+        frameGeneration: String? = nil,
+        at url: URL
+    ) throws -> MSFSUserCfgState {
+        guard fs.fileExists(at: url) else {
+            throw NSError(
+                domain: "MSFSUserCfgManager",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "UserCfg.opt was not found at \(url.path). Launch MSFS 2024 once first."]
+            )
+        }
+        let original = String(decoding: try fs.readData(at: url), as: UTF8.self)
+        var overrides: [String: String] = [:]
+        if let antiAliasing, !antiAliasing.isEmpty {
+            overrides["Video.AntiAliasing"] = antiAliasing
+        }
+        if let frameGeneration, !frameGeneration.isEmpty {
+            overrides["Video.FrameGeneration"] = frameGeneration
+        }
+        if let dlssMode, !dlssMode.isEmpty {
+            overrides["Video.DLSSMode"] = dlssMode
+        }
+        let updated = Self.rewriting(original, overrides: overrides)
+        let state = Self.parse(updated, filePath: url.path, hasBackup: true)
+
+        // `rewriting` changes the value of a setting the file has, and adds none. A setting the file
+        // lacks would be left as it was: say so, and write nothing, rather than report half a change.
+        let written = [
+            "Video.AntiAliasing": state.antiAliasing,
+            "Video.FrameGeneration": state.frameGeneration,
+            "Video.DLSSMode": state.dlssMode,
+        ].compactMapValues { $0 }
+        let missing = overrides.filter { written[$0.key] != $0.value }
+            .map { String($0.key.dropFirst("Video.".count)) }
+            .sorted()
+        guard missing.isEmpty else {
+            throw NSError(
+                domain: "MSFSUserCfgManager",
+                code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "UserCfg.opt has no \(missing.joined(separator: ", ")) setting to change, so nothing was written. Launch MSFS 2024 once and quit so it writes its video settings, then try again."]
+            )
+        }
+        let backup = Self.backupURL(for: url)
+        if !fs.fileExists(at: backup) {
+            try fs.copyItem(from: url, to: backup)
+        }
+        try fs.writeDataAtomically(Data(updated.utf8), to: url)
+        return state
     }
 
     /// Pure text transform replacing only `{Graphics ...}` quality knobs and `{Video} VSync/FrameLimiter`.

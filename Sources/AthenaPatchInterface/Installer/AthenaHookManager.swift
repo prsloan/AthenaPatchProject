@@ -104,6 +104,7 @@ public struct AthenaHookManager: Sendable {
     ///    one, or one saved before the defaults moved into the binaries and not re-applied since.
     public static let earlyFEXEnvKeys: [String] = [
         "CX_GRAPHICS_BACKEND",
+        "D3DM_ENABLE_METALFX",
         "DXVK_RELAX_FEATURES",
         "FEX_DYNAMICL1CACHE",
         "HB_FEX_MAPJIT",

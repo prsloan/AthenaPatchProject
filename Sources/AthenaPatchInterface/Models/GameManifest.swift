@@ -112,19 +112,53 @@ public struct RunnerStackConfig: Codable, Equatable, Sendable {
     /// Optional per-runner Wine/FEX payload overlays paired with the build-independent `GameManifest.payloads`.
     /// When present, `RunnerStackStrategy` requires the active runner to match one variant before installing.
     public let runnerVariants: [RunnerStackVariant]?
+    /// Optional alternate `.env` overrides when the user selects D3DMetal 4 + MetalFX instead of the
+    /// manifest's default backend. An empty string value removes that key from the expected profile.
+    public let d3dMetalEnv: [String: String]?
 
     public init(
         materializePaths: [String] = [],
         moltenVKCacheFormat: String? = nil,
         moltenVKCacheSubpath: String? = nil,
         runningProcessPattern: String? = nil,
-        runnerVariants: [RunnerStackVariant]? = nil
+        runnerVariants: [RunnerStackVariant]? = nil,
+        d3dMetalEnv: [String: String]? = nil
     ) {
         self.materializePaths = materializePaths
         self.moltenVKCacheFormat = moltenVKCacheFormat
         self.moltenVKCacheSubpath = moltenVKCacheSubpath
         self.runningProcessPattern = runningProcessPattern
         self.runnerVariants = runnerVariants
+        self.d3dMetalEnv = d3dMetalEnv
+    }
+
+    /// Whether a profile's `values` select D3DMetal as the graphics backend.
+    public static func selectsD3DMetal(_ values: [String: String]) -> Bool {
+        values["CX_GRAPHICS_BACKEND"]?.lowercased() == "d3dmetal"
+    }
+
+    /// `values` with `d3dMetalEnv` laid over them: each of its keys set, or removed where its value
+    /// is empty. `values` unchanged when the manifest declares no `d3dMetalEnv`.
+    public func applyingD3DMetalEnv(to values: [String: String]) -> [String: String] {
+        var result = values
+        for (key, value) in d3dMetalEnv ?? [:] {
+            if value.isEmpty {
+                result.removeValue(forKey: key)
+            } else {
+                result[key] = value
+            }
+        }
+        return result
+    }
+}
+
+extension GameManifest {
+    /// The standard `.env` values for the graphics backend a saved profile selects: `standard`
+    /// itself, or with `runnerStack.d3dMetalEnv` laid over it once `saved` selects D3DMetal. So a
+    /// backend switch reads as up to date, and patching adds no key that belongs to the other backend.
+    public func standardProfileValues(_ standard: [String: String], forBackendOf saved: [String: String]?) -> [String: String] {
+        guard let saved, RunnerStackConfig.selectsD3DMetal(saved), let runnerStack else { return standard }
+        return runnerStack.applyingD3DMetalEnv(to: standard)
     }
 }
 

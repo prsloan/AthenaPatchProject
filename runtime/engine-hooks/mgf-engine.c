@@ -61,6 +61,7 @@ void mgf_direct_syscall_arm(const struct np_plugin_api *, const struct mach_head
 void mgf_once_reentry_arm(const struct np_plugin_api *, const struct mach_header_64 *, intptr_t);
 void mgf_enumerator_name_arm(const struct np_plugin_api *, const struct mach_header_64 *, intptr_t);
 void mgf_d3dmetal_hookable_start(void);
+void athena_msfs_d3dmetal_start(void);
 
 // A fix either arms through ntdll.so (arm, when the host sees it) or starts by itself (start).
 static const struct fix {
@@ -80,6 +81,7 @@ static const struct fix {
     {"once-reentry", mgf_once_reentry_arm, NULL, {0}},  // every game
     {"enumerator-name", mgf_enumerator_name_arm, NULL, {4080220}},
     {"d3dmetal-hookable", NULL, mgf_d3dmetal_hookable_start, {4080220}},
+    {"msfs-d3dmetal", NULL, athena_msfs_d3dmetal_start, {2537590}},
 };
 #define COUNT (sizeof(FIXES) / sizeof(FIXES[0]))
 

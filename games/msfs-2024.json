@@ -11,12 +11,13 @@
   "uiExtensionId": "msfs-2024",
   "recommendedCompatTool": {
     "pattern": "notproton-fex-41428,notproton-fex-41303",
-    "label": "NotProton CrossOver Preview 41428 or 41303 (FEX)",
-    "reason": "Required for CrossOver 27.0.0.41428 or 41303 ARM64EC FEX runtime, x86 debug registers, and the patched vkd3d-proton + MoltenVK graphics stack."
+    "label": "NotProton CrossOver Preview 41428 or 41303 (ARM64)",
+    "reason": "Required for CrossOver 27.0.0.41428 or 41303 ARM64EC runtime (labeled 'CrossOver ... - ARM64' in NotProton 1.3.2+), x86 debug registers, and the patched graphics stack."
   },
   "summary": "Flies smoothly on Apple Silicon with patched CrossOver Preview (FEX) graphics and runtime fixes, plus one-click graphics presets, BeyondATC / VATSIM support, and native Navigraph & EFB telemetry through simConnect are.",
   "technicalSummary": "Flies smoothly on Apple Silicon via a patched CrossOver Preview 27.0.0.41428 (Wine 11.23) or 27.0.0.41303 (Wine 11.21) FEX (ARM64EC) + vkd3d-proton + MoltenVK runner stack (37-46 fps with Terrain Displacement Mapping ON on M5 Pro). Includes x86 debug registers for protection startup, FEX keep-AFP exit optimization, process-local Wine waitable timers, async XInput rumble, MoltenVK tail arrays (hb5), tile-memory and buffer-pool leak fixes, B-29 zero-churn tessellation temp buffers, B-32 interleaved tessellation batching with exact reflection strides and heapTextureSizeAndAlign caching, pre-SPIR-V geometry-shader fast-fail, unified-memory VRAM capping on <=36 GB Macs, and viewport-bounded attachment-less render passes.",
   "testedHardware": [
+    "MacBook Pro M5 Pro (48 GB, macOS 27.3, CrossOver Preview 27.0.0.41428 FEX / Wine 11.23, D3DMetal 4.0b4 + MetalFX 4 Temporal & Frame Interpolation)",
     "MacBook Pro M5 Pro (48 GB, macOS 27.3, CrossOver Preview 27.0.0.41428 FEX / Wine 11.23, vkd3d-proton 3.0.1 + MoltenVK 1.4.2)",
     "MacBook Pro M5 Pro (48 GB, macOS 27.3, CrossOver Preview 27.0.0.41303 FEX / Wine 11.21, vkd3d-proton 3.0.1 + MoltenVK 1.4.2)"
   ],
@@ -24,11 +25,19 @@
   "payloadArchive": "msfs2024-fex-stack.tar.gz",
   "runnerStack": {
     "materializePaths": [
-      "lib/aarch64"
+      "lib/aarch64",
+      "lib/wine/aarch64-windows",
+      "lib/wine/aarch64-unix"
     ],
     "moltenVKCacheFormat": "hb5",
     "moltenVKCacheSubpath": "highball/FlightSimulator2024.exe",
     "runningProcessPattern": "[M]SFS2024[/\\\\]FlightSimulator2024[.]exe",
+    "d3dMetalEnv": {
+      "CX_GRAPHICS_BACKEND": "d3dmetal",
+      "D3DM_ENABLE_METALFX": "1",
+      "WINEDLLOVERRIDES": "gameoverlayrenderer64,gameoverlayrenderer=d",
+      "DXVK_RELAX_FEATURES": ""
+    },
     "runnerVariants": [
       {
         "runnerPattern": "crossover-27.0.0.41303-fex",
@@ -355,6 +364,7 @@
     "HB_FEX_MAPJIT": "1",
     "MVK_CONFIG_LOG_LEVEL": "1",
     "NOTPROTON_ENV_WINEDEBUG": "-all",
+    "NOTPROTON_ENV_JSC_useJIT": "false",
     "NOTPROTON_ATHENA_2537590": "1"
   },
   "builtInEnv": {
@@ -386,11 +396,14 @@
     }
   ],
   "tips": [
-    "First-time setup: select NotProton CrossOver Preview 41428 (FEX) or 41303 (FEX) in Steam and launch MSFS 2024 once so NotProton creates its per-game runner clone and Wine prefix, then quit and click Apply Latest Patch.",
-    "Athena Patch automatically loads the runtime flags from 2537590.env (via athena-2537590.conf + athena-engine.dylib) — only WINEMSYNC=1 NOTPROTON_ENV_WINEDEBUG=-all NOTPROTON_ATHENA_2537590=1 %command% is needed in Steam Launch Options.",
+    "First-time setup: select NotProton CrossOver Preview 41428 or 41303 (labeled 'CrossOver 2026 12 11 - ARM64' in NotProton 1.3.2+) in Steam and launch MSFS 2024 once so NotProton creates its per-game runner clone and Wine prefix, then quit and click Apply Latest Patch.",
+    "Athena Patch automatically loads the runtime flags from 2537590.env (via athena-2537590.conf + athena-engine.dylib) — only WINEMSYNC=1 NOTPROTON_ENV_WINEDEBUG=-all NOTPROTON_ENV_JSC_useJIT=false NOTPROTON_ATHENA_2537590=1 %command% is needed in Steam Launch Options.",
+    "D3DMetal 4 + MetalFX 4 (CrossOver Preview 41428+): switch the Graphics Backend in the Runner Stack card to unlock NVIDIA DLSS (mapped to MetalFX 4 Temporal) and DLSS Frame Generation (MetalFX Frame Interpolation). In a 787-10 at KLAX on M5 Pro, DLSS Quality + Frame Gen reaches 56-64 fps (and DLAA + Frame Gen reaches 49-64 fps with sharper glass-cockpit digits) vs. 29-39 fps on native TAA, with lower VRAM usage.",
+    "Known Issue — Live Frame Generation Toggle: enabling NVIDIA DLSS Frame Generation (DLSSG) live mid-session can crash on Start Flight (SEH 0xC0000005). Toggle Frame Generation before launching using the Graphics Preset Helper below, or save it in Settings, quit MSFS 2024, and relaunch cold. Switching DLSS Quality / Balanced / DLAA live does not crash.",
+    "Cockpit Tooltips & Free-Look Panning: Athena Patch disables CoherentGT JavaScriptCore double-JIT by default (NOTPROTON_ENV_JSC_useJIT=false) to eliminate severe cockpit hover-over tooltip hangs (zero 4 KB JIT VM fragmentation and NtProtectVirtualMemory SMC stalls). On 36-48 GB Macs, setting Offscreen Terrain Pre-Caching to Ultra also smooths fast free-look panning.",
     "Use the optional Graphics Preset helper (High / Medium / Low) if you want quick Apple Silicon-tuned UserCfg.opt presets, or leave it untouched to manage all graphics settings inside the simulator.",
     "Enable Dev Mode in the MSFS 2024 Runner Stack card when you need Metal HUD, 1-second frame/memory stats (HB_MVK_BARRIERSTAT), or fault counters (HB_FAULTSTAT).",
-    "Startup takes ~3.5 minutes on all platforms because the simulator paces initialization against VBlank at 60 fps; subsequent launches reuse the preserved hb5 MoltenVK pipeline cache."
+    "Startup takes ~3.5 minutes on all platforms because the simulator paces initialization against VBlank at 60 fps; subsequent launches reuse the preserved pipeline cache."
   ],
   "credits": [
     {

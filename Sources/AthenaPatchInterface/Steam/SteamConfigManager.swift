@@ -105,6 +105,7 @@ public struct SteamConfigManager: Sendable {
         "NOTPROTON_GAME_MODE",
         "NOTPROTON_RAW_CONTROLLERS",
         "NOTPROTON_ENV_WINEDEBUG",
+        "NOTPROTON_ENV_JSC_useJIT",
         "CX_GRAPHICS_BACKEND",
         "MGF_FANS",
     ]
@@ -138,6 +139,18 @@ public struct SteamConfigManager: Sendable {
         appendSwitchIfOn("NOTPROTON_RETINA")
         if let winedebug = env["NOTPROTON_ENV_WINEDEBUG"], !winedebug.isEmpty {
             tokens.append("NOTPROTON_ENV_WINEDEBUG=\(winedebug)")
+        }
+        // Pass through any other pre-Wine NOTPROTON_ENV_* overrides declared in `defaultEnv`
+        // (e.g. mixed-case Windows PE env vars like NOTPROTON_ENV_JSC_useJIT=false that
+        // NotProton's uppercase-only plugin conf cannot carry).
+        for key in env.keys.sorted()
+            where key.hasPrefix("NOTPROTON_ENV_") && key != "NOTPROTON_ENV_WINEDEBUG" && preWineKeys.contains(key) {
+            if let value = env[key], !value.isEmpty {
+                let token = "\(key)=\(value)"
+                if !tokens.contains(token) {
+                    tokens.append(token)
+                }
+            }
         }
         if let plugin = manifest.notProtonPlugin {
             let token = "\(plugin.pluginId)=1"
@@ -530,6 +543,7 @@ public struct SteamConfigManager: Sendable {
         "WINEMSYNC",
         "NOTPROTON_RETINA",
         "NOTPROTON_ENV_WINEDEBUG",
+        "NOTPROTON_ENV_JSC_useJIT",
         "NOTPROTON_ROSETTA_TRAP_BOOST",
     ]
 

@@ -32,6 +32,9 @@ public struct RunnerStackInspection: Equatable, Sendable {
     public let matchedVariantLabel: String?
     /// `false` when `runnerVariants` is configured and `activeRunnerName` does not match any supported variant.
     public let isRunnerSupported: Bool
+    /// `true` when the active shared CrossOver runner ships native ARM64EC D3DMetal + MetalFX libraries
+    /// (`lib/apple_gptk/wine/aarch64-windows/d3d12.dll` and `lib/apple_gptk/wine/aarch64-unix/nvngx.so`).
+    public let supportsArm64D3DMetal: Bool
 
     public init(
         runnerCloneExists: Bool,
@@ -45,7 +48,8 @@ public struct RunnerStackInspection: Equatable, Sendable {
         isGameRunning: Bool,
         activeRunnerName: String? = nil,
         matchedVariantLabel: String? = nil,
-        isRunnerSupported: Bool = true
+        isRunnerSupported: Bool = true,
+        supportsArm64D3DMetal: Bool = false
     ) {
         self.runnerCloneExists = runnerCloneExists
         self.runnerClonePath = runnerClonePath
@@ -59,6 +63,7 @@ public struct RunnerStackInspection: Equatable, Sendable {
         self.activeRunnerName = activeRunnerName
         self.matchedVariantLabel = matchedVariantLabel
         self.isRunnerSupported = isRunnerSupported
+        self.supportsArm64D3DMetal = supportsArm64D3DMetal
     }
 }
 
@@ -239,6 +244,13 @@ public struct RunnerStackStrategy: FixStrategy {
             isSupported = false
         }
 
+        let supportsArm64D3DMetal: Bool = {
+            guard let shared else { return false }
+            let d3d12 = shared.appendingPathComponent("lib/apple_gptk/wine/aarch64-windows/d3d12.dll")
+            let nvngx = shared.appendingPathComponent("lib/apple_gptk/wine/aarch64-unix/nvngx.so")
+            return fs.fileExists(at: d3d12) && fs.fileExists(at: nvngx)
+        }()
+
         return RunnerStackInspection(
             runnerCloneExists: cloneExists,
             runnerClonePath: runnerDir.path,
@@ -251,7 +263,8 @@ public struct RunnerStackStrategy: FixStrategy {
             isGameRunning: running,
             activeRunnerName: activeName,
             matchedVariantLabel: matchedLabel,
-            isRunnerSupported: isSupported
+            isRunnerSupported: isSupported,
+            supportsArm64D3DMetal: supportsArm64D3DMetal
         )
     }
 

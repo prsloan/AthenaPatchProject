@@ -361,4 +361,243 @@ final class MSFS2024ServiceTests: XCTestCase {
         XCTAssertNotEqual(decoded.summary, decoded.technicalSummary)
         XCTAssertNil(game.technicalSummary)
     }
+
+    func testSetGraphicsBackendSwitchesBetweenD3DMetalFXAndVkd3d() throws {
+        let msfs = services.msfs2024
+        XCTAssertEqual(msfs.graphicsBackend(for: entry()), .vkd3dMoltenVK)
+
+        let d3dmProfile = try msfs.setGraphicsBackend(.d3dMetalFX, for: entry())
+        XCTAssertEqual(MSFSGraphicsBackend.current(in: d3dmProfile), .d3dMetalFX)
+        XCTAssertEqual(d3dmProfile.values["CX_GRAPHICS_BACKEND"], "d3dmetal")
+        XCTAssertEqual(d3dmProfile.values["D3DM_ENABLE_METALFX"], "1")
+        XCTAssertEqual(d3dmProfile.values["WINEDLLOVERRIDES"], MSFSGraphicsBackend.d3dMetalOverrides)
+        XCTAssertNil(d3dmProfile.values["DXVK_RELAX_FEATURES"])
+
+        let confText = AthenaHookManager.renderGameProfileConf(for: game, profile: d3dmProfile)
+        XCTAssertTrue(confText.contains("env = CX_GRAPHICS_BACKEND=d3dmetal"))
+        XCTAssertTrue(confText.contains("env = D3DM_ENABLE_METALFX=1"))
+        XCTAssertTrue(confText.contains("overrides = \(MSFSGraphicsBackend.d3dMetalOverrides)"))
+
+        let vkd3dProfile = try msfs.setGraphicsBackend(.vkd3dMoltenVK, for: entry())
+        XCTAssertEqual(MSFSGraphicsBackend.current(in: vkd3dProfile), .vkd3dMoltenVK)
+        XCTAssertEqual(vkd3dProfile.values["CX_GRAPHICS_BACKEND"], "wined3d")
+        XCTAssertNil(vkd3dProfile.values["D3DM_ENABLE_METALFX"])
+        XCTAssertEqual(vkd3dProfile.values["DXVK_RELAX_FEATURES"], "1")
+        XCTAssertEqual(vkd3dProfile.values["WINEDLLOVERRIDES"], MSFSGraphicsBackend.vkd3dDefaultOverrides)
+    }
+
+    func testMergingDLLOverridesKeepsOnlyTheUsersOwnEntries() {
+        let vkd3d = MSFSGraphicsBackend.vkd3dDefaultOverrides
+        let d3dMetal = MSFSGraphicsBackend.d3dMetalOverrides
+        func merged(_ current: String?, to target: String) -> String {
+            MSFSGraphicsBackend.mergingDLLOverrides(current: current, standards: [vkd3d, d3dMetal], target: target)
+        }
+
+        // A profile with a backend's own value, or none, gets exactly the other backend's.
+        XCTAssertEqual(merged(vkd3d, to: d3dMetal), d3dMetal)
+        XCTAssertEqual(merged(d3dMetal, to: vkd3d), vkd3d)
+        XCTAssertEqual(merged(nil, to: d3dMetal), d3dMetal)
+
+        // What the user added, about DLLs neither backend names, goes with the switch both ways.
+        let custom = vkd3d + ";winhttp=n,b; dinput8 = n "
+        XCTAssertEqual(merged(custom, to: d3dMetal), d3dMetal + ";winhttp=n,b;dinput8 = n")
+        XCTAssertEqual(merged(d3dMetal + ";winhttp=n,b", to: vkd3d), vkd3d + ";winhttp=n,b")
+
+        // An entry the user edited that names a backend's DLL does not: on D3DMetal it would
+        // force vkd3d's d3d12 back in.
+        XCTAssertEqual(merged("d3d12,D3D11=n,b;winhttp=n,b;gameoverlayrenderer=n", to: d3dMetal), d3dMetal + ";winhttp=n,b")
+        XCTAssertEqual(merged("winhttp=n,b", to: ""), "winhttp=n,b")
+    }
+
+    func testSetGraphicsBackendKeepsTheUsersOwnDLLOverridesAcrossARoundTrip() throws {
+        let msfs = services.msfs2024
+        var profile = try msfs.setGraphicsBackend(.vkd3dMoltenVK, for: entry())
+        profile.values["WINEDLLOVERRIDES"] = MSFSGraphicsBackend.vkd3dDefaultOverrides + ";winhttp=n,b"
+        profile.values["MY_OWN_SETTING"] = "1"
+        try services.engine.profileStore.saveProfile(profile, headerComment: nil)
+
+        let d3dm = try msfs.setGraphicsBackend(.d3dMetalFX, for: entry())
+        XCTAssertEqual(d3dm.values["WINEDLLOVERRIDES"], MSFSGraphicsBackend.d3dMetalOverrides + ";winhttp=n,b")
+        XCTAssertEqual(d3dm.values["MY_OWN_SETTING"], "1")
+        XCTAssertNil(d3dm.values["DXVK_RELAX_FEATURES"])
+
+        let back = try msfs.setGraphicsBackend(.vkd3dMoltenVK, for: entry())
+        XCTAssertEqual(back.values["WINEDLLOVERRIDES"], MSFSGraphicsBackend.vkd3dDefaultOverrides + ";winhttp=n,b")
+        XCTAssertEqual(back.values["MY_OWN_SETTING"], "1")
+        XCTAssertNil(back.values["D3DM_ENABLE_METALFX"])
+        XCTAssertEqual(back.values, profile.values)
+    }
+
+    func testSetUpscalingWritesNothingWhenUserCfgLacksASetting() throws {
+        // The fixture's {Video} has a Resolution only.
+        let before = try Data(contentsOf: userCfgURL)
+        XCTAssertThrowsError(
+            try services.msfs2024.setUpscaling(antiAliasing: "DLSS", dlssMode: "QUALITY", frameGeneration: "DLSSG", for: entry())
+        ) { error in
+            let message = error.localizedDescription
+            XCTAssertTrue(message.contains("AntiAliasing, DLSSMode, FrameGeneration"), message)
+            XCTAssertTrue(message.contains("nothing was written"), message)
+        }
+        XCTAssertEqual(try Data(contentsOf: userCfgURL), before)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: MSFSUserCfgManager.backupURL(for: userCfgURL).path))
+
+        // One setting short is as much a refusal as three.
+        let partial = "Version 66\n{Video\n\tAntiAliasing TAA\n\tDLSSMode AUTO\n}\n"
+        try Data(partial.utf8).write(to: userCfgURL)
+        XCTAssertThrowsError(
+            try services.msfs2024.setUpscaling(antiAliasing: "DLSS", dlssMode: "DLAA", frameGeneration: "NONE", for: entry())
+        ) { error in
+            XCTAssertTrue(error.localizedDescription.contains("no FrameGeneration setting"), error.localizedDescription)
+        }
+        XCTAssertEqual(try String(contentsOf: userCfgURL, encoding: .utf8), partial)
+    }
+
+    func testSwitchingBackToVkd3dResetsDLSSAndFrameGenerationInUserCfg() throws {
+        let cfg = "Version 66\n{Video\n\tAntiAliasing DLSS\n\tDLSSMode DLAA\n\tFSRMode BALANCED\n\tFrameGeneration DLSSG\n}\n"
+        try Data(cfg.utf8).write(to: userCfgURL)
+        let msfs = services.msfs2024
+
+        let reset = try XCTUnwrap(try msfs.resetD3DMetalOnlyUpscaling(for: entry()))
+        XCTAssertEqual(reset.antiAliasing, "TAA")
+        XCTAssertEqual(reset.frameGeneration, "NONE")
+        XCTAssertEqual(reset.dlssMode, "DLAA", "the DLSS quality is kept for a switch back to D3DMetal")
+        XCTAssertTrue(reset.hasBackup)
+
+        // With neither in use there is nothing to do, and no write.
+        XCTAssertNil(try msfs.resetD3DMetalOnlyUpscaling(for: entry()))
+
+        // Frame Generation alone is switched off, and another anti-aliasing is left as it is.
+        try Data(cfg.replacingOccurrences(of: "AntiAliasing DLSS", with: "AntiAliasing FSR2").utf8).write(to: userCfgURL)
+        let fgOnly = try XCTUnwrap(try msfs.resetD3DMetalOnlyUpscaling(for: entry()))
+        XCTAssertEqual(fgOnly.antiAliasing, "FSR2")
+        XCTAssertEqual(fgOnly.frameGeneration, "NONE")
+
+        // A partial UserCfg.opt with AntiAliasing DLSS but no FrameGeneration line still resets cleanly.
+        try Data("Version 66\n{Video\n\tAntiAliasing DLSS\n}\n".utf8).write(to: userCfgURL)
+        let aaOnly = try XCTUnwrap(try msfs.resetD3DMetalOnlyUpscaling(for: entry()))
+        XCTAssertEqual(aaOnly.antiAliasing, "TAA")
+        XCTAssertNil(aaOnly.frameGeneration)
+
+        // Nor before the simulator has written a UserCfg.opt.
+        try FileManager.default.removeItem(at: userCfgURL)
+        XCTAssertNil(try msfs.resetD3DMetalOnlyUpscaling(for: entry()))
+    }
+
+    func testSetUpscalingUpdatesDLSSAndFrameGenerationPreLaunch() throws {
+        let cfgWithUpscaling = """
+        Version 66
+        {Video
+        \tResolution 1512 982
+        \tAntiAliasing TAA
+        \tDLSSMode BALANCED
+        \tFrameGeneration NONE
+        \tVSync 0
+        }
+        {Graphics
+        \tPreset High
+        }
+        """
+        try Data(cfgWithUpscaling.utf8).write(to: userCfgURL)
+
+        let msfs = services.msfs2024
+        let initial = msfs.userCfgState(for: entry())
+        XCTAssertEqual(initial.antiAliasing, "TAA")
+        XCTAssertEqual(initial.dlssMode, "BALANCED")
+        XCTAssertEqual(initial.frameGeneration, "NONE")
+        XCTAssertFalse(initial.isDLSSFrameGenEnabled)
+
+        let updated = try msfs.setUpscaling(
+            antiAliasing: "DLSS",
+            dlssMode: "QUALITY",
+            frameGeneration: "DLSSG",
+            for: entry()
+        )
+        XCTAssertEqual(updated.antiAliasing, "DLSS")
+        XCTAssertEqual(updated.dlssMode, "QUALITY")
+        XCTAssertEqual(updated.frameGeneration, "DLSSG")
+        XCTAssertTrue(updated.isDLSSFrameGenEnabled)
+        XCTAssertTrue(updated.hasBackup)
+        XCTAssertEqual(updated.currentPreset, "High")
+
+        let offState = try msfs.setUpscaling(
+            antiAliasing: "DLSS",
+            dlssMode: "DLAA",
+            frameGeneration: "NONE",
+            for: entry()
+        )
+        XCTAssertEqual(offState.dlssMode, "DLAA")
+        XCTAssertEqual(offState.frameGeneration, "NONE")
+        XCTAssertFalse(offState.isDLSSFrameGenEnabled)
+    }
+
+    func testD3DMetalBackendDoesNotTriggerProfileDriftWhenDeclaredInManifest() throws {
+        let msfsURL = AthenaLocations.resolve().gamesDirectory.appendingPathComponent("msfs-2024.json")
+        let manifest = try JSONDecoder().decode(GameManifest.self, from: Data(contentsOf: msfsURL))
+        let hw = HardwareProfile(
+            chipBrand: "Apple M5 Pro", chipFamily: .m5, macOSMajor: 27, macOSMinor: 3, logicalCores: 18, memoryGB: 48
+        )
+        let recommended = HardwarePresetResolver().resolve(for: manifest, hardware: hw)
+        let installed = InstalledGame(
+            steamAppId: MSFS2024.steamAppId,
+            name: manifest.title,
+            installDirectory: tmpDir,
+            compatDataPrefix: prefix
+        )
+        let baseEntry = LibraryEntry(
+            manifest: manifest,
+            installation: installed,
+            fixStatus: .installed,
+            activeProfile: recommended.profile,
+            recommendedProfile: recommended
+        )
+        XCTAssertEqual(baseEntry.patchState, .upToDate)
+
+        let d3dmProfile = try services.msfs2024.setGraphicsBackend(.d3dMetalFX, for: baseEntry)
+        let d3dmEntry = LibraryEntry(
+            manifest: manifest,
+            installation: installed,
+            fixStatus: .installed,
+            activeProfile: d3dmProfile,
+            recommendedProfile: recommended
+        )
+        XCTAssertEqual(d3dmEntry.patchState, .upToDate)
+        XCTAssertFalse(d3dmEntry.hasCustomProfileOverrides)
+        XCTAssertNil(d3dmEntry.expectedProfileValues["DXVK_RELAX_FEATURES"])
+        XCTAssertEqual(d3dmEntry.expectedProfileValues["D3DM_ENABLE_METALFX"], "1")
+    }
+
+    func testRunnerStackDetectsArm64D3DMetalCapabilityFromFilesOnDisk() throws {
+        let fm = FileManager.default
+        let launchers = tmpDir.appendingPathComponent("launchers", isDirectory: true)
+        let sharedBase = tmpDir.appendingPathComponent("runners/crossover-future-preview/CrossOver", isDirectory: true)
+        let sharedBin = sharedBase.appendingPathComponent("bin", isDirectory: true)
+        try fm.createDirectory(at: sharedBin, withIntermediateDirectories: true)
+
+        let runnerDir = launchers.appendingPathComponent("\(MSFS2024.steamAppId)/runner", isDirectory: true)
+        try fm.createDirectory(at: runnerDir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: runnerDir.appendingPathComponent("bin"), withDestinationURL: sharedBin)
+
+        let strategy = RunnerStackStrategy(
+            runtimeDirectory: tmpDir,
+            notProtonLaunchersDirectory: launchers,
+            darwinUserCacheDirectory: nil,
+            isProcessRunning: { _ in false }
+        )
+
+        // Without native arm64 D3DMetal libraries on disk -> unsupported (regardless of runner name).
+        let before = strategy.inspect(manifest: game, installation: nil)
+        XCTAssertTrue(before.runnerCloneExists)
+        XCTAssertFalse(before.supportsArm64D3DMetal)
+
+        // With native arm64 d3d12.dll + nvngx.so present -> supported on any runner version/name.
+        let d3d12 = sharedBase.appendingPathComponent("lib/apple_gptk/wine/aarch64-windows/d3d12.dll")
+        let nvngx = sharedBase.appendingPathComponent("lib/apple_gptk/wine/aarch64-unix/nvngx.so")
+        try fm.createDirectory(at: d3d12.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: nvngx.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("pe".utf8).write(to: d3d12)
+        try Data("so".utf8).write(to: nvngx)
+
+        let after = strategy.inspect(manifest: game, installation: nil)
+        XCTAssertTrue(after.supportsArm64D3DMetal)
+    }
 }

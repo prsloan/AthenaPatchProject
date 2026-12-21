@@ -15,6 +15,7 @@ bash runtime/tests/resampledmo/run.sh
 
 echo "==> [3/5] Universal athena-engine.dylib, athena-winemac.dylib & athena-pipeline-cache.dylib builds + native tests"
 bash runtime/tests/engine_profile_e2e/run.sh
+bash runtime/tests/msfs_d3dmetal/run.sh
 bash runtime/tests/winemac_hooks/run.sh
 bash scripts/build-pipeline-cache.sh
 
