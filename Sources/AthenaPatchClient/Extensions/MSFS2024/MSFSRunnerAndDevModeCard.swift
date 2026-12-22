@@ -71,7 +71,7 @@ struct MSFSRunnerAndDevModeCard: View {
                     tint: aarch64Mat ? AthenaTheme.emerald : AthenaTheme.muted
                 )
 
-                let cacheFmt = inspection.moltenVKCacheFormat ?? "hb5"
+                let cacheFmt = inspection.moltenVKCacheFormat ?? "hb7"
                 AthenaStatusPill(
                     title: copy(Copy.msfs2024.runnerDiagnostics.pill.cacheTitle(format: cacheFmt)),
                     value: copy(Copy.msfs2024.runnerDiagnostics.pill.cacheValue(

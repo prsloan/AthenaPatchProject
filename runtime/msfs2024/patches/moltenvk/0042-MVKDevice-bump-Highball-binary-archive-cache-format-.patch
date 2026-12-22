@@ -1,0 +1,31 @@
+From fda1e7d838f34674686e80151f5563cb758a029c Mon Sep 17 00:00:00 2001
+From: prsloan <6308309+prsloan@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 17:52:43 -0800
+Subject: [PATCH] MVKDevice: bump Highball binary-archive cache format to hb7
+
+Invalidate stale hb5 pipeline caches containing SPIRV-Cross MSL shaders where
+mixed-usage bindless descriptor arrays were mis-typed as depth*<T>, and hb6
+caches written by the first version of that fix, whose sample_compare() calls
+lacked the depth cast and did not compile.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+index 65cb7123..0089ac8c 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKDevice.mm
+@@ -5957,7 +5957,7 @@ void MVKDevice::hbInitImplicitPipelineCache() {
+ 	for (size_t i = 0; i < VK_UUID_SIZE; i++) { snprintf(uuid + i * 2, 3, "%02x", dvcProps.pipelineCacheUUID[i]); }
+ 	// The file name carries this patch's own format tag: the pipelineCacheUUID does not change when the serialized
+ 	// layout does. Files of other tags in the folder are stale and removed.
+-	static const char* hbCacheFormat = "hb5";	// hb4: SPIRV-Cross argument_buffer_tail_array_limit serialized; hb5: its tail rule per struct
++	static const char* hbCacheFormat = "hb7";	// hb4: SPIRV-Cross argument_buffer_tail_array_limit serialized; hb5: its tail rule per struct; hb6: SPIRV-Cross mixed bindless depth arrays (Dref casts missing); hb7: Dref casts emitted
+ 	std::string tag = std::string("moltenvk-") + uuid + "-" + hbCacheFormat + "-";
+ 	std::string path = dir + "/" + tag + std::to_string(++deviceIndex) + ".bin";
+ 	for (NSString* name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath: [NSString stringWithUTF8String: dir.c_str()] error: nil]) {
+-- 
+2.56.0
+
