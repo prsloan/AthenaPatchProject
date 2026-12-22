@@ -1,0 +1,422 @@
+From c49258faec407f6c14b7b14f18a75ab6509e5215 Mon Sep 17 00:00:00 2001
+From: prsloan <6308309+prsloan@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 17:52:43 -0800
+Subject: [PATCH] MSL: Keep mixed-usage bindless descriptor arrays as texture*
+ and cast on Dref ops
+
+In bindless descriptor arrays (e.g. D3D12 SRV heaps translated by vkd3d-proton),
+a single SPIR-V image array variable can hold both RGBA color textures and depth
+textures at different indices. CombinedImageSamplerUsageHandler propagates any
+OpImageSampleDref* / OpImageDrefGather up to the entire array variable in
+comparison_ids, causing CompilerMSL to declare the entire array as depth*<T>
+and wrap every non-comparison sample()/read() in a scalar broadcast float4(R),
+corrupting G, B, and alpha (e.g. opaque white/noisy rain quads in MSFS 2024).
+
+On Metal 3.0+ with argument buffers, detect non-depth descriptor array variables
+used by both comparison and non-comparison image operations, keep their declared
+type as texture*<T>, and emit reinterpret_cast<addr_space depth*<T> &>(...) only
+at sample_compare() / gather_compare() call sites.
+---
+ spirv_glsl.cpp |   2 +-
+ spirv_msl.cpp  | 317 ++++++++++++++++++++++++++++++++++++++++++++++++-
+ spirv_msl.hpp  |   3 +
+ 3 files changed, 316 insertions(+), 6 deletions(-)
+
+diff --git a/spirv_glsl.cpp b/spirv_glsl.cpp
+index a296ed1a..0558da04 100644
+--- a/spirv_glsl.cpp
++++ b/spirv_glsl.cpp
+@@ -13838,7 +13838,7 @@ void CompilerGLSL::emit_instruction(const Instruction &instruction)
+ 			// Copying these things really make no sense, but
+ 			// seems to be allowed anyways.
+ 			auto &e = emit_op(result_type, id, to_expression(rhs), true, true);
+-			if (pointer)
++			if (pointer || type_is_opaque_value(get<SPIRType>(result_type)))
+ 			{
+ 				auto *var = maybe_get_backing_variable(rhs);
+ 				e.loaded_from = var ? var->self : ID(0);
+diff --git a/spirv_msl.cpp b/spirv_msl.cpp
+index a9eb1452..54644b9f 100644
+--- a/spirv_msl.cpp
++++ b/spirv_msl.cpp
+@@ -1752,6 +1752,7 @@ string CompilerMSL::compile()
+ 	build_function_control_flow_graphs_and_analyze();
+ 	update_active_builtins();
+ 	analyze_image_and_sampler_usage();
++	analyze_mixed_depth_image_arrays();
+ 	analyze_sampled_image_usage();
+ 	analyze_interlocked_resource_usage();
+ 	analyze_workgroup_variables();
+@@ -12314,7 +12315,7 @@ string CompilerMSL::to_function_name(const TextureFunctionNameArguments &args)
+ 	if (msl_options.swizzle_texture_samples && args.base.is_gather && !is_dynamic_img_sampler &&
+ 	    (!constexpr_sampler || !constexpr_sampler->ycbcr_conversion_enable))
+ 	{
+-		bool is_compare = comparison_ids.count(img);
++		bool is_compare = args.has_dref || comparison_ids.count(img);
+ 		add_spv_func_and_recompile(is_compare ? SPVFuncImplGatherCompareSwizzle : SPVFuncImplGatherSwizzle);
+ 		return is_compare ? "spvGatherCompareSwizzle" : "spvGatherSwizzle";
+ 	}
+@@ -12323,7 +12324,7 @@ string CompilerMSL::to_function_name(const TextureFunctionNameArguments &args)
+ 	if (args.has_array_offsets && !is_dynamic_img_sampler &&
+ 	    (!constexpr_sampler || !constexpr_sampler->ycbcr_conversion_enable))
+ 	{
+-		bool is_compare = comparison_ids.count(img);
++		bool is_compare = args.has_dref || comparison_ids.count(img);
+ 		add_spv_func_and_recompile(is_compare ? SPVFuncImplGatherCompareConstOffsets : SPVFuncImplGatherConstOffsets);
+ 		return is_compare ? "spvGatherCompareConstOffsets" : "spvGatherConstOffsets";
+ 	}
+@@ -12438,7 +12439,11 @@ string CompilerMSL::to_function_name(const TextureFunctionNameArguments &args)
+ 	}
+ 	else
+ 	{
+-		fname = to_expression(combined ? combined->image : img) + ".";
++		VariableID tex_id = combined ? combined->image : img;
++		string tex_expr = to_expression(tex_id);
++		if (args.has_dref)
++			tex_expr = cast_to_depth_image_if_needed(tex_expr, tex_id, *args.base.imgtype);
++		fname = tex_expr + ".";
+ 
+ 		// Texture function and sampler
+ 		if (args.base.is_fetch)
+@@ -12505,12 +12510,23 @@ string CompilerMSL::to_function_args(const TextureFunctionArguments &args, bool
+ 		         msl_options.swizzle_texture_samples && args.base.is_gather)
+ 		{
+ 			auto *combined = maybe_get<SPIRCombinedImageSampler>(img);
+-			farg_str += to_expression(combined ? combined->image : img);
++			VariableID tex_id = combined ? combined->image : img;
++			string tex_expr = to_expression(tex_id);
++			if (args.dref)
++				tex_expr = cast_to_depth_image_if_needed(tex_expr, tex_id, imgtype);
++			farg_str += tex_expr;
+ 		}
+ 
+ 		// Gathers with constant offsets call a special function, so include the texture.
+ 		if (args.has_array_offsets)
+-			farg_str += to_expression(img);
++		{
++			auto *combined = maybe_get<SPIRCombinedImageSampler>(img);
++			VariableID tex_id = combined ? combined->image : img;
++			string tex_expr = to_expression(tex_id);
++			if (args.dref)
++				tex_expr = cast_to_depth_image_if_needed(tex_expr, tex_id, imgtype);
++			farg_str += tex_expr;
++		}
+ 
+ 		// Sampler reference
+ 		if (!args.base.is_fetch)
+@@ -19002,6 +19018,297 @@ void CompilerMSL::analyze_sampled_image_usage()
+ 	}
+ }
+ 
++// In bindless descriptor arrays (e.g. D3D12 SRV heaps translated by vkd3d-proton),
++// a single image array variable holds both RGBA color textures and depth textures.
++// CombinedImageSamplerUsageHandler propagates any OpImageSampleDref* / OpImageDrefGather
++// up to the entire array variable in comparison_ids, which would otherwise declare the
++// whole array as depth*<T> and collapse non-comparison sample()/read() calls to a scalar
++// broadcast float4(R) (destroying G, B, and alpha).
++// On Metal 3.0+ with argument buffers, keep such mixed-usage descriptor arrays typed as
++// non-depth texture*<T> and reinterpret_cast individual elements to depth*<T>& only at
++// sample_compare() / gather_compare() call sites.
++void CompilerMSL::analyze_mixed_depth_image_arrays()
++{
++	demoted_depth_image_var_map.clear();
++	if (!msl_options.argument_buffers || !msl_options.supports_msl_version(3, 0) || comparison_ids.empty())
++		return;
++
++	struct MixedDepthScanner : OpcodeHandler
++	{
++		explicit MixedDepthScanner(CompilerMSL &self_)
++		    : OpcodeHandler(self_)
++		    , self(self_)
++		{
++		}
++
++		CompilerMSL &self;
++		std::unordered_map<uint32_t, std::unordered_set<uint32_t>> parents;
++		std::unordered_map<uint32_t, std::unordered_set<uint32_t>> children;
++		SmallVector<uint32_t> non_dref_operands;
++
++		void link(uint32_t dst, uint32_t src)
++		{
++			parents[dst].insert(src);
++			children[src].insert(dst);
++		}
++
++		void set_current_block(const SPIRBlock &block) override
++		{
++			for (auto &phi : block.phi_variables)
++				link(phi.function_variable, phi.local_variable);
++		}
++
++		bool begin_function_scope(const uint32_t *args, uint32_t length) override
++		{
++			if (length < 3)
++				return false;
++
++			auto &func = self.get<SPIRFunction>(args[2]);
++			const auto *arg = &args[3];
++			length -= 3;
++			for (uint32_t i = 0; i < length; i++)
++				link(func.arguments[i].id, arg[i]);
++			return true;
++		}
++
++		bool handle(Op opcode, const uint32_t *args, uint32_t length) override
++		{
++			switch (opcode)
++			{
++			case OpAccessChain:
++			case OpInBoundsAccessChain:
++			case OpPtrAccessChain:
++			case OpLoad:
++			case OpImage:
++			case OpCopyObject:
++			case OpSampledImage:
++				if (length < 3)
++					return false;
++				// Note: for OpSampledImage, args[2] is the image and args[3] is the sampler.
++				// Only link the image operand so sampler comparison_ids are untouched.
++				link(args[1], args[2]);
++				break;
++
++			case OpSelect:
++				if (length >= 5)
++				{
++					link(args[1], args[3]);
++					link(args[1], args[4]);
++				}
++				break;
++
++			case OpImageSampleImplicitLod:
++			case OpImageSampleExplicitLod:
++			case OpImageSampleProjImplicitLod:
++			case OpImageSampleProjExplicitLod:
++			case OpImageSparseSampleImplicitLod:
++			case OpImageSparseSampleExplicitLod:
++			case OpImageSparseSampleProjImplicitLod:
++			case OpImageSparseSampleProjExplicitLod:
++			case OpImageFetch:
++			case OpImageSparseFetch:
++			case OpImageGather:
++			case OpImageSparseGather:
++			case OpImageRead:
++			case OpImageSparseRead:
++				if (length >= 3)
++					non_dref_operands.push_back(args[2]);
++				break;
++
++			default:
++				break;
++			}
++			return true;
++		}
++	};
++
++	MixedDepthScanner scanner(*this);
++	traverse_all_reachable_opcodes(get<SPIRFunction>(ir.default_entry_point), scanner);
++	if (ir.is_library_module)
++	{
++		for (auto export_id : ir.library_exported_functions)
++			traverse_all_reachable_opcodes(get<SPIRFunction>(export_id), scanner);
++	}
++
++	if (scanner.non_dref_operands.empty())
++		return;
++
++	auto can_demote_var = [&](uint32_t id, bool require_argbuf_array) -> bool {
++		auto *var = maybe_get<SPIRVariable>(id);
++		if (!var || var->storage != StorageClassUniformConstant)
++			return false;
++		if (!comparison_ids.count(var->self))
++			return false;
++		auto &var_type = get_variable_data_type(*var);
++		if (var_type.basetype != SPIRType::Image && var_type.basetype != SPIRType::SampledImage)
++			return false;
++		if (var_type.image.depth || var_type.image.ms)
++			return false;
++		if (var_type.image.dim != Dim2D && var_type.image.dim != DimCube &&
++		    !(var_type.image.dim == Dim1D && msl_options.texture_1D_as_2D))
++			return false;
++		if (require_argbuf_array)
++		{
++			if (!is_array(var_type))
++				return false;
++			if (!descriptor_address_space(var->self, var->storage, nullptr))
++				return false;
++		}
++		return true;
++	};
++
++	// Walk upward from every non-comparison image operation to find backing descriptor variables.
++	std::unordered_set<uint32_t> visited_up;
++	SmallVector<uint32_t> worklist;
++	for (uint32_t id : scanner.non_dref_operands)
++		if (visited_up.insert(id).second)
++			worklist.push_back(id);
++
++	SmallVector<uint32_t> seed_vars;
++	while (!worklist.empty())
++	{
++		uint32_t cur = worklist.back();
++		worklist.pop_back();
++
++		if (can_demote_var(cur, true))
++			seed_vars.push_back(cur);
++
++		auto itr = scanner.parents.find(cur);
++		if (itr != end(scanner.parents))
++		{
++			for (uint32_t p : itr->second)
++				if (visited_up.insert(p).second)
++					worklist.push_back(p);
++		}
++	}
++
++	if (seed_vars.empty())
++		return;
++
++	// Erase demoted variables and all image-derived expressions/parameters from comparison_ids,
++	// recording each demoted ID's originating descriptor variable for fallback lookup during codegen.
++	std::unordered_set<uint32_t> demoted;
++	SmallVector<std::pair<uint32_t, uint32_t>> demote_worklist;
++	for (uint32_t id : seed_vars)
++	{
++		if (demoted.insert(id).second)
++		{
++			demoted_depth_image_var_map[id] = id;
++			demote_worklist.push_back({ id, id });
++		}
++	}
++
++	while (!demote_worklist.empty())
++	{
++		uint32_t cur = demote_worklist.back().first;
++		uint32_t root_var = demote_worklist.back().second;
++		demote_worklist.pop_back();
++
++		auto citr = scanner.children.find(cur);
++		if (citr != end(scanner.children))
++		{
++			for (uint32_t c : citr->second)
++			{
++				if (demoted.insert(c).second)
++				{
++					demoted_depth_image_var_map[c] = root_var;
++					demote_worklist.push_back({ c, root_var });
++				}
++			}
++		}
++
++		// If cur is a function parameter (or derived from another caller), also demote any
++		// compatible uniform-constant image variable feeding into it.
++		auto pitr = scanner.parents.find(cur);
++		if (pitr != end(scanner.parents))
++		{
++			for (uint32_t p : pitr->second)
++			{
++				if (can_demote_var(p, false))
++				{
++					if (demoted.insert(p).second)
++					{
++						demoted_depth_image_var_map[p] = p;
++						demote_worklist.push_back({ p, p });
++					}
++				}
++				else if (!maybe_get<SPIRVariable>(p))
++				{
++					if (demoted.insert(p).second)
++					{
++						demoted_depth_image_var_map[p] = root_var;
++						demote_worklist.push_back({ p, root_var });
++					}
++				}
++			}
++		}
++	}
++
++	for (uint32_t id : demoted)
++		comparison_ids.erase(id);
++}
++
++string CompilerMSL::cast_to_depth_image_if_needed(const string &tex_expr, VariableID tex_id, const SPIRType &imgtype)
++{
++	const SPIRVariable *var = maybe_get_backing_variable(tex_id);
++	const SPIRVariable *orig_var = var;
++	if (orig_var && orig_var->basevariable)
++		orig_var = maybe_get<SPIRVariable>(orig_var->basevariable);
++
++	if (!orig_var)
++	{
++		auto itr = demoted_depth_image_var_map.find(tex_id);
++		if (itr != end(demoted_depth_image_var_map))
++			orig_var = maybe_get<SPIRVariable>(itr->second);
++	}
++
++	// Match image_type_glsl()'s exact declaration predicate on the backing variable rather than
++	// trusting comparison_ids on intermediate expression IDs (which can stay set if an expression
++	// was reached through an opcode not tracked by CombinedImageSamplerUsageHandler).
++	if (orig_var)
++	{
++		if (is_depth_image(get_variable_data_type(*orig_var), orig_var->self))
++			return tex_expr;
++	}
++	else if (is_depth_image(imgtype, tex_id))
++	{
++		return tex_expr;
++	}
++
++	SPIRType depth_type = imgtype;
++	depth_type.basetype = SPIRType::Image;
++	depth_type.array.clear();
++	depth_type.pointer = false;
++	depth_type.image.depth = true;
++	depth_type.image.sampled = 1;
++	depth_type.image.format = ImageFormatUnknown;
++	string depth_type_name = image_type_glsl(depth_type, 0, false);
++
++	const char *addr_space = "thread const";
++	if (orig_var)
++	{
++		auto &orig_data_type = get_variable_data_type(*orig_var);
++		if (orig_var->storage == StorageClassUniformConstant &&
++		    (!orig_data_type.array.empty() || processing_entry_point))
++		{
++			if (is_var_runtime_size_array(*orig_var))
++				addr_space = "const device";
++			else
++				addr_space = descriptor_address_space(orig_var->self, orig_var->storage, "thread const");
++		}
++		else if (var && !get_variable_data_type(*var).array.empty())
++		{
++			addr_space = descriptor_address_space(var->self, var->storage, "thread const");
++		}
++		else
++		{
++			addr_space = "thread";
++		}
++	}
++
++	return join("reinterpret_cast<", addr_space, " ", depth_type_name, " &>(", tex_expr, ")");
++}
++
+ void CompilerMSL::analyze_workgroup_variables()
+ {
+ 	ir.for_each_typed_id<SPIRVariable>([&](uint32_t, SPIRVariable &var) {
+diff --git a/spirv_msl.hpp b/spirv_msl.hpp
+index 4dc06718..3e49108c 100644
+--- a/spirv_msl.hpp
++++ b/spirv_msl.hpp
+@@ -1219,7 +1219,10 @@ protected:
+ 	void emit_store_statement(uint32_t lhs_expression, uint32_t rhs_expression) override;
+ 
+ 	void analyze_sampled_image_usage();
++	void analyze_mixed_depth_image_arrays();
+ 	void analyze_workgroup_variables();
++	std::string cast_to_depth_image_if_needed(const std::string &tex_expr, VariableID tex_id, const SPIRType &imgtype);
++	std::unordered_map<uint32_t, uint32_t> demoted_depth_image_var_map;
+ 
+ 	bool access_chain_needs_stage_io_builtin_translation(uint32_t base) override;
+ 	bool prepare_access_chain_for_scalar_access(std::string &expr, const SPIRType &type, StorageClass storage,
+-- 
+2.56.0
+

@@ -578,7 +578,7 @@ final class MSFS2024IntegrationTests: XCTestCase {
             XCTFail("Expected unknown runner crossover-27.0.0.99999-fex to be unsupported")
         }
         XCTAssertEqual(msfs.payloadArchive, "msfs2024-fex-stack.tar.gz")
-        XCTAssertEqual(msfs.runnerStack?.moltenVKCacheFormat, "hb5")
+        XCTAssertEqual(msfs.runnerStack?.moltenVKCacheFormat, "hb7")
         XCTAssertEqual(msfs.defaultEnv["NOTPROTON_ATHENA_2537590"], "1")
         XCTAssertEqual(msfs.defaultEnv["NOTPROTON_ENV_JSC_useJIT"], "false")
         XCTAssertEqual(msfs.defaultEnv["CX_GRAPHICS_BACKEND"], "wined3d")
