@@ -1,0 +1,47 @@
+name: Bug Report
+description: Report a crash, patch failure, or unexpected behavior in Athena Patch or a patched game.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! If you opened this from **Athena Patch → Report an Issue**, most environment fields below are already filled in with privacy-safe diagnostics.
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Athena Patch Version
+      placeholder: "e.g. 0.5.1"
+    validations:
+      required: true
+
+  - type: input
+    id: macos_hardware
+    attributes:
+      label: Mac & macOS
+      placeholder: "e.g. Apple M5 Pro · 48 GB · macOS 27.3"
+    validations:
+      required: true
+
+  - type: input
+    id: game_info
+    attributes:
+      label: Game & Compatibility Tool
+      placeholder: "e.g. Microsoft Flight Simulator 2024 (AppID 2537590) · CrossOver Preview 41428 (ARM64) · D3DMetal 4"
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue, what you expected, and steps to reproduce it.
+      placeholder: "1. Launch game...\n2. ...\n3. Crash / error appears"
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics, .env Profile & Crash Summary
+      description: Auto-filled from Athena Patch (usernames, home paths, and emails are redacted). You can also drag and drop `notproton-wine.log` or crash report files directly into this box.
+      render: markdown

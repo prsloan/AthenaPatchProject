@@ -67,8 +67,20 @@ struct SidebarView: View {
             Divider()
                 .overlay(AthenaTheme.border)
 
-            hardwareFooter
-                .padding(12)
+            VStack(spacing: 8) {
+                hardwareFooter
+                Button {
+                    viewModel.openReportIssueSheet()
+                } label: {
+                    Label(copy(Copy.app.sidebar.reportIssue), systemImage: "exclamationmark.bubble")
+                        .font(.caption.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(copy(Copy.app.sidebar.reportIssueHelp))
+            }
+            .padding(12)
         }
         .background(AthenaTheme.canvas)
     }

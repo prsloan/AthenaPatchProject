@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Releases & Downloads
+    url: https://github.com/prsloan/AthenaPatchProject/releases
+    about: Check whether your issue is already fixed in the latest Athena Patch release.

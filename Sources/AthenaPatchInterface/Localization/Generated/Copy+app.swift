@@ -7,6 +7,7 @@ extension Copy {
         public enum menu {
             public static let checkForUpdates = CopyText(key: "app.menu.checkForUpdates", english: "Check for Updates…")
             public static let rescanLibrary = CopyText(key: "app.menu.rescanLibrary", english: "Rescan Library")
+            public static let reportIssue = CopyText(key: "app.menu.reportIssue", english: "Report an Issue…")
         }
 
         public enum updateBanner {
@@ -74,6 +75,8 @@ extension Copy {
             public static func hardwareSummary(cores: String, memoryGB: String) -> CopyText {
                 CopyText(key: "app.sidebar.hardwareSummary", english: "{cores} cores · {memoryGB} GB unified memory", args: ["cores": cores, "memoryGB": memoryGB])
             }
+            public static let reportIssue = CopyText(key: "app.sidebar.reportIssue", english: "Report an Issue…")
+            public static let reportIssueHelp = CopyText(key: "app.sidebar.reportIssueHelp", english: "Prepare a privacy-safe diagnostic report and open a pre-filled GitHub issue")
 
             public enum readiness {
                 public static let checking = CopyText(key: "app.sidebar.readiness.checking", english: "Checking host readiness…")
@@ -136,6 +139,32 @@ extension Copy {
                 public static let alertConfirm = CopyText(key: "app.diagnostics.rollback.alertConfirm", english: "Revert Managed Patches")
                 public static let alertMessage = CopyText(key: "app.diagnostics.rollback.alertMessage", english: "This removes game payloads and .env profiles applied by Athena Patch Interface. Patches installed by third-party tools (such as MacGameFix) are not modified.")
             }
+
+            public enum support {
+                public static let title = CopyText(key: "app.diagnostics.support.title", english: "Support & Issue Reporting")
+                public static let description = CopyText(key: "app.diagnostics.support.description", english: "Open a pre-filled GitHub bug report with privacy-safe system diagnostics, active game settings, and one-click Finder links for crash and Wine logs.")
+                public static let button = CopyText(key: "app.diagnostics.support.button", english: "Report an Issue…")
+            }
+        }
+
+        public enum reportIssue {
+            public static let title = CopyText(key: "app.reportIssue.title", english: "Report an Issue")
+            public static let subtitle = CopyText(key: "app.reportIssue.subtitle", english: "Prepare privacy-safe diagnostics to pre-fill a GitHub issue. Usernames, home paths, and emails are automatically redacted.")
+            public static let scopeLabel = CopyText(key: "app.reportIssue.scopeLabel", english: "Issue Scope")
+            public static let scopeGeneral = CopyText(key: "app.reportIssue.scopeGeneral", english: "General / Athena Patch Client")
+            public static let includeProfile = CopyText(key: "app.reportIssue.includeProfile", english: "Include active .env profile settings")
+            public static let includeWineLog = CopyText(key: "app.reportIssue.includeWineLog", english: "Include sanitized tail of notproton-wine.log")
+            public static let previewTitle = CopyText(key: "app.reportIssue.previewTitle", english: "Diagnostics Preview (Redacted)")
+            public static let urlTruncatedNotice = CopyText(key: "app.reportIssue.urlTruncatedNotice", english: "Diagnostics exceed GitHub's URL length limit — opening GitHub will pre-fill a trimmed summary. Use Copy Diagnostics to paste the full report.")
+            public static let attachmentsTitle = CopyText(key: "app.reportIssue.attachmentsTitle", english: "Local Logs to Attach")
+            public static let attachmentsCaption = CopyText(key: "app.reportIssue.attachmentsCaption", english: "GitHub cannot attach files automatically from a link. Click Reveal to drag and drop these files into your issue:")
+            public static let attachmentsNone = CopyText(key: "app.reportIssue.attachmentsNone", english: "No crash reports or Wine logs found on disk for this selection yet.")
+            public static let revealInFinder = CopyText(key: "app.reportIssue.revealInFinder", english: "Reveal")
+            public static let revealAll = CopyText(key: "app.reportIssue.revealAll", english: "Reveal All in Finder")
+            public static let copyDiagnostics = CopyText(key: "app.reportIssue.copyDiagnostics", english: "Copy Diagnostics")
+            public static let clipboardLabel = CopyText(key: "app.reportIssue.clipboardLabel", english: "issue diagnostics")
+            public static let openGitHub = CopyText(key: "app.reportIssue.openGitHub", english: "Open Pre-Filled GitHub Issue")
+            public static let preparing = CopyText(key: "app.reportIssue.preparing", english: "Gathering diagnostics…")
         }
 
         public enum startup {

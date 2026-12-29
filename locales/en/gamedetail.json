@@ -94,6 +94,15 @@
   "gamedetail.crash.title": "{engineName} Crash & Telemetry Diagnostics",
   "gamedetail.crash.scanLatest": "Scan Latest Crash",
   "gamedetail.crash.inspectLog": "Inspect Log…",
+  "gamedetail.crash.inspectLogPanelTitle": "Inspect Crash Report or Log",
+  "gamedetail.crash.inspectLogPanelMessage": "Select a crash report or NotProton Wine log for {title}.",
+  "gamedetail.crash.findLogs": "Find Logs",
+  "gamedetail.crash.revealLatestCrash": "Reveal Latest Crash ({fileName})",
+  "gamedetail.crash.revealCrashFolder": "Open Crash Folder",
+  "gamedetail.crash.revealWineLog": "Reveal Wine Log (notproton-wine.log)",
+  "gamedetail.crash.revealLogsHelp": "Locate crash reports and Wine logs in Finder so you can inspect or attach them to an issue",
+  "gamedetail.crash.revealFile": "Reveal in Finder",
+  "gamedetail.crash.reportWithCrash": "Report Issue…",
   "gamedetail.crash.subtitle": "Contextual crash and telemetry analyzer loaded for {title} ({engineName} engine).",
 
   "gamedetail.unowned.title": "Not installed in your Steam library",
@@ -116,5 +125,6 @@
   "gamedetail.status.compatToolConfigured": "Configured Steam Compatibility Tool for {title} → {targetTool}.",
   "gamedetail.status.launchOptionsMigrated": "Migrated {count} setting(s) ({keys}) from Steam Launch Options into Athena .env.",
   "gamedetail.status.launchOptionsConfigured": "Configured Steam Launch Options for {title} ({line}).",
-  "gamedetail.status.noCrashReports": "No crash reports found for {title} (clean sessions!)."
+  "gamedetail.status.noCrashReports": "No crash reports found for {title} (clean sessions!).",
+  "gamedetail.status.noLogsFound": "No crash reports or Wine logs found on disk yet for {title}."
 }

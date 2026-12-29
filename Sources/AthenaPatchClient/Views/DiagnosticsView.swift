@@ -15,6 +15,7 @@ struct DiagnosticsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 readinessCard
                 updatesAndPayloadsCard
+                supportCard
                 managedRollbackCard
             }
             .padding(24)
@@ -315,6 +316,28 @@ struct DiagnosticsView: View {
                         .fill(AthenaTheme.canvas.opacity(0.65))
                 )
             }
+        }
+        .athenaCard()
+    }
+
+    private var supportCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(copy(Copy.app.diagnostics.support.title), systemImage: "exclamationmark.bubble.fill")
+                    .font(.headline)
+                    .foregroundStyle(AthenaTheme.gold)
+                Spacer()
+                Button {
+                    viewModel.openReportIssueSheet()
+                } label: {
+                    Label(copy(Copy.app.diagnostics.support.button), systemImage: "arrow.up.right.square")
+                }
+                .buttonStyle(.bordered)
+            }
+
+            Text(copy(Copy.app.diagnostics.support.description))
+                .font(.caption)
+                .foregroundStyle(AthenaTheme.muted)
         }
         .athenaCard()
     }

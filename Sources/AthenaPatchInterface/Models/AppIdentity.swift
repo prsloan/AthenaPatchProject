@@ -21,6 +21,8 @@ public enum AthenaIdentity {
     public static let bundleIdentifier = "com.prsloan.athena-patch-client"
     public static let repositorySlug = "prsloan/AthenaPatchProject"
     public static let releasesURL = URL(string: "https://github.com/\(repositorySlug)/releases")!
+    public static let issuesURL = URL(string: "https://github.com/\(repositorySlug)/issues")!
+    public static let newIssueURL = URL(string: "https://github.com/\(repositorySlug)/issues/new")!
     /// Latest-release manifest URL used for update checks (`releases/latest`).
     public static let payloadIndexURL = URL(string: "https://github.com/\(repositorySlug)/releases/latest/download/payloads-manifest.json")!
 

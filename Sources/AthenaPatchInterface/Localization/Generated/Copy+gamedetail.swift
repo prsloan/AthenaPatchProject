@@ -190,6 +190,19 @@ extension Copy {
             }
             public static let scanLatest = CopyText(key: "gamedetail.crash.scanLatest", english: "Scan Latest Crash")
             public static let inspectLog = CopyText(key: "gamedetail.crash.inspectLog", english: "Inspect Log…")
+            public static let inspectLogPanelTitle = CopyText(key: "gamedetail.crash.inspectLogPanelTitle", english: "Inspect Crash Report or Log")
+            public static func inspectLogPanelMessage(title: String) -> CopyText {
+                CopyText(key: "gamedetail.crash.inspectLogPanelMessage", english: "Select a crash report or NotProton Wine log for {title}.", args: ["title": title])
+            }
+            public static let findLogs = CopyText(key: "gamedetail.crash.findLogs", english: "Find Logs")
+            public static func revealLatestCrash(fileName: String) -> CopyText {
+                CopyText(key: "gamedetail.crash.revealLatestCrash", english: "Reveal Latest Crash ({fileName})", args: ["fileName": fileName])
+            }
+            public static let revealCrashFolder = CopyText(key: "gamedetail.crash.revealCrashFolder", english: "Open Crash Folder")
+            public static let revealWineLog = CopyText(key: "gamedetail.crash.revealWineLog", english: "Reveal Wine Log (notproton-wine.log)")
+            public static let revealLogsHelp = CopyText(key: "gamedetail.crash.revealLogsHelp", english: "Locate crash reports and Wine logs in Finder so you can inspect or attach them to an issue")
+            public static let revealFile = CopyText(key: "gamedetail.crash.revealFile", english: "Reveal in Finder")
+            public static let reportWithCrash = CopyText(key: "gamedetail.crash.reportWithCrash", english: "Report Issue…")
             public static func subtitle(title: String, engineName: String) -> CopyText {
                 CopyText(key: "gamedetail.crash.subtitle", english: "Contextual crash and telemetry analyzer loaded for {title} ({engineName} engine).", args: ["title": title, "engineName": engineName])
             }
@@ -244,6 +257,9 @@ extension Copy {
             }
             public static func noCrashReports(title: String) -> CopyText {
                 CopyText(key: "gamedetail.status.noCrashReports", english: "No crash reports found for {title} (clean sessions!).", args: ["title": title])
+            }
+            public static func noLogsFound(title: String) -> CopyText {
+                CopyText(key: "gamedetail.status.noLogsFound", english: "No crash reports or Wine logs found on disk yet for {title}.", args: ["title": title])
             }
         }
     }
