@@ -6,6 +6,7 @@ import AppKit
 import AthenaPatchInterface
 import Foundation
 import Observation
+import UniformTypeIdentifiers
 
 enum SidebarSelection: Hashable {
     case game(String)
@@ -79,6 +80,8 @@ struct GameDetailSnapshot: Equatable, Sendable {
     var payloads: [PayloadAvailability] = []
     /// What a patched game still lacks before its fix takes effect at launch.
     var setupIssues: [GameSetupIssue] = []
+    /// Discovered crash reports, NotProton Wine log, and preferred log-picker directory on disk.
+    var diagnosticFiles: GameDiagnosticFiles = GameDiagnosticFiles()
 }
 
 /// How the app words each remaining prerequisite. The library decides what is missing.
@@ -176,6 +179,10 @@ final class AthenaClientViewModel: GameExtensionHost {
     private(set) var isSteamRunning: Bool = false
     /// Tracks whether the user dismissed the top app-update banner for a specific release tag.
     var dismissedAppUpdateTag: String?
+    /// Modal sheet for preparing a privacy-safe GitHub issue report and revealing local logs.
+    var showingReportIssueSheet: Bool = false
+    /// Game ID pre-selected inside the Report an Issue sheet (`nil` = General / App issue).
+    var reportIssueGameId: String?
     var crashResultsByGame: [String: GameCrashResult] = [:]
     /// Incrementing scroll request targeting a `.id(...)` anchor inside `GameDetailView`'s `ScrollView`.
     private(set) var scrollRequest: (id: Int, targetId: String)?
@@ -458,7 +465,8 @@ final class AthenaClientViewModel: GameExtensionHost {
                 launchOptions: entry.manifest.steamAppId.flatMap { services.steamConfig.inspectLaunchOptions(for: $0) },
                 launchOptionsReport: report,
                 payloads: services.payloadReadiness(for: entry),
-                setupIssues: services.setupIssues(for: entry, launchOptions: report)
+                setupIssues: services.setupIssues(for: entry, launchOptions: report),
+                diagnosticFiles: services.discoverDiagnosticFiles(for: entry)
             )
             return (snap, services.isSteamRunning)
         }
@@ -1070,12 +1078,106 @@ final class AthenaClientViewModel: GameExtensionHost {
     }
 
     func scanLatestCrash(for entry: LibraryEntry) async {
-        let latest = await runOffMain { [services] in services.engine.diagnostics.findLatestCrashReport(for: entry) }
+        let (latest, files) = await runOffMain { [services] in
+            let discovered = services.discoverDiagnosticFiles(for: entry)
+            return (discovered.latestCrashReport, discovered)
+        }
+        if var snap = detailSnapshots[entry.id], snap.diagnosticFiles != files {
+            snap.diagnosticFiles = files
+            detailSnapshots[entry.id] = snap
+        }
         guard let latest else {
             statusBanner = copyText(Copy.gamedetail.status.noCrashReports(title: entry.manifest.title))
             return
         }
         await inspectCrashFile(at: latest, for: entry)
+    }
+
+    /// Opens an `NSOpenPanel` positioned directly inside the game's crash-report or NotProton log
+    /// folder so users don't have to hunt through hidden `~/Library/Application Support` paths.
+    func pickAndInspectCrashLog(for entry: LibraryEntry) async {
+        let files = await runOffMain { [services] in services.discoverDiagnosticFiles(for: entry) }
+        if var snap = detailSnapshots[entry.id], snap.diagnosticFiles != files {
+            snap.diagnosticFiles = files
+            detailSnapshots[entry.id] = snap
+        }
+        let panel = NSOpenPanel()
+        panel.title = copyText(Copy.gamedetail.crash.inspectLogPanelTitle)
+        panel.message = copyText(Copy.gamedetail.crash.inspectLogPanelMessage(title: entry.manifest.title))
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = false
+        var allowed: [UTType] = [.xml, .plainText, .log, .json]
+        if let ipsType = UTType(filenameExtension: "ips") {
+            allowed.append(ipsType)
+        }
+        panel.allowedContentTypes = allowed
+        if let startDir = files.preferredPickerDirectory {
+            panel.directoryURL = startDir
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        await inspectCrashFile(at: url, for: entry)
+    }
+
+    /// Reveals the best available crash report or Wine log folder for `entry` in Finder.
+    func revealPrimaryLogs(for entry: LibraryEntry) async {
+        let files = await runOffMain { [services] in services.discoverDiagnosticFiles(for: entry) }
+        if var snap = detailSnapshots[entry.id], snap.diagnosticFiles != files {
+            snap.diagnosticFiles = files
+            detailSnapshots[entry.id] = snap
+        }
+        if let crash = files.latestCrashReport {
+            Finder.reveal(crash)
+        } else if let dir = files.crashReportDirectory {
+            Finder.openDirectory(dir)
+        } else if let wineLog = files.wineLog {
+            Finder.reveal(wineLog)
+        } else if let dir = files.wineLogDirectory {
+            Finder.openDirectory(dir)
+        } else {
+            statusBanner = copyText(Copy.gamedetail.status.noLogsFound(title: entry.manifest.title))
+        }
+    }
+
+    // MARK: - Issue reporting
+
+    func openReportIssueSheet(for entry: LibraryEntry? = nil) {
+        if let entry {
+            reportIssueGameId = entry.id
+        } else if case .game(let id) = selection {
+            reportIssueGameId = id
+        } else {
+            reportIssueGameId = nil
+        }
+        showingReportIssueSheet = true
+    }
+
+    func buildIssueReportDraft(
+        gameId: String?,
+        options: IssueReportOptions
+    ) async -> IssueReportDraft {
+        let entry = gameId.flatMap { id in entries.first(where: { $0.id == id }) }
+        let compatSummary: String? = entry.flatMap { entry in
+            switch detailSnapshot(for: entry).compatTool {
+            case .configured(let activeTool, _, _): return activeTool
+            case .mismatch(let activeTool, _, _, _, _): return activeTool
+            case .toolMissing, .notApplicable: return nil
+            }
+        }
+        let crashResult = entry.flatMap { crashResultsByGame[$0.id] }
+        let checks = readinessChecks
+        let crashFileName = crashResult.map { URL(fileURLWithPath: $0.sourcePath).lastPathComponent }
+        return await runOffMain { [services] in
+            services.buildIssueReportDraft(
+                readinessChecks: checks,
+                entry: entry,
+                compatToolSummary: compatSummary,
+                latestCrashDiagnosis: crashResult?.diagnosis,
+                latestCrashFileName: crashFileName,
+                options: options
+            )
+        }
     }
 
     // MARK: - System integration

@@ -88,6 +88,11 @@ struct AthenaPatchClientApp: App {
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(viewModel.isBusy)
             }
+            CommandGroup(after: .help) {
+                Button(viewModel.services.copyCatalog.text(Copy.app.menu.reportIssue)) {
+                    viewModel.openReportIssueSheet()
+                }
+            }
             #if DEBUG
             CommandMenu("Dev Scenarios") {
                 Button {
@@ -183,6 +188,9 @@ private struct RootContentView: View {
         .background(AthenaTheme.canvas)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await viewModel.handleAppBecameActive() }
+        }
+        .sheet(isPresented: $viewModel.showingReportIssueSheet) {
+            ReportIssueSheet(viewModel: viewModel)
         }
         .alert(
             updateDialogTitle,

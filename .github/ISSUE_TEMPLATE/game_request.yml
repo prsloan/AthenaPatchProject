@@ -1,0 +1,34 @@
+name: Game Support Request
+description: Request a new game profile or compatibility fix in Athena Patch.
+title: "[Game Request]: "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: game_title
+    attributes:
+      label: Game Title & Steam AppID
+      placeholder: "e.g. Cities: Skylines II (949230)"
+    validations:
+      required: true
+
+  - type: input
+    id: macos_hardware
+    attributes:
+      label: Mac & macOS
+      placeholder: "e.g. Apple M4 Max · 36 GB · macOS 27.3"
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Current Behavior under NotProton / CrossOver
+      description: What happens when you try to run the game today (crash, black screen, video codec error, controller issue, low FPS)?
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Known Workarounds, Logs, or References
+      description: Optional links to Wine/CrossOver reports, `notproton-wine.log` excerpts, or launch flags you've already tested.

@@ -842,4 +842,59 @@ public struct AthenaServices: Sendable {
             loadWithLaunchctl: loadWithLaunchctl
         )
     }
+
+    // MARK: - Crash Logs & Issue Reporting
+
+    /// Discovers existing crash reports, NotProton Wine logs, and the preferred file-picker
+    /// directory for `entry`. Performs filesystem checks, so call off the main thread.
+    public func discoverDiagnosticFiles(for entry: LibraryEntry) -> GameDiagnosticFiles {
+        engine.diagnostics.discoverDiagnosticFiles(
+            for: entry,
+            launchersDirectory: RunnerStackStrategy.defaultNotProtonLaunchersDirectory(home: home),
+            profilesDirectory: AthenaIdentity.profilesDirectory(home: home)
+        )
+    }
+
+    /// Assembles a privacy-safe issue report draft and pre-filled GitHub Issue Form URL for the
+    /// current host environment and optional `entry`. Performs disk I/O for log discovery/reading,
+    /// so call off the main thread.
+    public func buildIssueReportDraft(
+        readinessChecks: [ReadinessCheck],
+        entry: LibraryEntry? = nil,
+        compatToolSummary: String? = nil,
+        latestCrashDiagnosis: CrashDiagnosis? = nil,
+        latestCrashFileName: String? = nil,
+        options: IssueReportOptions = IssueReportOptions()
+    ) -> IssueReportDraft {
+        let gameContext: GameIssueContext? = entry.map { entry in
+            let files = discoverDiagnosticFiles(for: entry)
+            let wineLogTail: String? = if options.includeWineLogTail, let wineLog = files.wineLog {
+                IssueReportBuilder.readSanitizedLogTail(at: wineLog, homePath: home.path)
+            } else {
+                nil
+            }
+            return GameIssueContext(
+                id: entry.id,
+                title: entry.manifest.title,
+                steamAppId: entry.manifest.steamAppId,
+                fixStatus: entry.fixStatus,
+                graphicsBackend: entry.manifest.graphicsBackend,
+                compatToolSummary: compatToolSummary,
+                activeProfile: entry.activeProfile?.values ?? [:],
+                latestCrashDiagnosis: latestCrashDiagnosis,
+                latestCrashFileName: latestCrashFileName ?? files.latestCrashReport?.lastPathComponent,
+                diagnosticFiles: files,
+                wineLogTail: wineLogTail
+            )
+        }
+
+        let context = IssueReportContext(
+            appVersion: AthenaIdentity.version,
+            hardware: engine.hardware,
+            readinessChecks: readinessChecks,
+            selectedGame: gameContext,
+            homePath: home.path
+        )
+        return IssueReportBuilder.buildDraft(context: context, options: options)
+    }
 }

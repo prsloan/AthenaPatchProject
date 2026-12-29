@@ -23,6 +23,57 @@ public protocol CrashDiagnosing: Sendable {
     func diagnose(_ content: String) -> CrashDiagnosis
 }
 
+/// Discovered crash reports, Wine logs, and directories for one installed game so frontends can
+/// open file pickers in the right folder, reveal files in Finder, or attach them to bug reports.
+public struct GameDiagnosticFiles: Equatable, Sendable {
+    /// Newest engine crash report file found on disk (e.g. `CrashReport.xml` or `AsoboReport-Crashes.txt`).
+    public let latestCrashReport: URL?
+    /// Existing directory where the game writes crash reports, if present on disk.
+    public let crashReportDirectory: URL?
+    /// Existing NotProton `notproton-wine.log` for this game, if present on disk.
+    public let wineLog: URL?
+    /// Existing NotProton launcher directory (`.../launchers/<appId>`), if present on disk.
+    public let wineLogDirectory: URL?
+    /// Existing Athena `.env` profile file for this game, if present on disk.
+    public let profileEnv: URL?
+    /// Best starting directory for an "Inspect Log…" open panel so users land where logs actually live.
+    public let preferredPickerDirectory: URL?
+
+    public init(
+        latestCrashReport: URL? = nil,
+        crashReportDirectory: URL? = nil,
+        wineLog: URL? = nil,
+        wineLogDirectory: URL? = nil,
+        profileEnv: URL? = nil,
+        preferredPickerDirectory: URL? = nil
+    ) {
+        self.latestCrashReport = latestCrashReport
+        self.crashReportDirectory = crashReportDirectory
+        self.wineLog = wineLog
+        self.wineLogDirectory = wineLogDirectory
+        self.profileEnv = profileEnv
+        self.preferredPickerDirectory = preferredPickerDirectory
+    }
+
+    /// Deduplicated list of concrete diagnostic files on disk that are useful to attach to a bug report.
+    public var attachableFiles: [URL] {
+        var result: [URL] = []
+        var seen = Set<String>()
+        for url in [latestCrashReport, wineLog].compactMap({ $0 }) {
+            let key = url.standardizedFileURL.path
+            if seen.insert(key).inserted {
+                result.append(url)
+            }
+        }
+        return result
+    }
+
+    /// Best single Finder target when the user asks to locate crash reports or logs for a game.
+    public var primaryRevealTarget: URL? {
+        latestCrashReport ?? crashReportDirectory ?? wineLog ?? wineLogDirectory ?? preferredPickerDirectory
+    }
+}
+
 /// Dispatches a crash log to the first matching `CrashDiagnosing` implementation.
 public struct CrashDiagnosticEngine: Sendable {
     public let diagnosers: [CrashDiagnosing]
@@ -78,38 +129,141 @@ public struct CrashDiagnosticEngine: Sendable {
         )
     }
 
-    /// Locates the newest crash report file for a specific `LibraryEntry` if its manifest declares
-    /// `crashReportSubpath` and the game has a Wine prefix on disk.
-    public func findLatestCrashReport(for entry: LibraryEntry) -> URL? {
+    /// Resolves the expected crash-report directory inside a game's Wine prefix (whether or not it exists yet).
+    public func crashReportDirectory(for entry: LibraryEntry) -> URL? {
         guard let subpath = entry.manifest.crashReportSubpath,
               let pfx = entry.installation?.compatDataPrefix else {
             return nil
         }
-        let base = pfx.appendingPathComponent(subpath, isDirectory: true)
-        guard let items = try? FileManager.default.contentsOfDirectory(
-            at: base,
-            includingPropertiesForKeys: [.contentModificationDateKey]
-        ) else {
+        return pfx.appendingPathComponent(subpath, isDirectory: true)
+    }
+
+    /// Resolves NotProton's per-game `notproton-wine.log` path for `entry`, if it has a Steam AppID.
+    public func wineLogURL(
+        for entry: LibraryEntry,
+        launchersDirectory: URL = RunnerStackStrategy.defaultNotProtonLaunchersDirectory()
+    ) -> URL? {
+        guard let appId = entry.manifest.steamAppId else { return nil }
+        return launchersDirectory
+            .appendingPathComponent(String(appId), isDirectory: true)
+            .appendingPathComponent("notproton-wine.log")
+    }
+
+    /// Locates the newest crash report file for a specific `LibraryEntry` if its manifest declares
+    /// `crashReportSubpath` and the game has a Wine prefix on disk.
+    public func findLatestCrashReport(
+        for entry: LibraryEntry,
+        fs: FileSystemReading = LocalFileSystem()
+    ) -> URL? {
+        guard let base = crashReportDirectory(for: entry) else {
             return nil
         }
 
-        let candidates: [URL] = items.compactMap { item in
-            if item.lastPathComponent.hasPrefix("report_") {
-                let xml = item.appendingPathComponent("CrashReport.xml")
-                return FileManager.default.fileExists(atPath: xml.path) ? xml : nil
+        var candidates: [URL] = []
+        if fs.directoryExists(at: base), let items = try? fs.contentsOfDirectory(at: base) {
+            for item in items {
+                if item.lastPathComponent.hasPrefix("report_") {
+                    let xml = item.appendingPathComponent("CrashReport.xml")
+                    if fs.fileExists(at: xml) {
+                        candidates.append(xml)
+                    }
+                    continue
+                }
+                let lower = item.lastPathComponent.lowercased()
+                if (lower.contains("crashreport") || lower.contains("asoboreport")),
+                   fs.fileExists(at: item) {
+                    candidates.append(item)
+                }
             }
-            let lower = item.lastPathComponent.lowercased()
-            if lower.contains("crashreport") || lower.contains("asoboreport") {
-                return item
+        }
+
+        // Asobo (MSFS 2024) writes the active crash report (`AsoboReport-Crashes.txt` / `AsoboReport-Crash.txt`)
+        // in the parent Roaming folder before rotating older ones into `AsoboReport-OldCrashes/`.
+        let parent = base.deletingLastPathComponent()
+        if base.lastPathComponent.lowercased().contains("oldcrashes"),
+           fs.directoryExists(at: parent),
+           let parentItems = try? fs.contentsOfDirectory(at: parent) {
+            for item in parentItems {
+                let lower = item.lastPathComponent.lowercased()
+                if lower.contains("asoboreport"), lower.contains("crash"),
+                   !fs.directoryExists(at: item), fs.fileExists(at: item) {
+                    candidates.append(item)
+                }
             }
-            return nil
         }
 
         return candidates.max { a, b in
             let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            return da < db
+            if da != db { return da < db }
+            return a.lastPathComponent < b.lastPathComponent
         }
+    }
+
+    /// Best existing directory to open an "Inspect Log…" file panel in for `entry`.
+    public func preferredLogPickerDirectory(
+        for entry: LibraryEntry,
+        launchersDirectory: URL = RunnerStackStrategy.defaultNotProtonLaunchersDirectory(),
+        fs: FileSystemReading = LocalFileSystem()
+    ) -> URL? {
+        if let latest = findLatestCrashReport(for: entry, fs: fs) {
+            let dir = latest.deletingLastPathComponent()
+            if fs.directoryExists(at: dir) { return dir }
+        }
+        if let crashDir = crashReportDirectory(for: entry) {
+            if fs.directoryExists(at: crashDir) { return crashDir }
+            let parent = crashDir.deletingLastPathComponent()
+            if fs.directoryExists(at: parent) { return parent }
+        }
+        if let logURL = wineLogURL(for: entry, launchersDirectory: launchersDirectory) {
+            let launcherDir = logURL.deletingLastPathComponent()
+            if fs.directoryExists(at: launcherDir) { return launcherDir }
+        }
+        if let pfx = entry.installation?.compatDataPrefix {
+            let driveC = pfx.appendingPathComponent("drive_c", isDirectory: true)
+            if fs.directoryExists(at: driveC) { return driveC }
+            if fs.directoryExists(at: pfx) { return pfx }
+        }
+        if let installDir = entry.installation?.installDirectory, fs.directoryExists(at: installDir) {
+            return installDir
+        }
+        return nil
+    }
+
+    /// Discovers existing crash reports, Wine logs, and `.env` profile paths for `entry`.
+    public func discoverDiagnosticFiles(
+        for entry: LibraryEntry,
+        launchersDirectory: URL = RunnerStackStrategy.defaultNotProtonLaunchersDirectory(),
+        profilesDirectory: URL = AthenaIdentity.profilesDirectory(),
+        fs: FileSystemReading = LocalFileSystem()
+    ) -> GameDiagnosticFiles {
+        let latestCrash = findLatestCrashReport(for: entry, fs: fs)
+        let crashDir: URL? = {
+            guard let dir = crashReportDirectory(for: entry) else { return nil }
+            if fs.directoryExists(at: dir) { return dir }
+            let parent = dir.deletingLastPathComponent()
+            if dir.lastPathComponent.lowercased().contains("oldcrashes"), fs.directoryExists(at: parent) {
+                return parent
+            }
+            return nil
+        }()
+        let rawWineLog = wineLogURL(for: entry, launchersDirectory: launchersDirectory)
+        let wineLog = rawWineLog.flatMap { fs.fileExists(at: $0) ? $0 : nil }
+        let wineLogDir = rawWineLog.map { $0.deletingLastPathComponent() }.flatMap { fs.directoryExists(at: $0) ? $0 : nil }
+        let profileEnv: URL? = entry.manifest.steamAppId.flatMap { appId in
+            let url = profilesDirectory.appendingPathComponent("\(appId).env")
+            return fs.fileExists(at: url) ? url : nil
+        }
+        let pickerDir = preferredLogPickerDirectory(for: entry, launchersDirectory: launchersDirectory, fs: fs)
+
+        return GameDiagnosticFiles(
+            latestCrashReport: latestCrash,
+            crashReportDirectory: crashDir,
+            wineLog: wineLog,
+            wineLogDirectory: wineLogDir,
+            profileEnv: profileEnv,
+            preferredPickerDirectory: pickerDir
+        )
     }
 }
 
