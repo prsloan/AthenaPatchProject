@@ -191,6 +191,9 @@ public final class EFBUDPBroadcaster: @unchecked Sendable {
     private var lastXGPSAt: Date = .distantPast
     private var lastXATTAt: Date = .distantPast
     private var lastGDL90At: Date = .distantPast
+    private var cachedBroadcastAddresses: [String] = []
+    private var cachedBroadcastAt: Date = .distantPast
+    private static let broadcastCacheTTL: TimeInterval = 5.0
 
     public init() {}
 
@@ -218,45 +221,66 @@ public final class EFBUDPBroadcaster: @unchecked Sendable {
         targetHost: String
     ) -> Int {
         guard enableXGPSXATT || enableGDL90 else { return 0 }
-        let sock = ensureSocket()
-        guard sock >= 0 else { return 0 }
-
-        let trimmedTarget = targetHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        let destinations = trimmedTarget.isEmpty ? Self.lanBroadcastAddresses() : [trimmedTarget]
-        guard !destinations.isEmpty else { return 0 }
 
         let now = Date()
-        var sentCount = 0
-
         lock.lock()
         let shouldSendXATT = enableXGPSXATT && now.timeIntervalSince(lastXATTAt) >= 0.16
-        if shouldSendXATT { lastXATTAt = now }
         let shouldSendXGPS = enableXGPSXATT && now.timeIntervalSince(lastXGPSAt) >= 0.95
-        if shouldSendXGPS { lastXGPSAt = now }
         let shouldSendGDL90 = enableGDL90 && now.timeIntervalSince(lastGDL90At) >= 0.95
+        guard shouldSendXATT || shouldSendXGPS || shouldSendGDL90 else {
+            lock.unlock()
+            return 0
+        }
+        if shouldSendXATT { lastXATTAt = now }
+        if shouldSendXGPS { lastXGPSAt = now }
         if shouldSendGDL90 { lastGDL90At = now }
+
+        let trimmedTarget = targetHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let destinations: [String]
+        if !trimmedTarget.isEmpty {
+            destinations = [trimmedTarget]
+        } else {
+            if now.timeIntervalSince(cachedBroadcastAt) >= Self.broadcastCacheTTL || cachedBroadcastAddresses.isEmpty {
+                cachedBroadcastAddresses = Self.lanBroadcastAddresses()
+                cachedBroadcastAt = now
+            }
+            destinations = cachedBroadcastAddresses
+        }
         lock.unlock()
 
-        if shouldSendXATT {
-            let xatt = EFBPacketEncoder.encodeXATT(telemetry)
+        guard !destinations.isEmpty else { return 0 }
+
+        let xatt = shouldSendXATT ? EFBPacketEncoder.encodeXATT(telemetry) : nil
+        let xgps = shouldSendXGPS ? EFBPacketEncoder.encodeXGPS(telemetry) : nil
+        let gdl90: (Data, Data, Data)? = shouldSendGDL90
+            ? (
+                EFBPacketEncoder.encodeGDL90Heartbeat(at: now),
+                EFBPacketEncoder.encodeGDL90Ownship(telemetry),
+                EFBPacketEncoder.encodeGDL90GeometricAltitude(telemetry)
+            )
+            : nil
+
+        lock.lock()
+        defer { lock.unlock() }
+        let sock = ensureSocketLocked()
+        guard sock >= 0 else { return 0 }
+
+        var sentCount = 0
+        if let xatt {
             for host in destinations {
                 if sendUDP(socket: sock, data: xatt, host: host, port: EFBPacketEncoder.xgpsPort) {
                     sentCount += 1
                 }
             }
         }
-        if shouldSendXGPS {
-            let xgps = EFBPacketEncoder.encodeXGPS(telemetry)
+        if let xgps {
             for host in destinations {
                 if sendUDP(socket: sock, data: xgps, host: host, port: EFBPacketEncoder.xgpsPort) {
                     sentCount += 1
                 }
             }
         }
-        if shouldSendGDL90 {
-            let hb = EFBPacketEncoder.encodeGDL90Heartbeat(at: now)
-            let own = EFBPacketEncoder.encodeGDL90Ownship(telemetry)
-            let geo = EFBPacketEncoder.encodeGDL90GeometricAltitude(telemetry)
+        if let (hb, own, geo) = gdl90 {
             for host in destinations {
                 _ = sendUDP(socket: sock, data: hb, host: host, port: EFBPacketEncoder.gdl90Port)
                 if sendUDP(socket: sock, data: own, host: host, port: EFBPacketEncoder.gdl90Port) {
@@ -266,6 +290,18 @@ public final class EFBUDPBroadcaster: @unchecked Sendable {
             }
         }
         return sentCount
+    }
+
+    private func ensureSocketLocked() -> Int32 {
+        if fd >= 0 { return fd }
+        let s = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard s >= 0 else { return -1 }
+        var broadcast: Int32 = 1
+        _ = setsockopt(s, SOL_SOCKET, SO_BROADCAST, &broadcast, socklen_t(MemoryLayout<Int32>.size))
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        fd = s
+        return s
     }
 
     /// Discovers subnet broadcast IPv4 addresses on active, non-loopback network interfaces (e.g.
@@ -303,21 +339,6 @@ public final class EFBUDPBroadcaster: @unchecked Sendable {
             return ["255.255.255.255"]
         }
         return addresses
-    }
-
-    private func ensureSocket() -> Int32 {
-        lock.lock()
-        defer { lock.unlock() }
-        if fd >= 0 { return fd }
-
-        let s = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-        guard s >= 0 else { return -1 }
-        var broadcast: Int32 = 1
-        _ = setsockopt(s, SOL_SOCKET, SO_BROADCAST, &broadcast, socklen_t(MemoryLayout<Int32>.size))
-        var noSigPipe: Int32 = 1
-        _ = setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-        fd = s
-        return s
     }
 
     private func sendUDP(socket sock: Int32, data: Data, host: String, port: UInt16) -> Bool {

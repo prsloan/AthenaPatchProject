@@ -210,8 +210,15 @@ public enum SimConnectWire {
     /// Consumes as many complete SimConnect frames as are available in `buffer`, leaving trailing
     /// partial bytes intact for the next TCP read.
     public static func drainMessages(from buffer: inout Data) -> [SimConnectMessage] {
+        drainMessagesCheckingFraming(from: &buffer).messages
+    }
+
+    internal static func drainMessagesCheckingFraming(
+        from buffer: inout Data
+    ) -> (messages: [SimConnectMessage], desynchronized: Bool) {
         var messages: [SimConnectMessage] = []
         let maxReasonablePacket = 4 * 1024 * 1024
+        var desynchronized = false
 
         while buffer.count >= 12 {
             guard let totalSize = readUInt32(from: buffer, at: 0) else { break }
@@ -219,6 +226,7 @@ public enum SimConnectWire {
             if packetLength < 12 || packetLength > maxReasonablePacket {
                 // Framing desynchronized; drop the corrupted buffer so the caller can reconnect cleanly.
                 buffer.removeAll(keepingCapacity: false)
+                desynchronized = true
                 break
             }
             guard buffer.count >= packetLength else { break }
@@ -231,7 +239,7 @@ public enum SimConnectWire {
             messages.append(decodeBody(recvID: recvID, body: body))
         }
 
-        return messages
+        return (messages, desynchronized)
     }
 
     /// Decodes the 16 packed `FLOAT64` values registered by `ownshipSimVars` into a normalized snapshot.
@@ -242,26 +250,29 @@ public enum SimConnectWire {
         func f64(_ index: Int) -> Double {
             readFloat64(from: payload, at: index * 8) ?? 0
         }
+        func finite(_ value: Double, fallback: Double = 0) -> Double {
+            value.isFinite ? value : fallback
+        }
 
         let lat = f64(0)
         let lon = f64(1)
         let altTrue = f64(2)
-        let altAGL = f64(3)
-        let altIndicated = f64(4)
-        let gsKnots = f64(5)
-        let iasKnots = f64(6)
-        let tasKnots = f64(7)
-        let vsFPM = f64(8)
-        let hdgTrue = SimConnectOwnshipTelemetry.normalizeDegrees(f64(9))
-        let hdgMag = SimConnectOwnshipTelemetry.normalizeDegrees(f64(10))
-        let trackTrue = SimConnectOwnshipTelemetry.normalizeDegrees(f64(11))
-        // MSFS reports negative pitch for nose-up and negative bank for right-wing-down.
-        let bankDeg = -f64(12)
-        let pitchDeg = -f64(13)
-        let turnRate = f64(14)
-        let rawGForce = f64(15)
-
         guard lat.isFinite, lon.isFinite, altTrue.isFinite else { return nil }
+
+        let altAGL = finite(f64(3))
+        let altIndicated = finite(f64(4), fallback: altTrue)
+        let gsKnots = finite(f64(5))
+        let iasKnots = finite(f64(6))
+        let tasKnots = finite(f64(7))
+        let vsFPM = finite(f64(8))
+        let hdgTrue = SimConnectOwnshipTelemetry.normalizeDegrees(finite(f64(9)))
+        let hdgMag = SimConnectOwnshipTelemetry.normalizeDegrees(finite(f64(10)))
+        let trackTrue = SimConnectOwnshipTelemetry.normalizeDegrees(finite(f64(11)))
+        // MSFS reports negative pitch for nose-up and negative bank for right-wing-down.
+        let bankDeg = -finite(f64(12))
+        let pitchDeg = -finite(f64(13))
+        let turnRate = finite(f64(14))
+        let rawGForce = finite(f64(15), fallback: 1.0)
 
         return SimConnectOwnshipTelemetry(
             latitudeDeg: lat,
@@ -500,8 +511,8 @@ public final class SimConnectTCPClient: @unchecked Sendable {
                     }
                     if let data, !data.isEmpty {
                         self.buffer.append(data)
-                        let messages = SimConnectWire.drainMessages(from: &self.buffer)
-                        for message in messages {
+                        let drained = SimConnectWire.drainMessagesCheckingFraming(from: &self.buffer)
+                        for message in drained.messages {
                             switch message {
                             case .open(let info):
                                 if !self.didOpen {
@@ -520,6 +531,10 @@ public final class SimConnectTCPClient: @unchecked Sendable {
                             case .exception, .ignored:
                                 break
                             }
+                        }
+                        if drained.desynchronized {
+                            self.finish(reason: "SimConnect stream desynchronized.")
+                            return
                         }
                     }
                     if isComplete {
@@ -545,6 +560,8 @@ public final class SimConnectTCPClient: @unchecked Sendable {
                     case .ready:
                         state.sendPacket(SimConnectWire.encodeOpen(appName: self.appName, sendID: state.nextSendID()))
                         state.receiveLoop()
+                    case .waiting(let err):
+                        state.finish(reason: err.localizedDescription)
                     case .failed(let err):
                         state.finish(reason: err.localizedDescription)
                     case .cancelled:

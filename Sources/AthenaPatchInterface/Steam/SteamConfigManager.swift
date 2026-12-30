@@ -626,34 +626,15 @@ public struct SteamConfigManager: Sendable {
             throw SteamConfigError.appEntryNotFound(appId)
         }
 
-        // 1. Merge extracted env vars into Athena's `.env` profile (preserving any existing values).
-        var profile = try profileStore.loadProfile(for: appId) ?? GameProfile(appId: appId)
-        for (k, v) in inspection.migratableEnv {
-            if profile.values[k] == nil {
-                profile.values[k] = v
-            }
-        }
-        try profileStore.saveProfile(
-            profile,
-            headerComment: "Migrated from Steam Launch Options by \(AthenaIdentity.productName)"
-        )
-
         // Ensure any required activation token (e.g. NOTPROTON_ATHENA_2537590=1) is present before %command%.
         var finalLaunchOptions = inspection.keptLaunchOptions
-        for reqToken in requiredTokens where !reqToken.isEmpty {
-            let existingTokens = Self.tokenizeShellLine(finalLaunchOptions)
-            if !existingTokens.contains(reqToken) {
-                if let range = finalLaunchOptions.range(of: "%command%") {
-                    finalLaunchOptions.insert(contentsOf: "\(reqToken) ", at: range.lowerBound)
-                } else if finalLaunchOptions.isEmpty {
-                    finalLaunchOptions = "\(reqToken) %command%"
-                } else {
-                    finalLaunchOptions = "\(reqToken) \(finalLaunchOptions)"
-                }
-            }
+        let existingTokens = Self.tokenizeShellLine(finalLaunchOptions)
+        let missingTokens = requiredTokens.filter { !$0.isEmpty && !existingTokens.contains($0) }
+        if !missingTokens.isEmpty {
+            finalLaunchOptions = Self.insertingLaunchTokens(missingTokens, beforeCommandIn: existingTokens)
         }
 
-        // 2. Surgically update `"LaunchOptions"` inside `localconfig.vdf`.
+        // 1. Validate & build the updated `localconfig.vdf` BEFORE saving `.env` so a VDF error never leaves partial state.
         guard let text = readText(at: inspection.localConfigURL),
               let appRange = Self.findAppBlockBodyRange(appId: appId, in: text),
               let updated = Self.replaceKeyValue(
@@ -664,6 +645,18 @@ public struct SteamConfigManager: Sendable {
               ) else {
             throw SteamConfigError.appEntryNotFound(appId)
         }
+
+        // 2. Merge extracted env vars into Athena's `.env` profile (preserving any existing values).
+        var profile = try profileStore.loadProfile(for: appId) ?? GameProfile(appId: appId)
+        for (k, v) in inspection.migratableEnv {
+            if profile.values[k] == nil {
+                profile.values[k] = v
+            }
+        }
+        try profileStore.saveProfile(
+            profile,
+            headerComment: "Migrated from Steam Launch Options by \(AthenaIdentity.productName)"
+        )
 
         try writeKeepingFirstBackup(updated, to: inspection.localConfigURL)
 
@@ -819,9 +812,32 @@ public struct SteamConfigManager: Sendable {
     }
 
     private static func unquoteTokenValue(_ raw: String) -> String {
-        if raw.count >= 2 && ((raw.hasPrefix("\"") && raw.hasSuffix("\"")) || (raw.hasPrefix("'") && raw.hasSuffix("'"))) {
-            let inner = String(raw.dropFirst().dropLast())
-            return inner.replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
+        guard raw.count >= 2 else { return raw }
+        if raw.hasPrefix("'") && raw.hasSuffix("'") {
+            // Single-quoted shell strings are literal (no backslash unescaping).
+            return String(raw.dropFirst().dropLast())
+        }
+        if raw.hasPrefix("\"") && raw.hasSuffix("\"") {
+            let inner = raw.dropFirst().dropLast()
+            var result = ""
+            var escaped = false
+            for ch in inner {
+                if escaped {
+                    if ch == "\"" || ch == "\\" {
+                        result.append(ch)
+                    } else {
+                        result.append("\\")
+                        result.append(ch)
+                    }
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else {
+                    result.append(ch)
+                }
+            }
+            if escaped { result.append("\\") }
+            return result
         }
         return raw
     }
@@ -849,20 +865,19 @@ public struct SteamConfigManager: Sendable {
         return nil
     }
 
-    /// Locates the `"<appId>" { ... }` block inside `localconfig.vdf` that contains `"apps"` ancestor
-    /// (falling back to the first block matching `appId` that holds `"LaunchOptions"` or `"LastPlayed"`).
+    /// Locates the `"<appId>" { ... }` block inside Steam's `apps` section of `localconfig.vdf`.
+    /// Prefers the strict `UserLocalConfigStore/Software/Valve/Steam/apps` path (handling both
+    /// `apps` and `Apps`), falling back to a direct `"apps"` block for minimal VDF fragments, and
+    /// never matching unrelated top-level blocks such as `Cloud` or `ShaderCache`.
     static func findAppBlockBodyRange(appId: UInt32, in text: String) -> Range<String.Index>? {
-        if let appsRange = findBlockBodyRange(named: "apps", in: text) {
-            let appsSlice = String(text[appsRange])
-            if let relRange = findBlockBodyRange(named: String(appId), in: appsSlice) {
-                let startOffset = appsSlice.distance(from: appsSlice.startIndex, to: relRange.lowerBound)
-                let endOffset = appsSlice.distance(from: appsSlice.startIndex, to: relRange.upperBound)
-                let absStart = text.index(appsRange.lowerBound, offsetBy: startOffset)
-                let absEnd = text.index(appsRange.lowerBound, offsetBy: endOffset)
-                return absStart..<absEnd
-            }
+        if let appsRange = findAppsBlockBodyRange(in: text) {
+            return findChildBlockBodyRange(named: String(appId), in: appsRange, of: text)
         }
-        return findBlockBodyRange(named: String(appId), in: text)
+        if let appsRange = findBlockBodyRange(named: "apps", in: text)
+            ?? findBlockBodyRange(named: "Apps", in: text) {
+            return findChildBlockBodyRange(named: String(appId), in: appsRange, of: text)
+        }
+        return nil
     }
 
     /// The blocks that are direct children of the block body `range`, in file order. Values and
@@ -993,31 +1008,47 @@ public struct SteamConfigManager: Sendable {
         return unescapeVDF(String(block[valueRange]))
     }
 
+    /// Finds the inner range of the quoted value belonging to top-level `key` inside a VDF block
+    /// body, skipping nested `{ ... }` sub-blocks and never mistaking a value for a key.
     private static func findQuotedValueRange(forKey key: String, in text: String) -> Range<String.Index>? {
-        let needle = "\"\(key)\""
-        var searchStart = text.startIndex
-        while let keyRange = text.range(of: needle, range: searchStart..<text.endIndex) {
-            var cursor = keyRange.upperBound
-            while cursor < text.endIndex && (text[cursor] == " " || text[cursor] == "\t") {
-                cursor = text.index(after: cursor)
-            }
-            if cursor < text.endIndex && text[cursor] == "\"" {
-                let valStart = text.index(after: cursor)
-                var scan = valStart
+        var pendingKey: String?
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if ch == "\"" {
+                let contentStart = text.index(after: idx)
+                var scan = contentStart
                 var escaped = false
                 while scan < text.endIndex {
-                    let ch = text[scan]
+                    let inner = text[scan]
                     if escaped {
                         escaped = false
-                    } else if ch == "\\" {
+                    } else if inner == "\\" {
                         escaped = true
-                    } else if ch == "\"" {
-                        return valStart..<scan
+                    } else if inner == "\"" {
+                        break
                     }
                     scan = text.index(after: scan)
                 }
+                guard scan < text.endIndex else { return nil }
+                if let currentKey = pendingKey {
+                    if currentKey == key {
+                        return contentStart..<scan
+                    }
+                    pendingKey = nil
+                } else {
+                    pendingKey = unescapeVDF(String(text[contentStart..<scan]))
+                }
+                idx = text.index(after: scan)
+            } else if ch == "{" {
+                guard let close = findMatchingCloseBrace(openBraceIndex: idx, in: text) else {
+                    return nil
+                }
+                pendingKey = nil
+                idx = text.index(after: close)
+            } else {
+                idx = text.index(after: idx)
             }
-            searchStart = keyRange.upperBound
         }
         return nil
     }
@@ -1051,11 +1082,25 @@ public struct SteamConfigManager: Sendable {
             return replaced
         }
         var copy = text
-        let insertionPoint = range.upperBound
+        let insertionPoint = lineStartBeforeClosingBrace(of: range, in: copy)
         let needsLeadingNewline = !copy[..<insertionPoint].hasSuffix("\n")
         let line = "\(needsLeadingNewline ? "\n" : "")\(appBlockKeyIndent)\"\(key)\"\t\t\"\(escapeVDF(newValue))\"\n"
         copy.insert(contentsOf: line, at: insertionPoint)
         return copy
+    }
+
+    /// Walks backward from `range.upperBound` past any horizontal indentation preceding the closing `}`.
+    private static func lineStartBeforeClosingBrace(
+        of range: Range<String.Index>,
+        in text: String
+    ) -> String.Index {
+        var insertionPoint = range.upperBound
+        while insertionPoint > range.lowerBound {
+            let previous = text.index(before: insertionPoint)
+            guard text[previous] == "\t" || text[previous] == " " else { break }
+            insertionPoint = previous
+        }
+        return insertionPoint
     }
 
     /// Indentation of a key inside `UserLocalConfigStore/Software/Valve/Steam/apps/<appId>`.
@@ -1067,14 +1112,9 @@ public struct SteamConfigManager: Sendable {
         appId: UInt32,
         toolName: String
     ) throws -> String {
-        let body = String(text[mappingBodyRange])
-        if let appRelRange = findBlockBodyRange(named: String(appId), in: body) {
-            let startOffset = body.distance(from: body.startIndex, to: appRelRange.lowerBound)
-            let endOffset = body.distance(from: body.startIndex, to: appRelRange.upperBound)
-            let absRange = text.index(mappingBodyRange.lowerBound, offsetBy: startOffset)..<text.index(mappingBodyRange.lowerBound, offsetBy: endOffset)
-            if let replaced = replaceKeyValue(key: "name", newValue: toolName, within: absRange, of: text) {
-                return replaced
-            }
+        if let absRange = findChildBlockBodyRange(named: String(appId), in: mappingBodyRange, of: text),
+           let replaced = replaceKeyValue(key: "name", newValue: toolName, within: absRange, of: text) {
+            return replaced
         }
 
         // Insert a brand-new per-app block right before the closing `}` of CompatToolMapping.
@@ -1090,7 +1130,7 @@ public struct SteamConfigManager: Sendable {
 
         """
         var copy = text
-        let insertionPoint = mappingBodyRange.upperBound
+        let insertionPoint = lineStartBeforeClosingBrace(of: mappingBodyRange, in: copy)
         let prefix = copy[..<insertionPoint]
         let needsLeadingNewline = !prefix.hasSuffix("\n")
         copy.insert(contentsOf: (needsLeadingNewline ? "\n" : "") + newBlock, at: insertionPoint)
@@ -1102,7 +1142,12 @@ public struct SteamConfigManager: Sendable {
         var escaped = false
         for ch in s {
             if escaped {
-                result.append(ch)
+                switch ch {
+                case "n": result.append("\n")
+                case "r": result.append("\r")
+                case "t": result.append("\t")
+                default: result.append(ch)
+                }
                 escaped = false
             } else if ch == "\\" {
                 escaped = true
@@ -1117,5 +1162,8 @@ public struct SteamConfigManager: Sendable {
     private static func escapeVDF(_ s: String) -> String {
         s.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\t", with: "\\t")
     }
 }

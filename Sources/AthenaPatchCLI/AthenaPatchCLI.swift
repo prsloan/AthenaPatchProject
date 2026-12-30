@@ -66,7 +66,7 @@ struct AthenaPatchCLI {
 
             switch command {
             case "doctor":
-                runDoctor(services: services, asJSON: wantsJSON)
+                try runDoctor(services: services, asJSON: wantsJSON)
 
             case "status":
                 let includeUnowned = args.contains("--all")
@@ -120,8 +120,7 @@ struct AthenaPatchCLI {
                     fputs("usage: \(AthenaIdentity.cliName) apply <game-id>\n", stderr)
                     exit(2)
                 }
-                let entries = try await engine.loadLibrary(includeUnowned: true)
-                guard let entry = entries.first(where: { $0.id == gameId }) else {
+                guard let entry = try await engine.loadEntry(id: gameId) else {
                     fputs("error: unknown game id '\(gameId)'\n", stderr)
                     exit(1)
                 }
@@ -147,8 +146,7 @@ struct AthenaPatchCLI {
                     exit(2)
                 }
                 let deleteProfile = args.contains("--delete-profile")
-                let entries = try await engine.loadLibrary(includeUnowned: true)
-                guard let entry = entries.first(where: { $0.id == gameId }) else {
+                guard let entry = try await engine.loadEntry(id: gameId) else {
                     fputs("error: unknown game id '\(gameId)'\n", stderr)
                     exit(1)
                 }
@@ -254,7 +252,7 @@ struct AthenaPatchCLI {
                 }
 
             case "update-agent":
-                let action = args.dropFirst().first ?? "status"
+                let action = args.dropFirst().filter { !$0.hasPrefix("--") }.first ?? "status"
                 let agent = services.updateAgent
                 switch action {
                 case "status":
@@ -284,18 +282,17 @@ struct AthenaPatchCLI {
                     fputs("usage: \(AthenaIdentity.cliName) set-compat <game-id>\n", stderr)
                     exit(2)
                 }
-                let entries = try await engine.loadLibrary(includeUnowned: true)
-                guard let entry = entries.first(where: { $0.id == gameId }) else {
+                guard let manifest = catalog.manifests.first(where: { $0.id == gameId }) else {
                     fputs("error: unknown game id '\(gameId)'\n", stderr)
                     exit(1)
                 }
-                switch try services.applyRecommendedCompatTool(for: entry.manifest) {
+                switch try services.applyRecommendedCompatTool(for: manifest) {
                 case .notApplicable:
-                    print("No compatibility tool recommendation declared for \(entry.manifest.title).")
+                    print("No compatibility tool recommendation declared for \(manifest.title).")
                 case .configured(let activeTool, _, _):
-                    print("\(entry.manifest.title) is already configured to \(activeTool).")
+                    print("\(manifest.title) is already configured to \(activeTool).")
                 case .mismatch(_, _, let targetTool, _, _):
-                    print("Configured Steam Compatibility Tool for \(entry.manifest.title) -> \(targetTool).")
+                    print("Configured Steam Compatibility Tool for \(manifest.title) -> \(targetTool).")
                 case .toolMissing(let pattern, let label, _):
                     fputs("error: no installed compatibility tool matches '\(pattern)' (\(label)).\n", stderr)
                     exit(1)
@@ -307,8 +304,7 @@ struct AthenaPatchCLI {
                     fputs("usage: \(AthenaIdentity.cliName) migrate-launch <game-id>\n", stderr)
                     exit(2)
                 }
-                let entries = try await engine.loadLibrary(includeUnowned: true)
-                guard let entry = entries.first(where: { $0.id == gameId }) else {
+                guard let entry = try await engine.loadEntry(id: gameId) else {
                     fputs("error: unknown game id '\(gameId)'\n", stderr)
                     exit(1)
                 }
@@ -349,12 +345,12 @@ struct AthenaPatchCLI {
         print("\(AthenaIdentity.interfaceName) — \(hw.chipBrand) (\(hw.chipFamily.rawValue.uppercased()), \(hw.logicalCores) cores, \(hw.memoryGB) GB, macOS \(hw.macOSMajor).\(hw.macOSMinor))")
     }
 
-    private static func runDoctor(services: AthenaServices, asJSON: Bool) {
+    private static func runDoctor(services: AthenaServices, asJSON: Bool) throws {
         let engine = services.engine
         let checks = services.readinessChecker.runChecks()
 
         if asJSON {
-            try? printJSON(DoctorOutputPayload(hardware: engine.hardware, checks: checks))
+            try printJSON(DoctorOutputPayload(hardware: engine.hardware, checks: checks))
             return
         }
 
@@ -371,7 +367,7 @@ struct AthenaPatchCLI {
         }
     }
 
-    private static func printJSON<T: Encodable>(_ value: T) throws {
+    static func printJSON<T: Encodable>(_ value: T) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(value)

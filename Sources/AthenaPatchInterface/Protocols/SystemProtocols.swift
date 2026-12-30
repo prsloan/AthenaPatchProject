@@ -69,8 +69,13 @@ public struct LocalFileSystem: FileSystemProtocol {
         let parent = url.deletingLastPathComponent()
         try createDirectory(at: parent)
         let tmp = parent.appendingPathComponent(".\(url.lastPathComponent).athena-tmp-\(UUID().uuidString)")
-        try data.write(to: tmp, options: [])
-        _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+        do {
+            try data.write(to: tmp, options: [])
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+            throw error
+        }
     }
 
     public func copyItem(from src: URL, to dst: URL) throws {
@@ -78,23 +83,47 @@ public struct LocalFileSystem: FileSystemProtocol {
         try createDirectory(at: parent)
         // Atomic install onto a new inode so running processes mapping an old DLL never SIGBUS.
         let tmp = parent.appendingPathComponent(".\(dst.lastPathComponent).athena-tmp-\(UUID().uuidString)")
-        try FileManager.default.copyItem(at: src, to: tmp)
-        _ = try FileManager.default.replaceItemAt(dst, withItemAt: tmp)
+        do {
+            try FileManager.default.copyItem(at: src, to: tmp)
+            _ = try FileManager.default.replaceItemAt(dst, withItemAt: tmp)
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+            throw error
+        }
+    }
+
+    private func entryExistsIncludingBrokenSymlink(at url: URL) -> Bool {
+        #if canImport(Darwin)
+        var st = stat()
+        return lstat(url.path, &st) == 0
+        #else
+        return FileManager.default.fileExists(atPath: url.path)
+            || (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
+        #endif
     }
 
     public func moveItem(from src: URL, to dst: URL) throws {
         let parent = dst.deletingLastPathComponent()
         try createDirectory(at: parent)
-        if FileManager.default.fileExists(atPath: dst.path) {
-            _ = try FileManager.default.replaceItemAt(dst, withItemAt: src)
+        if entryExistsIncludingBrokenSymlink(at: dst) {
+            if !FileManager.default.fileExists(atPath: dst.path) {
+                // `replaceItemAt` can fail when `dst` is a dangling symlink; remove it first.
+                try FileManager.default.removeItem(at: dst)
+                try FileManager.default.moveItem(at: src, to: dst)
+            } else {
+                _ = try FileManager.default.replaceItemAt(dst, withItemAt: src)
+            }
         } else {
             try FileManager.default.moveItem(at: src, to: dst)
         }
     }
 
     public func removeItem(at url: URL) throws {
-        if FileManager.default.fileExists(atPath: url.path) {
+        guard entryExistsIncludingBrokenSymlink(at: url) else { return }
+        do {
             try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return
         }
     }
 
@@ -289,7 +318,7 @@ public struct SystemProcessRunner: ProcessRunning {
         guard !pattern.isEmpty else { return false }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        proc.arguments = [fullCommandLine ? "-f" : "-x", pattern]
+        proc.arguments = [fullCommandLine ? "-f" : "-x", "--", pattern]
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         do {

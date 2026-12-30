@@ -534,9 +534,12 @@ public struct AthenaHookManager: Sendable {
               echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): failed to move symlink '$rel'"
               exit 0
             fi
-            if /bin/cp -c -R "$MAT_SRC" "$MAT_PATH" 2>/dev/null || /bin/cp -R "$MAT_SRC" "$MAT_PATH"; then
+            MAT_STAGE="${MAT_PATH}.athena-stage.$$"
+            /bin/rm -rf "$MAT_STAGE" 2>/dev/null || true
+            if (/bin/cp -c -R "$MAT_SRC" "$MAT_STAGE" 2>/dev/null || { /bin/rm -rf "$MAT_STAGE" 2>/dev/null || true; /bin/cp -R "$MAT_SRC" "$MAT_STAGE"; }) && /bin/mv "$MAT_STAGE" "$MAT_PATH"; then
               MATERIALIZED=$((MATERIALIZED + 1))
             else
+              /bin/rm -rf "$MAT_STAGE" 2>/dev/null || true
               /bin/mv "$BACKUP_LINK" "$MAT_PATH" 2>/dev/null || true
               echo "[athena-prelaunch] Aborting runner stack auto-heal for \(appId): failed to materialize '$rel'"
               exit 0

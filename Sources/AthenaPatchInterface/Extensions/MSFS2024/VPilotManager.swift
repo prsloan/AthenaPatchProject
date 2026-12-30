@@ -90,6 +90,31 @@ public struct RosettaWineRunner: Equatable, Sendable {
         }
         return env
     }
+
+    /// Symlinks MSFS 2024's AppData/Roaming folder into an isolated companion-app prefix
+    /// (shared by vPilot, BeyondATC, etc.) so add-ons can discover `UserCfg.opt` and Community packages.
+    public static func linkMSFSAppData(
+        fromMSFSPrefix msfsPrefix: URL,
+        intoPrefix companionPrefix: URL,
+        simConnectManager: SimConnectManager,
+        fs: FileSystemProtocol
+    ) throws {
+        guard let msfsAppData = simConnectManager.msfsAppDataDirectory(inPrefix: msfsPrefix) else {
+            return
+        }
+        let roamingDir = companionPrefix.appendingPathComponent("drive_c/users/crossover/AppData/Roaming", isDirectory: true)
+        try fs.createDirectory(at: roamingDir)
+        let linkURL = roamingDir.appendingPathComponent("Microsoft Flight Simulator 2024")
+        let fm = FileManager.default
+        if fm.fileExists(atPath: linkURL.path) || (try? fm.attributesOfItem(atPath: linkURL.path)) != nil {
+            if let existingDest = try? fm.destinationOfSymbolicLink(atPath: linkURL.path),
+               existingDest == msfsAppData.path {
+                return
+            }
+            try? fm.removeItem(at: linkURL)
+        }
+        try fm.createSymbolicLink(at: linkURL, withDestinationURL: msfsAppData)
+    }
 }
 
 /// A vPilot release Athena Patch will install: where its installer and `SimConnect.dll` are downloaded
@@ -402,8 +427,13 @@ public enum DotNetCosturaExtractor {
             }
         }
 
-        guard let tOff = tildeOff, let strOff = stringsOff, tOff + 24 <= assemblyData.count else {
-            throw VPilotError.costuraExtractionFailed("Missing #~ or #Strings CLR metadata stream.")
+        guard let tOff = tildeOff,
+              let strOff = stringsOff,
+              tOff >= 0, tOff + 24 <= assemblyData.count,
+              strOff >= 0, stringsSize >= 0,
+              strOff <= assemblyData.count,
+              stringsSize <= assemblyData.count - strOff else {
+            throw VPilotError.costuraExtractionFailed("Missing or out-of-bounds #~ or #Strings CLR metadata stream.")
         }
 
         let heapSizes = assemblyData[tOff + 6]
@@ -508,6 +538,14 @@ public enum DotNetCosturaExtractor {
 
             let rawDllLower = String(lower.dropFirst("costura.".count).dropLast(".compressed".count))
             let fileName = canonicalCaseNames[rawDllLower] ?? rawDllLower
+            guard !fileName.isEmpty,
+                  fileName != ".",
+                  fileName != "..",
+                  !fileName.contains("/"),
+                  !fileName.contains("\\"),
+                  !fileName.contains("..") else {
+                throw VPilotError.costuraExtractionFailed("Unsafe embedded resource filename '\(fileName)'.")
+            }
 
             let blobPos = resBaseOff + resOffset
             guard blobPos + 4 <= assemblyData.count else { continue }
@@ -548,7 +586,10 @@ public enum DotNetCosturaExtractor {
                     )
                 }
             }
-            if decodedCount > 0 && decodedCount < dstCapacity {
+            if decodedCount == 0 {
+                throw VPilotError.costuraExtractionFailed("Corrupt deflate stream for resource '\(resourceName)'.")
+            }
+            if decodedCount < dstCapacity {
                 dst.count = decodedCount
                 return dst
             }
@@ -558,14 +599,16 @@ public enum DotNetCosturaExtractor {
     }
 
     private static func readUInt16(_ d: Data, at offset: Int) -> UInt16 {
-        UInt16(d[offset]) | (UInt16(d[offset + 1]) << 8)
+        let i = d.startIndex + offset
+        return UInt16(d[i]) | (UInt16(d[i + 1]) << 8)
     }
 
     private static func readUInt32(_ d: Data, at offset: Int) -> UInt32 {
-        UInt32(d[offset])
-            | (UInt32(d[offset + 1]) << 8)
-            | (UInt32(d[offset + 2]) << 16)
-            | (UInt32(d[offset + 3]) << 24)
+        let i = d.startIndex + offset
+        return UInt32(d[i])
+            | (UInt32(d[i + 1]) << 8)
+            | (UInt32(d[i + 2]) << 16)
+            | (UInt32(d[i + 3]) << 24)
     }
 
     private static func readUInt64(_ d: Data, at offset: Int) -> UInt64 {
@@ -573,9 +616,12 @@ public enum DotNetCosturaExtractor {
     }
 
     private static func readCString(_ d: Data, at offset: Int, maxEnd: Int) -> String {
-        var end = offset
-        while end < maxEnd && end < d.count && d[end] != 0 { end += 1 }
-        return String(decoding: d[offset..<end], as: UTF8.self)
+        let start = d.startIndex + offset
+        let limit = min(d.startIndex + maxEnd, d.endIndex)
+        guard start < limit else { return "" }
+        var end = start
+        while end < limit && d[end] != 0 { end += 1 }
+        return String(decoding: d[start..<end], as: UTF8.self)
     }
 }
 
@@ -678,7 +724,7 @@ public struct VPilotManager: Sendable {
             hasUserConfig: hasConfig,
             runnerAvailable: runner != nil,
             runnerName: runner?.name,
-            isRunning: runningCheck(),
+            isRunning: installed ? runningCheck() : false,
             prefixPath: prefixDirectory.path,
             vPilotDirectoryPath: vPilotDirectory.path,
             configFilePath: vPilotConfigURL.path
@@ -712,12 +758,18 @@ public struct VPilotManager: Sendable {
         // 1. Resolve or download Athena's resampledmo-x86.dll proxy
         progress?("Resolving Athena WASAPI audio resampler proxy...")
         var resampledmoURL = payloadRepository.resolvePayload(named: Self.resampledmoPayloadName)
+        var syncFailureDetail: String?
         if resampledmoURL == nil {
-            _ = try? await payloadRepository.syncPayloads(names: [Self.resampledmoPayloadName])
-            resampledmoURL = payloadRepository.resolvePayload(named: Self.resampledmoPayloadName)
+            do {
+                _ = try await payloadRepository.syncPayloads(names: [Self.resampledmoPayloadName])
+                resampledmoURL = payloadRepository.resolvePayload(named: Self.resampledmoPayloadName)
+            } catch {
+                syncFailureDetail = error.localizedDescription
+            }
         }
         guard let resampledmoSource = resampledmoURL else {
-            throw VPilotError.resamplerProxyMissing("Run `bash scripts/build-resampledmo-proxy.sh` or sync release payloads.")
+            let suffix = syncFailureDetail.map { " Download failed: \($0)." } ?? ""
+            throw VPilotError.resamplerProxyMissing("Run `bash scripts/build-resampledmo-proxy.sh` or sync release payloads.\(suffix)")
         }
 
         // 2. Preserve user's vPilotConfig.xml across repairs/updates
@@ -894,21 +946,12 @@ public struct VPilotManager: Sendable {
     /// Symlinks MSFS 2024's AppData/Roaming folder into the vPilot prefix so vPilot can discover
     /// installed aircraft packages and Community liveries for model matching.
     public func linkMSFSAppData(fromMSFSPrefix msfsPrefix: URL) throws {
-        guard let msfsAppData = simConnectManager.msfsAppDataDirectory(inPrefix: msfsPrefix) else {
-            return
-        }
-        let roamingDir = prefixDirectory.appendingPathComponent("drive_c/users/crossover/AppData/Roaming", isDirectory: true)
-        try fs.createDirectory(at: roamingDir)
-        let linkURL = roamingDir.appendingPathComponent("Microsoft Flight Simulator 2024")
-        let fm = FileManager.default
-        if fm.fileExists(atPath: linkURL.path) || (try? fm.attributesOfItem(atPath: linkURL.path)) != nil {
-            if let existingDest = try? fm.destinationOfSymbolicLink(atPath: linkURL.path),
-               existingDest == msfsAppData.path {
-                return
-            }
-            try? fm.removeItem(at: linkURL)
-        }
-        try fm.createSymbolicLink(at: linkURL, withDestinationURL: msfsAppData)
+        try RosettaWineRunner.linkMSFSAppData(
+            fromMSFSPrefix: msfsPrefix,
+            intoPrefix: prefixDirectory,
+            simConnectManager: simConnectManager,
+            fs: fs
+        )
     }
 
     public static func wineEnvironment(for runner: RosettaWineRunner, prefix: URL) -> [String: String] {

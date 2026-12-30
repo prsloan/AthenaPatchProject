@@ -162,7 +162,9 @@ public enum MSFSLogAnalyzer {
         for ch in prefix.reversed() {
             if ch.isNumber || ch == "." {
                 rev.append(ch)
-            } else if !rev.isEmpty {
+            } else if rev.isEmpty && ch.isWhitespace {
+                continue
+            } else {
                 break
             }
         }

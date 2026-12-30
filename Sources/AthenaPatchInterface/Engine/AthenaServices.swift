@@ -736,9 +736,10 @@ public struct AthenaServices: Sendable {
 
     /// Downloads the runtime hook and every catalog game's payloads into the verified cache.
     public func syncAllPayloads() async throws -> [PayloadSyncItem] {
-        var results = try await payloadRepository.syncPayloads(names: [AthenaHookManager.dylibName])
+        let index = try await payloadRepository.fetchPayloadIndex()
+        var results = try await payloadRepository.syncPayloads(names: [AthenaHookManager.dylibName], using: index)
         for manifest in engine.catalog.manifests where !manifest.allPayloads.isEmpty {
-            results.append(contentsOf: try await payloadRepository.syncManifestPayloads(for: manifest))
+            results.append(contentsOf: try await payloadRepository.syncManifestPayloads(for: manifest, using: index))
         }
         return results
     }

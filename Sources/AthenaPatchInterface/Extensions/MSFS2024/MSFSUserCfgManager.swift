@@ -130,12 +130,21 @@ public struct MSFSUserCfgManager: Sendable {
         prefix.appendingPathComponent(relativePathInPrefix)
     }
 
+    /// Resolves `UserCfg.opt` in whichever Wine user folder (`steamuser` or `crossover`) MSFS 2024
+    /// actually uses inside `prefix`, matching `SimConnectManager.resolveMSFSAppData(inPrefix:)`.
+    public func resolvedUserCfgURL(for prefix: URL) -> URL {
+        SimConnectManager(fs: fs)
+            .resolveMSFSAppData(inPrefix: prefix)
+            .url
+            .appendingPathComponent("UserCfg.opt")
+    }
+
     public static func backupURL(for userCfgURL: URL) -> URL {
         URL(fileURLWithPath: userCfgURL.path + backupSuffix)
     }
 
     public func inspect(prefix: URL) -> MSFSUserCfgState {
-        inspect(at: Self.userCfgURL(for: prefix))
+        inspect(at: resolvedUserCfgURL(for: prefix))
     }
 
     public func inspect(at url: URL) -> MSFSUserCfgState {
@@ -243,7 +252,7 @@ public struct MSFSUserCfgManager: Sendable {
     /// Always saves a one-time backup at `UserCfg.opt.athena-backup` before the first edit.
     @discardableResult
     public func applyPreset(_ preset: MSFSGraphicsPreset, inPrefix prefix: URL) throws -> MSFSUserCfgState {
-        try applyPreset(preset, at: Self.userCfgURL(for: prefix))
+        try applyPreset(preset, at: resolvedUserCfgURL(for: prefix))
     }
 
     @discardableResult
@@ -269,7 +278,7 @@ public struct MSFSUserCfgManager: Sendable {
     /// Restores the user's pre-Athena `UserCfg.opt` from `UserCfg.opt.athena-backup`.
     @discardableResult
     public func restoreBackup(inPrefix prefix: URL) throws -> MSFSUserCfgState {
-        try restoreBackup(at: Self.userCfgURL(for: prefix))
+        try restoreBackup(at: resolvedUserCfgURL(for: prefix))
     }
 
     @discardableResult
@@ -290,7 +299,7 @@ public struct MSFSUserCfgManager: Sendable {
     /// Turning simulated air traffic off (`-1`) prevents AI planes from clashing with VATSIM/IVAO network traffic.
     @discardableResult
     public func setSimulatedAirTraffic(enabled: Bool, inPrefix prefix: URL) throws -> MSFSUserCfgState {
-        try setSimulatedAirTraffic(enabled: enabled, at: Self.userCfgURL(for: prefix))
+        try setSimulatedAirTraffic(enabled: enabled, at: resolvedUserCfgURL(for: prefix))
     }
 
     @discardableResult
@@ -301,7 +310,7 @@ public struct MSFSUserCfgManager: Sendable {
 
     @discardableResult
     public func setTrafficQuantities(air: Int, parked: Int, inPrefix prefix: URL) throws -> MSFSUserCfgState {
-        try setTrafficQuantities(air: air, parked: parked, at: Self.userCfgURL(for: prefix))
+        try setTrafficQuantities(air: air, parked: parked, at: resolvedUserCfgURL(for: prefix))
     }
 
     @discardableResult
@@ -340,7 +349,7 @@ public struct MSFSUserCfgManager: Sendable {
             antiAliasing: antiAliasing,
             dlssMode: dlssMode,
             frameGeneration: frameGeneration,
-            at: Self.userCfgURL(for: prefix)
+            at: resolvedUserCfgURL(for: prefix)
         )
     }
 

@@ -177,7 +177,7 @@ public struct BeyondATCManager: Sendable {
             toolbarVersion: toolbarVersion,
             runnerAvailable: runner != nil,
             runnerName: runner?.name,
-            isRunning: runningCheck(),
+            isRunning: installed ? runningCheck() : false,
             prefixPath: prefixDirectory.path,
             installDirectoryPath: installDirectory.path,
             toolbarDirectoryPath: toolbarDirPath
@@ -289,6 +289,9 @@ public struct BeyondATCManager: Sendable {
             if res.exitCode != 0 {
                 throw BeyondATCError.invalidToolbarSource("Failed to unpack zip archive (exit \(res.exitCode)): \(res.output)")
             }
+            if let unsafeEntry = Self.firstUnsafeExtractedEntry(in: tmp) {
+                throw BeyondATCError.invalidToolbarSource("Archive contains an unsafe symlink or escaping path: \(unsafeEntry)")
+            }
             guard let root = communityPackages.packageRoot(in: tmp, requiring: BeyondATC.toolbarRequiredFiles) else {
                 throw BeyondATCError.invalidToolbarSource("Archive does not contain a MSFS toolbar package (manifest.json missing).")
             }
@@ -349,21 +352,12 @@ public struct BeyondATCManager: Sendable {
     }
 
     public func linkMSFSAppData(fromMSFSPrefix msfsPrefix: URL) throws {
-        guard let msfsAppData = simConnectManager.msfsAppDataDirectory(inPrefix: msfsPrefix) else {
-            return
-        }
-        let roamingDir = prefixDirectory.appendingPathComponent("drive_c/users/crossover/AppData/Roaming", isDirectory: true)
-        try fs.createDirectory(at: roamingDir)
-        let linkURL = msfsAppDataLinkURL
-        let fm = FileManager.default
-        if fm.fileExists(atPath: linkURL.path) || (try? fm.attributesOfItem(atPath: linkURL.path)) != nil {
-            if let existingDest = try? fm.destinationOfSymbolicLink(atPath: linkURL.path),
-               existingDest == msfsAppData.path {
-                return
-            }
-            try? fm.removeItem(at: linkURL)
-        }
-        try fm.createSymbolicLink(at: linkURL, withDestinationURL: msfsAppData)
+        try RosettaWineRunner.linkMSFSAppData(
+            fromMSFSPrefix: msfsPrefix,
+            intoPrefix: prefixDirectory,
+            simConnectManager: simConnectManager,
+            fs: fs
+        )
     }
 
     public static func wineEnvironment(for runner: RosettaWineRunner, prefix: URL) -> [String: String] {
@@ -372,5 +366,29 @@ public struct BeyondATCManager: Sendable {
 
     public static func isBeyondATCRunning() -> Bool {
         SystemProcessRunner.isProcessRunning(matching: "BeyondATC\\.exe")
+    }
+
+    /// Rejects extracted symlinks or entries whose resolved path escapes `root`.
+    static func firstUnsafeExtractedEntry(in root: URL) -> String? {
+        let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isSymbolicLinkKey],
+            options: []
+        ) else {
+            return nil
+        }
+        for case let item as URL in enumerator {
+            if let values = try? item.resourceValues(forKeys: [.isSymbolicLinkKey]),
+               values.isSymbolicLink == true {
+                return item.lastPathComponent
+            }
+            let resolvedItem = item.resolvingSymlinksInPath().standardizedFileURL.path
+            if resolvedItem != resolvedRoot && !resolvedItem.hasPrefix(resolvedRoot + "/") {
+                return item.lastPathComponent
+            }
+        }
+        return nil
     }
 }

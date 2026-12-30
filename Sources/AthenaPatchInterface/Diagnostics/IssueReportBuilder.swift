@@ -124,26 +124,46 @@ public enum IssueReportBuilder {
 
     private static let sensitiveKeyFragments = [
         "TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY",
-        "AUTH", "COOKIE", "CREDENTIAL", "EMAIL", "VATSIM_CID", "STEAM_ID"
+        "AUTH", "COOKIE", "CREDENTIAL", "EMAIL", "VATSIM_CID", "STEAM_ID",
+        "PROXY", "PRIVATE_KEY", "JWT", "BEARER", "SESSION",
     ]
 
-    /// Strips usernames, home paths, email addresses, and Steam userdata IDs from arbitrary text.
+    private static let unixUsersRegex = try! NSRegularExpression(pattern: #"/Users/[^/\s"'<>|:,;)]+"#)
+    private static let wineUsersRegex = try! NSRegularExpression(pattern: #"\\Users\\[^\\\s"'<>|:,;)]+"#)
+    private static let emailRegex = try! NSRegularExpression(pattern: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#)
+    private static let steamUserdataRegex = try! NSRegularExpression(pattern: #"([\\/])userdata\1[0-9]{4,}"#)
+    private static let bearerTokenRegex = try! NSRegularExpression(
+        pattern: #"(?i)\bBearer\s+[A-Za-z0-9._\-~+/]+=*"#
+    )
+    private static let urlCredentialsRegex = try! NSRegularExpression(
+        pattern: #"(https?://)[^\s/@"'<>]+:[^\s/@"'<>]+@"#
+    )
+
+    /// Strips usernames, home paths, email addresses, credentials, and Steam userdata IDs from arbitrary text.
     public static func sanitize(_ text: String, homePath: String = AthenaIdentity.homeDirectory().path) -> String {
         var out = text
         let trimmedHome = homePath.hasSuffix("/") ? String(homePath.dropLast()) : homePath
         if !trimmedHome.isEmpty && trimmedHome != "/" {
-            out = out.replacingOccurrences(of: trimmedHome, with: "~")
+            let escaped = NSRegularExpression.escapedPattern(for: trimmedHome)
+            if let homeRegex = try? NSRegularExpression(pattern: "\(escaped)(?=$|[\\s/\\\\\"'<>|:,;)])") {
+                out = replacing(in: out, regex: homeRegex, with: "~")
+            }
         }
-        // Catch any other macOS /Users/<name> path (e.g. from Wine logs or sandboxed paths).
-        out = replacingRegex(in: out, pattern: #"/Users/[^/\s"'<>|:,;)]+"#, with: "~")
+        // Catch any other macOS /Users/<name> or Wine \Users\<name> path.
+        out = replacing(in: out, regex: unixUsersRegex, with: "~")
+        out = replacing(in: out, regex: wineUsersRegex, with: #"\\Users\\<user>"#)
+        // Redact credentials in URLs and Bearer headers before email redaction (so user:pass@host is caught cleanly).
+        out = replacing(in: out, regex: urlCredentialsRegex, with: "$1<redacted>@")
+        out = replacing(in: out, regex: bearerTokenRegex, with: "Bearer <redacted>")
         // Redact email addresses.
-        out = replacingRegex(in: out, pattern: #"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, with: "<redacted-email>")
-        // Redact numeric Steam userdata IDs in paths.
-        out = replacingRegex(in: out, pattern: #"/userdata/[0-9]{4,}"#, with: "/userdata/<id>")
+        out = replacing(in: out, regex: emailRegex, with: "<redacted-email>")
+        // Redact numeric Steam userdata IDs in both POSIX and Wine paths.
+        out = replacing(in: out, regex: steamUserdataRegex, with: "$1userdata$1<id>")
         return out
     }
 
     /// Reads the tail of a log file (up to `maxBytes` from the end, last `maxLines` lines) and sanitizes it.
+    /// Seeks from the end on local files so multi-hundred-MB Wine logs never have to load into RAM.
     public static func readSanitizedLogTail(
         at url: URL,
         maxLines: Int = defaultWineLogTailLines,
@@ -151,12 +171,46 @@ public enum IssueReportBuilder {
         homePath: String = AthenaIdentity.homeDirectory().path,
         fs: FileSystemReading = LocalFileSystem()
     ) -> String? {
-        guard fs.fileExists(at: url), let data = try? fs.readData(at: url), !data.isEmpty else {
+        guard fs.fileExists(at: url), maxBytes > 0, maxLines > 0 else {
             return nil
         }
-        let slice = data.count > maxBytes ? data.suffix(maxBytes) : data
+
+        let slice: Data
+        var truncatedLeading = false
+        if fs is LocalFileSystem, let handle = try? FileHandle(forReadingFrom: url) {
+            defer { try? handle.close() }
+            guard let fileSize = try? handle.seekToEnd(), fileSize > 0 else {
+                return nil
+            }
+            let cap = UInt64(maxBytes)
+            if fileSize > cap {
+                try? handle.seek(toOffset: fileSize - cap)
+                truncatedLeading = true
+            } else {
+                try? handle.seek(toOffset: 0)
+            }
+            guard let chunk = try? handle.readToEnd(), !chunk.isEmpty else {
+                return nil
+            }
+            slice = chunk
+        } else {
+            guard let data = try? fs.readData(at: url), !data.isEmpty else {
+                return nil
+            }
+            if data.count > maxBytes {
+                slice = Data(data.suffix(maxBytes))
+                truncatedLeading = true
+            } else {
+                slice = data
+            }
+        }
+
         let raw = String(decoding: slice, as: UTF8.self)
-        let lines = raw.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        var lines = raw.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if truncatedLeading && lines.count > 1 {
+            // Drop partial first line produced by mid-line byte seek.
+            lines.removeFirst()
+        }
         let tail = lines.suffix(maxLines).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !tail.isEmpty else { return nil }
         return sanitize(tail, homePath: homePath)
@@ -256,16 +310,16 @@ public enum IssueReportBuilder {
             sections.append(gameLines.joined(separator: "\n"))
 
             if options.includeProfile && !game.activeProfile.isEmpty {
-                var envLines = ["### Active `.env` Profile", "```dotenv"]
+                var bodyLines: [String] = []
                 for key in game.activeProfile.keys.sorted() {
                     let rawVal = game.activeProfile[key] ?? ""
                     let safeVal = isSensitiveEnvKey(key)
                         ? "<redacted>"
                         : sanitize(rawVal, homePath: context.homePath)
-                    envLines.append("\(key)=\(safeVal)")
+                    bodyLines.append("\(key)=\(safeVal)")
                 }
-                envLines.append("```")
-                sections.append(envLines.joined(separator: "\n"))
+                let envBody = bodyLines.joined(separator: "\n")
+                sections.append("### Active `.env` Profile\n\(fencedCodeBlock(envBody, language: "dotenv"))")
             }
 
             if let crash = game.latestCrashDiagnosis {
@@ -283,7 +337,7 @@ public enum IssueReportBuilder {
 
             if options.includeWineLogTail, let tail = game.wineLogTail, !tail.isEmpty {
                 let sanitizedTail = sanitize(tail, homePath: context.homePath)
-                sections.append("### Recent `notproton-wine.log` Tail\n```text\n\(sanitizedTail)\n```")
+                sections.append("### Recent `notproton-wine.log` Tail\n\(fencedCodeBlock(sanitizedTail, language: "text"))")
             }
 
             let attachable = game.diagnosticFiles?.attachableFiles ?? []
@@ -351,7 +405,9 @@ public enum IssueReportBuilder {
         var best = makeURL(diagnosticsValue: suffix.trimmingCharacters(in: .whitespacesAndNewlines))
         while lo <= hi {
             let mid = (lo + hi) / 2
-            let candidateText = String(chars[0..<mid]) + suffix
+            let prefix = String(chars[0..<mid])
+            let closedPrefix = closingUnclosedCodeFence(in: prefix)
+            let candidateText = closedPrefix + suffix
             let candidateURL = makeURL(diagnosticsValue: candidateText)
             if candidateURL.absoluteString.count <= maxURLLength {
                 best = candidateURL
@@ -361,6 +417,42 @@ public enum IssueReportBuilder {
             }
         }
         return (best, true)
+    }
+
+    /// Formats `body` inside a Markdown fenced code block using a fence longer than any backtick run in `body`.
+    private static func fencedCodeBlock(_ body: String, language: String) -> String {
+        var maxRun = 0
+        var currentRun = 0
+        for ch in body {
+            if ch == "`" {
+                currentRun += 1
+                if currentRun > maxRun { maxRun = currentRun }
+            } else {
+                currentRun = 0
+            }
+        }
+        let fence = String(repeating: "`", count: max(3, maxRun + 1))
+        return "\(fence)\(language)\n\(body)\n\(fence)"
+    }
+
+    /// If `markdown` was truncated inside an open fenced code block, appends the matching closing fence.
+    private static func closingUnclosedCodeFence(in markdown: String) -> String {
+        var openFenceLength: Int?
+        for line in markdown.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("```") else { continue }
+            let run = trimmed.prefix { $0 == "`" }.count
+            if let open = openFenceLength {
+                if run >= open && trimmed.dropFirst(run).trimmingCharacters(in: .whitespaces).isEmpty {
+                    openFenceLength = nil
+                }
+            } else {
+                openFenceLength = run
+            }
+        }
+        guard let open = openFenceLength else { return markdown }
+        let closing = String(repeating: "`", count: open)
+        return markdown.hasSuffix("\n") ? "\(markdown)\(closing)" : "\(markdown)\n\(closing)"
     }
 
     private static func describeFixStatus(_ status: FixStatus, homePath: String) -> String {
@@ -396,9 +488,8 @@ public enum IssueReportBuilder {
         return sensitiveKeyFragments.contains { upper.contains($0) }
     }
 
-    private static func replacingRegex(in text: String, pattern: String, with replacement: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+    private static func replacing(in text: String, regex: NSRegularExpression, with template: String) -> String {
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: replacement)
+        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
     }
 }
