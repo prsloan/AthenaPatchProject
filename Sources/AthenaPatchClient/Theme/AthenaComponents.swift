@@ -28,3 +28,28 @@ struct AthenaStatusPill: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+/// A compact gold/elevated segmented choice pill shared by backend and upscaling selectors.
+struct AthenaChoicePillButton: View {
+    let title: String
+    let isActive: Bool
+    let isDisabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(isActive ? .black : .white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isActive ? AthenaTheme.gold : AthenaTheme.surfaceElevated)
+                )
+        }
+        .buttonStyle(.plain)
+        .opacity(isDisabled && !isActive ? 0.45 : 1.0)
+        .disabled(isDisabled)
+    }
+}

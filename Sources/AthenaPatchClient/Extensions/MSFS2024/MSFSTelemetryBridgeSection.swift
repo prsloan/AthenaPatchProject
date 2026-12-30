@@ -61,7 +61,7 @@ struct MSFSTelemetryBridgeSection: View {
                             .foregroundStyle(AthenaTheme.muted)
                     }
                     Spacer()
-                    Toggle("", isOn: Binding(
+                    Toggle(copy(Copy.msfs2024.telemetry.daemon.title), isOn: Binding(
                         get: { daemon.isEnabled },
                         set: { enabled in
                             Task { await viewModel.setTelemetryDaemon(enabled: enabled, for: entry) }
@@ -192,6 +192,11 @@ struct MSFSTelemetryBridgeSection: View {
                         .textFieldStyle(.roundedBorder)
                         .font(.caption.monospaced())
                         .frame(maxWidth: 260)
+                        .onSubmit {
+                            let trimmed = telemetryTargetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard trimmed != telemetry.config.targetHost else { return }
+                            viewModel.updateTelemetryConfig { $0.targetHost = telemetryTargetDraft }
+                        }
                         .onAppear {
                             telemetryTargetDraft = telemetry.config.targetHost
                         }

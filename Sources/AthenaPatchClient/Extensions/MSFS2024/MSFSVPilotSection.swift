@@ -103,7 +103,7 @@ struct MSFSVPilotSection: View {
                     .buttonStyle(.borderedProminent)
                     .tint(AthenaTheme.gold)
                     .foregroundStyle(.black)
-                    .disabled(viewModel.isBusy || vp.isRunning || !vp.runnerAvailable)
+                    .disabled(viewModel.isBusy || viewModel.isLaunchingVPilot || vp.isRunning || !vp.runnerAvailable)
 
                     if vp.isRunning {
                         Button {
@@ -124,7 +124,7 @@ struct MSFSVPilotSection: View {
                             .font(.caption)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(viewModel.isBusy || vp.isRunning || !vp.runnerAvailable)
+                    .disabled(viewModel.isBusy || viewModel.isLaunchingVPilot || vp.isRunning || !vp.runnerAvailable)
                     .help(copy(Copy.msfs2024.vPilot.button.repairHelp))
 
                     Button {

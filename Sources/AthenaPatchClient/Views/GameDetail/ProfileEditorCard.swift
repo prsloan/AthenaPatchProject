@@ -50,7 +50,13 @@ struct ProfileEditorCard: View {
                     let url = viewModel.profileURL(for: appId)
                     Button {
                         let hw = viewModel.hardware
-                        let header = "Athena Patch .env for \(entry.manifest.title) (AppID \(appId)) on \(hw.chipBrand) (macOS \(hw.macOSMajor).\(hw.macOSMinor), \(hw.memoryGB) GB)"
+                        let header = copy(Copy.gamedetail.profile.copyEnvHeader(
+                            title: entry.manifest.title,
+                            appId: String(appId),
+                            chip: hw.chipBrand,
+                            macOS: "\(hw.macOSMajor).\(hw.macOSMinor)",
+                            memoryGB: String(hw.memoryGB)
+                        ))
                         let envText = entry.activeProfile?.serializeEnv(headerComment: header) ?? ""
                         viewModel.copyToClipboard(envText, label: copy(Copy.gamedetail.profile.copyEnvClipboardLabel))
                     } label: {

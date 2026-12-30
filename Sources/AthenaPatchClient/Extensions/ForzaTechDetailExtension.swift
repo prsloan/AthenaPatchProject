@@ -9,6 +9,7 @@ import SwiftUI
 @Observable
 final class ForzaTechDetailViewModel {
     var stallResultsByGame: [String: GameStallResult] = [:]
+    private(set) var isScanningStallLog: Bool = false
 
     @ObservationIgnored private weak var host: (any GameExtensionHost)?
 
@@ -20,20 +21,34 @@ final class ForzaTechDetailViewModel {
         await host?.setProfileValue(enabled ? "1" : nil, forKey: "MGF_FH6_STALL_LOG", appId: appId)
     }
 
-    func scanLatestStallLog(for entry: LibraryEntry) {
-        guard let latest = StallLogParser.findLatestStallLog(for: entry) else {
-            host?.setStatus(host?.copyText(Copy.forzatech.status.noStallLogs(title: entry.manifest.title)))
-            return
+    func scanLatestStallLog(for entry: LibraryEntry) async {
+        guard !isScanningStallLog else { return }
+        isScanningStallLog = true
+        defer { isScanningStallLog = false }
+
+        let result: Result<(URL, StallLogSummary)?, Error> = await runOffMain {
+            guard let latest = StallLogParser.findLatestStallLog(for: entry) else {
+                return .success(nil)
+            }
+            do {
+                let data = try Data(contentsOf: latest)
+                let content = String(decoding: data, as: UTF8.self)
+                return .success((latest, StallLogParser.parse(content)))
+            } catch {
+                return .failure(error)
+            }
         }
-        do {
-            let content = try String(contentsOf: latest, encoding: .utf8)
-            let summary = StallLogParser.parse(content)
+
+        switch result {
+        case .success(nil):
+            host?.setStatus(host?.copyText(Copy.forzatech.status.noStallLogs(title: entry.manifest.title)))
+        case .success(let (latest, summary)?):
             stallResultsByGame[entry.id] = GameStallResult(sourcePath: latest.path, summary: summary)
             host?.setStatus(host?.copyText(Copy.forzatech.status.loadedStallLog(fileName: latest.lastPathComponent)))
             host?.setError(nil)
-        } catch {
+        case .failure(let error):
             host?.setError(host?.copyText(Copy.common.error.readFailed(
-                fileName: latest.lastPathComponent,
+                fileName: "stall log",
                 reason: error.localizedDescription
             )))
         }
@@ -87,9 +102,10 @@ private struct ForzaReadStallLogButton: View {
 
     var body: some View {
         Button(copy(Copy.forzatech.button.readStallLog)) {
-            viewModel.scanLatestStallLog(for: entry)
+            Task { await viewModel.scanLatestStallLog(for: entry) }
         }
         .buttonStyle(.bordered)
+        .disabled(viewModel.isScanningStallLog)
     }
 }
 

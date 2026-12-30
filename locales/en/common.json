@@ -16,6 +16,7 @@
   "common.label.configured": "Configured",
   "common.label.error": "Error",
   "common.label.none": "none",
+  "common.label.unknown": "unknown",
 
   "common.status.installed": "Installed",
   "common.status.notInstalled": "Not installed",

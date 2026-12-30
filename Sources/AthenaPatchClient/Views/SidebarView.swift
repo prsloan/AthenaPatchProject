@@ -9,6 +9,7 @@ struct SidebarView: View {
     @Bindable var viewModel: AthenaClientViewModel
 
     var body: some View {
+        let filteredEntries = viewModel.filteredEntries
         VStack(spacing: 0) {
             brandHeader
                 .padding(.horizontal, 14)
@@ -21,7 +22,7 @@ struct SidebarView: View {
 
             List(selection: $viewModel.selection) {
                 Section {
-                    ForEach(viewModel.filteredEntries) { entry in
+                    ForEach(filteredEntries) { entry in
                         let remoteUpdates = viewModel.remoteUpdates(for: entry)
                         LibraryRow(
                             entry: entry,
@@ -33,7 +34,7 @@ struct SidebarView: View {
                     }
                 } header: {
                     HStack(spacing: 4) {
-                        Text(copy(Copy.app.sidebar.libraryHeader(count: String(viewModel.filteredEntries.count))))
+                        Text(copy(Copy.app.sidebar.libraryHeader(count: String(filteredEntries.count))))
                         Button {
                             Task { await viewModel.rescanLibrary() }
                         } label: {

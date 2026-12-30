@@ -129,7 +129,7 @@ struct MSFSFlightToolsBar: View {
             icon: batc.isRunning ? "stop.circle.fill" : (batc.isInstalled ? "play.circle.fill" : "waveform"),
             iconColor: batc.isRunning ? AthenaTheme.emerald : (batc.isInstalled ? AthenaTheme.gold : AthenaTheme.muted),
             isHighlighted: batc.isRunning,
-            isDisabled: viewModel.isBusy || (batc.isInstalled && !batc.runnerAvailable)
+            isDisabled: viewModel.isBusy || viewModel.isLaunchingBeyondATC || (batc.isInstalled && !batc.runnerAvailable)
         ) {
             if !batc.isInstalled {
                 viewModel.openAddOnSetup(.beyondATC, for: entry)
@@ -150,7 +150,7 @@ struct MSFSFlightToolsBar: View {
             icon: vp.isRunning ? "stop.circle.fill" : (vp.isInstalled ? "play.circle.fill" : "headphones"),
             iconColor: vp.isRunning ? AthenaTheme.emerald : (vp.isInstalled ? AthenaTheme.gold : AthenaTheme.muted),
             isHighlighted: vp.isRunning,
-            isDisabled: viewModel.isBusy || (vp.isInstalled && !vp.runnerAvailable)
+            isDisabled: viewModel.isBusy || viewModel.isLaunchingVPilot || (vp.isInstalled && !vp.runnerAvailable)
         ) {
             if !vp.isInstalled {
                 viewModel.openAddOnSetup(.vatsim, for: entry)

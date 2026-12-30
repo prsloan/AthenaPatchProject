@@ -116,7 +116,7 @@ struct MSFSBeyondATCSection: View {
                     .buttonStyle(.borderedProminent)
                     .tint(AthenaTheme.gold)
                     .foregroundStyle(.black)
-                    .disabled(viewModel.isBusy || batc.isRunning || !batc.runnerAvailable)
+                    .disabled(viewModel.isBusy || viewModel.isLaunchingBeyondATC || batc.isRunning || !batc.runnerAvailable)
 
                     if batc.isRunning {
                         Button {
@@ -139,7 +139,7 @@ struct MSFSBeyondATCSection: View {
                             .font(.caption)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(viewModel.isBusy || batc.isRunning || !batc.runnerAvailable)
+                    .disabled(viewModel.isBusy || viewModel.isLaunchingBeyondATC || batc.isRunning || !batc.runnerAvailable)
                     .help(copy(Copy.msfs2024.beyondATC.button.updateHelp))
 
                     Button {

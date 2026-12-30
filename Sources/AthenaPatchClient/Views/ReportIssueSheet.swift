@@ -14,6 +14,13 @@ struct ReportIssueSheet: View {
     @State private var includeProfile: Bool = true
     @State private var includeWineLogTail: Bool = true
     @State private var draft: IssueReportDraft?
+    @State private var isBuildingDraft: Bool = true
+    @State private var copiedFeedback: Bool = false
+
+    init(viewModel: AthenaClientViewModel, initialGameId: String? = nil) {
+        self.viewModel = viewModel
+        _selectedGameId = State(initialValue: initialGameId)
+    }
 
     private var installedEntries: [LibraryEntry] {
         viewModel.entries.filter(\.isOwnedAndInstalled)
@@ -39,17 +46,18 @@ struct ReportIssueSheet: View {
         .frame(width: 640, height: 610)
         .background(AthenaTheme.canvas)
         .preferredColorScheme(.dark)
-        .onAppear {
-            selectedGameId = viewModel.reportIssueGameId
-        }
         .task(id: refreshKey) {
-            draft = await viewModel.buildIssueReportDraft(
+            isBuildingDraft = true
+            let built = await viewModel.buildIssueReportDraft(
                 gameId: selectedGameId,
                 options: IssueReportOptions(
                     includeProfile: includeProfile,
                     includeWineLogTail: includeWineLogTail
                 )
             )
+            guard !Task.isCancelled else { return }
+            draft = built
+            isBuildingDraft = false
         }
     }
 
@@ -83,7 +91,7 @@ struct ReportIssueSheet: View {
                 Text(copy(Copy.app.reportIssue.scopeLabel))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AthenaTheme.muted)
-                Picker("", selection: $selectedGameId) {
+                Picker(copy(Copy.app.reportIssue.scopeLabel), selection: $selectedGameId) {
                     Text(copy(Copy.app.reportIssue.scopeGeneral)).tag(String?.none)
                     ForEach(installedEntries) { entry in
                         Text(entry.manifest.title).tag(Optional(entry.id))
@@ -113,7 +121,7 @@ struct ReportIssueSheet: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(AthenaTheme.muted)
 
-            if let draft {
+            if let draft, !isBuildingDraft {
                 ScrollView {
                     Text(draft.fullClipboardMarkdown)
                         .font(.caption.monospaced())
@@ -175,7 +183,9 @@ struct ReportIssueSheet: View {
                 }
             }
 
-            if files.isEmpty {
+            if isBuildingDraft {
+                EmptyView()
+            } else if files.isEmpty {
                 Text(copy(Copy.app.reportIssue.attachmentsNone))
                     .font(.caption2)
                     .foregroundStyle(AthenaTheme.muted)
@@ -232,10 +242,19 @@ struct ReportIssueSheet: View {
                         draft.fullClipboardMarkdown,
                         label: copy(Copy.app.reportIssue.clipboardLabel)
                     )
+                    copiedFeedback = true
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 1_800_000_000)
+                        copiedFeedback = false
+                    }
                 } label: {
-                    Label(copy(Copy.app.reportIssue.copyDiagnostics), systemImage: "doc.on.doc")
+                    Label(
+                        copy(copiedFeedback ? Copy.app.reportIssue.copied : Copy.app.reportIssue.copyDiagnostics),
+                        systemImage: copiedFeedback ? "checkmark" : "doc.on.doc"
+                    )
                 }
                 .buttonStyle(.bordered)
+                .disabled(isBuildingDraft)
 
                 Button {
                     viewModel.openURL(draft.githubURL)
@@ -246,6 +265,7 @@ struct ReportIssueSheet: View {
                 .buttonStyle(.borderedProminent)
                 .tint(AthenaTheme.gold)
                 .foregroundStyle(.black)
+                .disabled(isBuildingDraft)
             }
         }
     }

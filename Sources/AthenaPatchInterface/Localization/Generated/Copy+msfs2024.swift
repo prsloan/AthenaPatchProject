@@ -162,7 +162,7 @@ extension Copy {
         public enum beyondATC {
             public static let title = CopyText(key: "msfs2024.beyondATC.title", english: "BeyondATC (Offline AI ATC & Traffic)")
             public static let statusInstalledToolbarOK = CopyText(key: "msfs2024.beyondATC.statusInstalledToolbarOK", english: "Installed · Toolbar OK")
-            public static let description = CopyText(key: "msfs2024.beyondATC.description", english: "Beyond ATC is an AI generated ATC that this app is not associated with. Beyond ATC uses flight plans generated via SimBrief which has a free version. They have a native mac client for downloading those plans into your EFB in game. Beyond ATC also reccomends something like FSLTL for model matching. Beyond ATC itself is not free. If you play flight sim a lot you already know it gets pricey. This will run BeyondATC in an isolated Rosetta 2 Wine prefix wired to MSFS 2024 via SimConnect TCP and the in-sim WebSocket toolbar (ws://127.0.0.1:41716). Download your licensed installer and optional toolbar from beyondatc.net, then select them below. The tool bar is super helpful in game as well, so I reccomend that.")
+            public static let description = CopyText(key: "msfs2024.beyondATC.description", english: "BeyondATC is an AI-generated ATC add-on that this app is not associated with. BeyondATC uses flight plans generated via SimBrief (which has a free tier) and offers a native Mac client for downloading plans into your in-sim EFB. BeyondATC also recommends a model-matching pack such as FSLTL. BeyondATC itself is not free — if you fly sims a lot you already know how pricey add-ons get. This runs BeyondATC in an isolated Rosetta 2 Wine prefix wired to MSFS 2024 via SimConnect TCP and the in-sim WebSocket toolbar (ws://127.0.0.1:41716). Download your licensed installer and optional toolbar from beyondatc.net, then select them below. The toolbar is very helpful in-sim, so it is recommended.")
 
             public enum pill {
                 public static let appTitle = CopyText(key: "msfs2024.beyondATC.pill.appTitle", english: "App")
@@ -262,7 +262,7 @@ extension Copy {
 
         public enum vPilot {
             public static let title = CopyText(key: "msfs2024.vPilot.title", english: "VATSIM · vPilot (Built-in Audio for VATSIM)")
-            public static let description = CopyText(key: "msfs2024.vPilot.description", english: "vPilot allow you to sign onto the VATSIM network and talk to actual virtual controllers. You must have a VATSIM account and abide by all VATSIM rules. This application is not associated with VATSIM in any official capacity, but the developer flies on it sometimes.")
+            public static let description = CopyText(key: "msfs2024.vPilot.description", english: "vPilot allows you to sign onto the VATSIM network and talk to actual virtual controllers. You must have a VATSIM account and abide by all VATSIM rules. This application is not associated with VATSIM in any official capacity, but the developer flies on it sometimes.")
 
             public enum pill {
                 public static let clientTitle = CopyText(key: "msfs2024.vPilot.pill.clientTitle", english: "Client")
@@ -436,6 +436,8 @@ extension Copy {
                 public static func upscalingApplied(summary: String) -> CopyText {
                     CopyText(key: "msfs2024.status.graphics.upscalingApplied", english: "Saved pre-launch upscaling to UserCfg.opt ({summary}). Launch MSFS 2024 cold for Frame Generation changes to take effect.", args: ["summary": summary])
                 }
+                public static let frameGenOn = CopyText(key: "msfs2024.status.graphics.frameGenOn", english: "Frame Gen ON")
+                public static let frameGenOff = CopyText(key: "msfs2024.status.graphics.frameGenOff", english: "Frame Gen OFF")
                 public static let backupRestored = CopyText(key: "msfs2024.status.graphics.backupRestored", english: "Restored your original UserCfg.opt settings.")
             }
 

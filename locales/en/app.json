@@ -88,6 +88,7 @@
   "app.reportIssue.revealAll": "Reveal All in Finder",
   "app.reportIssue.copyDiagnostics": "Copy Diagnostics",
   "app.reportIssue.clipboardLabel": "issue diagnostics",
+  "app.reportIssue.copied": "Copied",
   "app.reportIssue.openGitHub": "Open Pre-Filled GitHub Issue",
   "app.reportIssue.preparing": "Gathering diagnostics…",
 
