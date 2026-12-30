@@ -110,9 +110,10 @@ public struct CrashDiagnosticEngine: Sendable {
         fs: FileSystemReading = LocalFileSystem()
     ) throws -> CrashDiagnosis {
         let data = try fs.readData(at: url)
-        guard let content = String(data: data, encoding: .utf8) else {
-            throw CocoaError(.fileReadInapplicableStringEncoding, userInfo: [NSFilePathErrorKey: url.path])
-        }
+        let content: String =
+            String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .utf16)
+            ?? String(decoding: data, as: UTF8.self)
         let fileName = url.lastPathComponent
         if let engineName = manifest.crashEngine,
            let specific = diagnoser(forEngine: engineName),
@@ -206,7 +207,21 @@ public struct CrashDiagnosticEngine: Sendable {
         launchersDirectory: URL = RunnerStackStrategy.defaultNotProtonLaunchersDirectory(),
         fs: FileSystemReading = LocalFileSystem()
     ) -> URL? {
-        if let latest = findLatestCrashReport(for: entry, fs: fs) {
+        preferredLogPickerDirectory(
+            for: entry,
+            latestCrash: findLatestCrashReport(for: entry, fs: fs),
+            launchersDirectory: launchersDirectory,
+            fs: fs
+        )
+    }
+
+    private func preferredLogPickerDirectory(
+        for entry: LibraryEntry,
+        latestCrash: URL?,
+        launchersDirectory: URL,
+        fs: FileSystemReading
+    ) -> URL? {
+        if let latest = latestCrash {
             let dir = latest.deletingLastPathComponent()
             if fs.directoryExists(at: dir) { return dir }
         }
@@ -254,7 +269,12 @@ public struct CrashDiagnosticEngine: Sendable {
             let url = profilesDirectory.appendingPathComponent("\(appId).env")
             return fs.fileExists(at: url) ? url : nil
         }
-        let pickerDir = preferredLogPickerDirectory(for: entry, launchersDirectory: launchersDirectory, fs: fs)
+        let pickerDir = preferredLogPickerDirectory(
+            for: entry,
+            latestCrash: latestCrash,
+            launchersDirectory: launchersDirectory,
+            fs: fs
+        )
 
         return GameDiagnosticFiles(
             latestCrashReport: latestCrash,

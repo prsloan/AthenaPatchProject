@@ -106,8 +106,8 @@ public struct SystemReadinessChecker: Sendable {
 
         if fs.fileExists(at: athenaHook) {
             if let builtHook,
-               let builtHash = try? fs.sha256Hex(at: builtHook),
-               let installedHash = try? fs.sha256Hex(at: athenaHook) {
+               let builtHash = try? fs.sha256Hex(at: builtHook).lowercased(),
+               let installedHash = try? fs.sha256Hex(at: athenaHook).lowercased() {
                 if builtHash == installedHash {
                     checks.append(ReadinessCheck(
                         id: "engine-hook",
@@ -136,8 +136,8 @@ public struct SystemReadinessChecker: Sendable {
             }
         } else if fs.fileExists(at: legacyHook) {
             if let builtHook,
-               let builtHash = try? fs.sha256Hex(at: builtHook),
-               let installedHash = try? fs.sha256Hex(at: legacyHook),
+               let builtHash = try? fs.sha256Hex(at: builtHook).lowercased(),
+               let installedHash = try? fs.sha256Hex(at: legacyHook).lowercased(),
                builtHash != installedHash {
                 checks.append(ReadinessCheck(
                     id: "engine-hook",
@@ -356,8 +356,7 @@ public struct SystemReadinessChecker: Sendable {
             guard fs.directoryExists(at: dir),
                   let items = try? fs.contentsOfDirectory(at: dir) else { continue }
             for app in items where app.pathExtension == "app" && app.lastPathComponent.lowercased().contains("crossover") {
-                let plist = app.appendingPathComponent("Contents/Info.plist")
-                let version = readBundleVersion(at: plist)
+                let version = appInspector.readBundleVersion(at: app)
                 let name = app.deletingPathExtension().lastPathComponent
                 found.append(version.map { "\(name) \($0)" } ?? name)
             }
@@ -375,14 +374,6 @@ public struct SystemReadinessChecker: Sendable {
             }
             .map(\.lastPathComponent)
             .sorted()
-    }
-
-    private func readBundleVersion(at plistURL: URL) -> String? {
-        guard let data = try? fs.readData(at: plistURL),
-              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
-            return nil
-        }
-        return dict["CFBundleShortVersionString"] as? String
     }
 
     private func readTrimmedText(at url: URL) -> String? {

@@ -57,8 +57,7 @@ enum MSFSCommand {
         guard let subcommand = positional.first else { failUsage() }
         let argument = positional.dropFirst().first
 
-        let library = try await services.engine.loadLibrary(includeUnowned: true)
-        guard let entry = library.first(where: { $0.id == MSFS2024.gameId }) else {
+        guard let entry = try await services.engine.loadEntry(id: MSFS2024.gameId) else {
             fputs("error: no '\(MSFS2024.gameId)' manifest was found in \(services.locations.gamesDirectory.path)\n", stderr)
             exit(1)
         }
@@ -160,14 +159,15 @@ enum MSFSCommand {
                 exit(1)
             }
             if wantsJSON {
-                try printJSON([
-                    "path": summary.sourcePath,
-                    "headline": summary.headline,
-                    "medianFps": summary.medianFps.map { String($0) } ?? "",
-                    "peakFps": summary.peakFps.map { String($0) } ?? "",
-                    "peakDeviceMemMB": summary.peakDeviceMemMB.map { String($0) } ?? "",
-                    "failedPipelineCount": String(summary.failedPipelineCount),
-                ])
+                try AthenaPatchCLI.printJSON(MSFSLogOutputPayload(
+                    path: summary.sourcePath,
+                    headline: summary.headline,
+                    frameStatSamples: summary.frameStatSamples,
+                    medianFps: summary.medianFps,
+                    peakFps: summary.peakFps,
+                    peakDeviceMemMB: summary.peakDeviceMemMB,
+                    failedPipelineCount: summary.failedPipelineCount
+                ))
             } else {
                 print("# \(summary.sourcePath)")
                 print(summary.headline)
@@ -442,10 +442,16 @@ enum MSFSCommand {
     }
 
     private static func printJSON<T: Encodable>(_ value: T) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let text = String(data: try encoder.encode(value), encoding: .utf8) {
-            print(text)
-        }
+        try AthenaPatchCLI.printJSON(value)
     }
+}
+
+private struct MSFSLogOutputPayload: Encodable {
+    let path: String
+    let headline: String
+    let frameStatSamples: Int
+    let medianFps: Double?
+    let peakFps: Double?
+    let peakDeviceMemMB: Double?
+    let failedPipelineCount: Int
 }

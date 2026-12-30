@@ -685,16 +685,22 @@ public struct RunnerStackStrategy: FixStrategy {
             return FixOperationResult(succeeded: false, message: "Failed to move symlink \(dirURL.path): \(error.localizedDescription)")
         }
 
-        // Prefer APFS clone (`cp -c -R`), falling back to regular recursive copy if not on APFS.
+        let stagedDir = URL(fileURLWithPath: dirURL.path + ".athena-stage-\(UUID().uuidString)")
+        try? FileManager.default.removeItem(at: stagedDir)
+
+        // Prefer APFS clone (`cp -c -R`) into a sibling staging path, falling back to regular
+        // recursive copy if not on APFS. Only swap into `dirURL` once the copy succeeds completely.
         let cloneRes = await processRunner.run(
             executable: "/bin/cp",
-            arguments: ["-c", "-R", resolvedSource.path, dirURL.path],
+            arguments: ["-c", "-R", resolvedSource.path, stagedDir.path],
             environment: [:]
         )
         if cloneRes.exitCode != 0 {
+            try? FileManager.default.removeItem(at: stagedDir)
             do {
-                try FileManager.default.copyItem(at: resolvedSource, to: dirURL)
+                try FileManager.default.copyItem(at: resolvedSource, to: stagedDir)
             } catch {
+                try? FileManager.default.removeItem(at: stagedDir)
                 // Restore original symlink on failure so runner stays healthy.
                 try? FileManager.default.moveItem(at: backupLink, to: dirURL)
                 return FixOperationResult(
@@ -702,6 +708,16 @@ public struct RunnerStackStrategy: FixStrategy {
                     message: "Failed to materialize \(rel) into per-game runner clone: \(error.localizedDescription)"
                 )
             }
+        }
+        do {
+            try FileManager.default.moveItem(at: stagedDir, to: dirURL)
+        } catch {
+            try? FileManager.default.removeItem(at: stagedDir)
+            try? FileManager.default.moveItem(at: backupLink, to: dirURL)
+            return FixOperationResult(
+                succeeded: false,
+                message: "Failed to activate materialized \(rel) in per-game runner clone: \(error.localizedDescription)"
+            )
         }
         return FixOperationResult(succeeded: true, message: "Materialized \(rel) via APFS clone.")
     }

@@ -291,7 +291,7 @@ public final class TelemetryBridgeManager: @unchecked Sendable {
         setActiveSimlinkClient(simlinkClient)
         defer {
             setActiveSimlinkClient(nil)
-            simlinkClient.disconnect()
+            simlinkClient.close()
             udpBroadcaster.closeSocket()
             updateState(onStateChange) { state in
                 state.simConnectConnected = false

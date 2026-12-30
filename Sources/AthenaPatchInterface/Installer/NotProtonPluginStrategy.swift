@@ -167,7 +167,7 @@ public struct NotProtonPluginStrategy: FixStrategy, Sendable {
             return "\(payload.destination) is not installed"
         }
         guard let installedHash = try? fs.sha256Hex(at: payloadURL) else {
-            return nil
+            return "\(payload.destination) could not be read"
         }
         if !payload.matchesPinnedChecksum(installedHash) {
             return "\(payload.destination) checksum differs from manifest"

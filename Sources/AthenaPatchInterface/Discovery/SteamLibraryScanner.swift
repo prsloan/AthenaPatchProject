@@ -167,7 +167,7 @@ public struct SteamLibraryScanner: GameDiscovering {
         for line in text.split(whereSeparator: \.isNewline) {
             let tokens = quotedTokens(in: String(line))
             if tokens.count >= 2 && tokens[0].lowercased() == "path" {
-                results.append(tokens[1].replacingOccurrences(of: "\\\\", with: "\\"))
+                results.append(tokens[1])
             }
         }
         return results

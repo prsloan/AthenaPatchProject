@@ -144,24 +144,43 @@ public final class AthenaEngine: Sendable {
     /// titles; when `true`, includes every supported catalog title with Steam Store links.
     public func loadLibrary(includeUnowned: Bool) async throws -> [LibraryEntry] {
         let installed = try discovery.scanInstalledGames()
-        let byAppId = Dictionary(uniqueKeysWithValues: installed.map { ($0.steamAppId, $0) })
+        let byAppId = Dictionary(installed.map { ($0.steamAppId, $0) }, uniquingKeysWith: { first, _ in first })
 
         var entries: [LibraryEntry] = []
         for manifest in catalog.manifests {
             let match = manifest.steamAppId.flatMap { byAppId[$0] }
             if !includeUnowned && match == nil { continue }
-            let status = await coordinator.status(for: manifest, installation: match)
-            let savedProfile = try manifest.steamAppId.flatMap { try profileStore.loadProfile(for: $0) }
-            let recommended = presetResolver.resolve(for: manifest, hardware: hardware)
-            entries.append(LibraryEntry(
-                manifest: manifest,
-                installation: match,
-                fixStatus: status,
-                activeProfile: savedProfile,
-                recommendedProfile: recommended
-            ))
+            entries.append(try await buildLibraryEntry(for: manifest, installation: match))
         }
         return entries
+    }
+
+    /// Loads a single catalog entry by game ID without hashing payloads for unrelated catalog titles.
+    public func loadEntry(id gameId: String) async throws -> LibraryEntry? {
+        guard let manifest = catalog.manifests.first(where: { $0.id == gameId }) else {
+            return nil
+        }
+        let installed = try discovery.scanInstalledGames()
+        let match = manifest.steamAppId.flatMap { appId in
+            installed.first { $0.steamAppId == appId }
+        }
+        return try await buildLibraryEntry(for: manifest, installation: match)
+    }
+
+    private func buildLibraryEntry(
+        for manifest: GameManifest,
+        installation: InstalledGame?
+    ) async throws -> LibraryEntry {
+        let status = await coordinator.status(for: manifest, installation: installation)
+        let savedProfile = try manifest.steamAppId.flatMap { try profileStore.loadProfile(for: $0) }
+        let recommended = presetResolver.resolve(for: manifest, hardware: hardware)
+        return LibraryEntry(
+            manifest: manifest,
+            installation: installation,
+            fixStatus: status,
+            activeProfile: savedProfile,
+            recommendedProfile: recommended
+        )
     }
 
     /// One-click action: installs/updates the game's fix AND writes/merges its `.env` profile
@@ -222,13 +241,15 @@ public final class AthenaEngine: Sendable {
                 }
                 return FixOperationResult(
                     succeeded: true,
-                    message: "\(installResult.message) Preserved custom profile and \(changes.joined(separator: " and "))."
+                    message: "\(installResult.message) Preserved custom profile and \(changes.joined(separator: " and ")).",
+                    warnings: installResult.warnings
                 )
             }
             try hookManager?.syncGameProfilePluginConf(for: entry.manifest, profile: existing)
             return FixOperationResult(
                 succeeded: true,
-                message: "\(installResult.message) Preserved existing .env profile."
+                message: "\(installResult.message) Preserved existing .env profile.",
+                warnings: installResult.warnings
             )
         }
 
@@ -240,7 +261,8 @@ public final class AthenaEngine: Sendable {
             try hookManager?.syncGameProfilePluginConf(for: entry.manifest, profile: standard)
             return FixOperationResult(
                 succeeded: true,
-                message: "\(installResult.message) Applied profile (\(standard.values.count) settings)."
+                message: "\(installResult.message) Applied profile (\(standard.values.count) settings).",
+                warnings: installResult.warnings
             )
         }
         return installResult

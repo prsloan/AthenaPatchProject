@@ -30,15 +30,20 @@ public enum AthenaIdentity {
     /// downloaded payloads match the running app's bundled `games/*.json` manifests and checksums.
     public static func payloadIndexURL(forVersion version: String = AthenaIdentity.version) -> URL {
         let tag = version.hasPrefix("v") ? version : "v\(version)"
-        return URL(string: "https://github.com/\(repositorySlug)/releases/download/\(tag)/payloads-manifest.json")!
+        return releaseAssetURL(tag: tag, fileName: "payloads-manifest.json")
     }
 
     public static func releaseAssetURL(tag: String, fileName: String) -> URL {
-        URL(string: "https://github.com/\(repositorySlug)/releases/download/\(tag)/\(fileName)")!
+        releasesURL
+            .appendingPathComponent("download")
+            .appendingPathComponent(tag)
+            .appendingPathComponent(fileName)
     }
 
     public static func releasePageURL(tag: String) -> URL {
-        URL(string: "https://github.com/\(repositorySlug)/releases/tag/\(tag)")!
+        releasesURL
+            .appendingPathComponent("tag")
+            .appendingPathComponent(tag)
     }
 
     public static func homeDirectory(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {

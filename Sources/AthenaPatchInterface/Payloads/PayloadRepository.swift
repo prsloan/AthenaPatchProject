@@ -11,12 +11,22 @@ public protocol HTTPFetching: Sendable {
 }
 
 public struct URLSessionHTTPFetcher: HTTPFetching {
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 600
+        return URLSession(configuration: config)
+    }()
+
     public init() {}
 
     public func fetchData(from url: URL) async throws -> Data {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+            throw PayloadRepositoryError.invalidDownloadURL(url.absoluteString)
+        }
         var req = URLRequest(url: url)
         req.setValue("\(AthenaIdentity.cliName)/\(AthenaIdentity.version)", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await Self.session.data(for: req)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw PayloadRepositoryError.httpStatus(statusCode: http.statusCode, url: url.absoluteString)
         }
@@ -363,6 +373,12 @@ public struct PayloadRepository: Sendable {
         guard let artifact = index.artifacts[fileName] else {
             throw PayloadRepositoryError.artifactNotFound(fileName)
         }
+        guard !fileName.isEmpty,
+              !fileName.hasPrefix("/"),
+              !fileName.contains("\\"),
+              !fileName.split(separator: "/").contains("..") else {
+            throw PayloadRepositoryError.invalidDownloadURL(fileName)
+        }
         guard let url = URL(string: artifact.url) else {
             throw PayloadRepositoryError.invalidDownloadURL(artifact.url)
         }
@@ -480,6 +496,15 @@ public struct PayloadRepository: Sendable {
         guard let artifact = index.artifacts[archiveName] else {
             throw PayloadRepositoryError.artifactNotFound(archiveName)
         }
+        guard !archiveName.isEmpty,
+              !archiveName.contains("/"),
+              !archiveName.contains("\\"),
+              !archiveName.contains("..") else {
+            throw PayloadRepositoryError.archiveExtractionFailed(
+                fileName: archiveName,
+                detail: "Invalid archive filename."
+            )
+        }
         guard let url = URL(string: artifact.url) else {
             throw PayloadRepositoryError.invalidDownloadURL(artifact.url)
         }
@@ -503,7 +528,7 @@ public struct PayloadRepository: Sendable {
         let archiveURL = stagingDir.appendingPathComponent(archiveName)
         try fs.writeDataAtomically(data, to: archiveURL)
 
-        // Inspect archive entries first to block absolute paths or `..` traversal.
+        // Inspect archive entries first to block absolute paths, `..` traversal, and symlink/hardlink entries.
         let listRes = await processRunner.run(
             executable: "/usr/bin/tar",
             arguments: ["-tzf", archiveURL.path],
@@ -525,6 +550,24 @@ public struct PayloadRepository: Sendable {
             }
         }
 
+        let verboseListRes = await processRunner.run(
+            executable: "/usr/bin/tar",
+            arguments: ["-tvzf", archiveURL.path],
+            environment: [:]
+        )
+        guard verboseListRes.exitCode == 0 else {
+            throw PayloadRepositoryError.archiveExtractionFailed(fileName: archiveName, detail: verboseListRes.output)
+        }
+        for rawLine in verboseListRes.output.split(whereSeparator: \.isNewline) {
+            guard let modeChar = rawLine.trimmingCharacters(in: .whitespaces).first else { continue }
+            if modeChar != "-" && modeChar != "d" {
+                throw PayloadRepositoryError.archiveExtractionFailed(
+                    fileName: archiveName,
+                    detail: "Unsafe non-regular tar entry rejected: \(rawLine)"
+                )
+            }
+        }
+
         let unpackedDir = stagingDir.appendingPathComponent("unpacked", isDirectory: true)
         try fs.createDirectory(at: unpackedDir)
         let extractRes = await processRunner.run(
@@ -536,17 +579,35 @@ public struct PayloadRepository: Sendable {
             throw PayloadRepositoryError.archiveExtractionFailed(fileName: archiveName, detail: extractRes.output)
         }
 
+        let resolvedUnpackedRoot = unpackedDir.resolvingSymlinksInPath().standardizedFileURL.path
+
         // Verify expected payloads if provided.
         let uniqueSources = Dictionary(grouping: expectedPayloads, by: \.source).compactMapValues(\.first)
         if !uniqueSources.isEmpty {
             var items: [PayloadSyncItem] = []
             for source in uniqueSources.keys.sorted() {
+                guard !source.isEmpty,
+                      !source.hasPrefix("/"),
+                      !source.contains("\\"),
+                      !source.split(separator: "/").contains("..") else {
+                    throw PayloadRepositoryError.archiveExtractionFailed(
+                        fileName: archiveName,
+                        detail: "Unsafe payload source path '\(source)' rejected."
+                    )
+                }
                 let payload = uniqueSources[source]!
                 let extractedFile = unpackedDir.appendingPathComponent(source)
                 guard fs.fileExists(at: extractedFile) else {
                     throw PayloadRepositoryError.archiveExtractionFailed(
                         fileName: archiveName,
                         detail: "Archive missing expected payload '\(source)'."
+                    )
+                }
+                let resolvedFile = extractedFile.resolvingSymlinksInPath().standardizedFileURL.path
+                guard resolvedFile.hasPrefix(resolvedUnpackedRoot + "/") else {
+                    throw PayloadRepositoryError.archiveExtractionFailed(
+                        fileName: archiveName,
+                        detail: "Extracted payload '\(source)' escapes staging directory."
                     )
                 }
                 let fileHash = try fs.sha256Hex(at: extractedFile).lowercased()
@@ -587,7 +648,10 @@ public struct PayloadRepository: Sendable {
 
     /// Syncs all payloads required by `manifest`: prefers atomic `payloadArchive` download/extraction
     /// when declared (including any per-variant runner archive), otherwise falls back to individual downloads.
-    public func syncManifestPayloads(for manifest: GameManifest) async throws -> [PayloadSyncItem] {
+    public func syncManifestPayloads(
+        for manifest: GameManifest,
+        using preloadedIndex: PayloadIndex? = nil
+    ) async throws -> [PayloadSyncItem] {
         let variants = manifest.runnerStack?.runnerVariants ?? []
         let primaryPayloads = manifest.payloads + variants.filter { $0.payloadArchive == nil }.flatMap(\.payloads)
         let separateArchiveVariants = variants.filter { $0.payloadArchive != nil }
@@ -595,7 +659,12 @@ public struct PayloadRepository: Sendable {
         var allResults: [PayloadSyncItem] = []
 
         if let archiveName = manifest.payloadArchive {
-            let index = try await fetchPayloadIndex()
+            let index: PayloadIndex
+            if let preloadedIndex {
+                index = preloadedIndex
+            } else {
+                index = try await fetchPayloadIndex()
+            }
             allResults.append(contentsOf: try await syncArchive(
                 named: archiveName,
                 expectedPayloads: primaryPayloads,
@@ -612,7 +681,7 @@ public struct PayloadRepository: Sendable {
             }
             return allResults
         }
-        return try await syncPayloads(names: manifest.allPayloads.map(\.source))
+        return try await syncPayloads(names: manifest.allPayloads.map(\.source), using: preloadedIndex)
     }
 
     private func syncArchive(
@@ -624,18 +693,23 @@ public struct PayloadRepository: Sendable {
             return [PayloadSyncItem(fileName: archiveName, action: .missingFromIndex)]
         }
         let uniqueSources = Dictionary(grouping: expectedPayloads, by: \.source).compactMapValues(\.first)
+        var cachedHashes: [String: String] = [:]
         let allPresent = !uniqueSources.isEmpty && uniqueSources.allSatisfy { source, payload in
             let cached = cacheDirectory.appendingPathComponent(source)
-            guard fs.fileExists(at: cached) else { return false }
-            if let pinned = payload.sha256 {
-                return (try? fs.sha256Hex(at: cached).lowercased()) == pinned.lowercased()
+            guard fs.fileExists(at: cached),
+                  let hash = try? fs.sha256Hex(at: cached).lowercased() else {
+                return false
             }
+            if let pinned = payload.sha256, hash != pinned.lowercased() {
+                return false
+            }
+            cachedHashes[source] = hash
             return true
         }
         if allPresent {
             return uniqueSources.keys.sorted().map { source in
                 let cached = cacheDirectory.appendingPathComponent(source)
-                let hash = (try? fs.sha256Hex(at: cached)).map { String($0.prefix(8)) }
+                let hash = cachedHashes[source].map { String($0.prefix(8)) }
                 return PayloadSyncItem(fileName: source, action: .alreadyUpToDate, sha256Prefix: hash, localPath: cached.path)
             }
         }
@@ -678,8 +752,16 @@ public struct PayloadRepository: Sendable {
     }
 
     /// Ensures every requested payload filename is present and up-to-date in `cacheDirectory`.
-    public func syncPayloads(names: [String]) async throws -> [PayloadSyncItem] {
-        let index = try await fetchPayloadIndex()
+    public func syncPayloads(
+        names: [String],
+        using preloadedIndex: PayloadIndex? = nil
+    ) async throws -> [PayloadSyncItem] {
+        let index: PayloadIndex
+        if let preloadedIndex {
+            index = preloadedIndex
+        } else {
+            index = try await fetchPayloadIndex()
+        }
         var results: [PayloadSyncItem] = []
         let uniqueNames = Array(Set(names)).sorted()
 

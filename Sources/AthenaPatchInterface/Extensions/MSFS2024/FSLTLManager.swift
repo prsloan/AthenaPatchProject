@@ -370,6 +370,9 @@ public struct FSLTLManager: Sendable {
         if tarRes.exitCode != 0 {
             throw FSLTLError.extractionFailed(exitCode: tarRes.exitCode, detail: tarRes.output)
         }
+        if let unsafeEntry = BeyondATCManager.firstUnsafeExtractedEntry(in: stageDir) {
+            throw FSLTLError.invalidArchive("Archive contains an unsafe symlink or escaping path: \(unsafeEntry)")
+        }
 
         // Check what was unpacked before the installed package is touched.
         guard let packageRoot = communityPackages.packageRoot(in: stageDir) else {
@@ -489,9 +492,8 @@ public struct FSLTLManager: Sendable {
     }
 
     private static func defaultStagingRoot() -> URL {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("AthenaPatch/fsltl", isDirectory: true)
+        AthenaIdentity.homeDirectory()
+            .appendingPathComponent("Library/Caches/AthenaPatch/fsltl", isDirectory: true)
     }
 
     private static func sanitizedTag(_ tag: String) -> String {

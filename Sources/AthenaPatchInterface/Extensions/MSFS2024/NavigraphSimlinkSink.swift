@@ -169,6 +169,10 @@ public final class NavigraphSimlinkClient: @unchecked Sendable {
         self.session = URLSession(configuration: config)
     }
 
+    deinit {
+        session.invalidateAndCancel()
+    }
+
     public static func isSimlinkAppInstalled(fs: FileSystemReading = LocalFileSystem()) -> Bool {
         fs.directoryExists(at: URL(fileURLWithPath: standardAppPath, isDirectory: true))
     }
@@ -181,6 +185,12 @@ public final class NavigraphSimlinkClient: @unchecked Sendable {
 
     public func disconnect() {
         closeCurrentTask()
+    }
+
+    /// Cancels any active WebSocket task and invalidates the underlying ephemeral `URLSession`.
+    public func close() {
+        closeCurrentTask()
+        session.invalidateAndCancel()
     }
 
     /// Probes loopback ports `5917..5926` for a running Simlink instance and maintains the connection
@@ -261,7 +271,11 @@ public final class NavigraphSimlinkClient: @unchecked Sendable {
         while !Task.isCancelled {
             let message: URLSessionWebSocketTask.Message
             do {
-                message = try await ws.receive()
+                message = try await withTaskCancellationHandler {
+                    try await ws.receive()
+                } onCancel: {
+                    ws.cancel(with: .normalClosure, reason: nil)
+                }
             } catch {
                 return (didConnect, Task.isCancelled ? nil : error.localizedDescription)
             }

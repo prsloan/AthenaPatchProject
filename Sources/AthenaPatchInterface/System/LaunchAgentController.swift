@@ -96,20 +96,21 @@ struct LaunchAgentController: Sendable {
         return FixOperationResult(succeeded: true, message: successMessage)
     }
 
-    /// Unloads (if present) and deletes the agent plist.
+    /// Unloads (if loaded) and deletes the agent plist.
     func uninstall(
         unloadWithLaunchctl: Bool,
         successMessage: String
     ) async throws -> FixOperationResult {
-        if unloadWithLaunchctl && registersWithLaunchd && fs.fileExists(at: plistURL) {
+        let hadPlist = fs.fileExists(at: plistURL)
+        if unloadWithLaunchctl && registersWithLaunchd {
             let bootout = await runner.run(executable: "/bin/launchctl", arguments: ["bootout", "\(launchdDomain)/\(label)"], environment: [:])
-            if bootout.exitCode != 0 {
+            if bootout.exitCode != 0 && hadPlist {
                 // No `-w`: that would leave a persistent "disabled" override for the label in
                 // launchd's database, which makes a later `bootstrap` of the same label fail.
                 _ = await runner.run(executable: "/bin/launchctl", arguments: ["unload", plistURL.path], environment: [:])
             }
         }
-        if fs.fileExists(at: plistURL) {
+        if hadPlist {
             try fs.removeItem(at: plistURL)
         }
         return FixOperationResult(succeeded: true, message: successMessage)

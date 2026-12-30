@@ -380,7 +380,8 @@ public struct AppSelfUpdater: Sendable {
             pid: currentPID,
             appBundlePath: appBundlePath,
             logPath: updateLogURL.path,
-            scriptPath: scriptURL.path
+            scriptPath: scriptURL.path,
+            relaunchExecutable: relaunchExecutable
         )
         try writeExecutableScript(script, to: scriptURL)
         do {
@@ -659,7 +660,8 @@ public struct AppSelfUpdater: Sendable {
         pid: Int32,
         appBundlePath: String,
         logPath: String,
-        scriptPath: String
+        scriptPath: String,
+        relaunchExecutable: String = "/usr/bin/open"
     ) -> String {
         """
         #!/bin/sh
@@ -670,7 +672,12 @@ public struct AppSelfUpdater: Sendable {
             sleep 0.2
             i=$((i + 1))
         done
-        /usr/bin/open -n \(shellQuote(appBundlePath))
+        if kill -0 \(pid) 2>/dev/null; then
+            echo "[athena-self-update] Timed out waiting for PID \(pid) to exit; aborting relaunch."
+            rm -f \(shellQuote(scriptPath))
+            exit 1
+        fi
+        \(shellQuote(relaunchExecutable)) -n \(shellQuote(appBundlePath))
         rm -f \(shellQuote(scriptPath))
         """
     }
@@ -695,6 +702,12 @@ public struct AppSelfUpdater: Sendable {
             sleep 0.2
             i=$((i + 1))
         done
+        if kill -0 \(pid) 2>/dev/null; then
+            echo "[athena-self-update] Timed out waiting for PID \(pid) to exit; aborting Homebrew upgrade."
+            printf '%s %s\\n' '\(AppSelfUpdateResultCode.brewFailedPrefix)' 'timeout' > \(shellQuote(resultPath))
+            rm -f \(shellQuote(scriptPath))
+            exit 1
+        fi
         echo "[athena-self-update] Refreshing Homebrew tap and upgrading \(caskToken)..."
         \(shellQuote(brewPath)) update || true
         \(shellQuote(brewPath)) upgrade --cask \(shellQuote(caskToken))
@@ -737,6 +750,13 @@ public struct AppSelfUpdater: Sendable {
             sleep 0.2
             i=$((i + 1))
         done
+        if kill -0 \(pid) 2>/dev/null; then
+            echo "[athena-self-update] Timed out waiting for PID \(pid) to exit; aborting bundle swap."
+            printf '%s\\n' '\(AppSelfUpdateResultCode.swapMoveAsideFailed)' > \(shellQuote(resultPath))
+            rm -rf \(shellQuote(stageDirPath))
+            rm -f \(shellQuote(scriptPath))
+            exit 1
+        fi
         finish() {
             printf '%s\\n' "$1" > \(shellQuote(resultPath))
             if [ -d \(shellQuote(destinationAppPath)) ]; then
@@ -759,6 +779,7 @@ public struct AppSelfUpdater: Sendable {
             finish '\(AppSelfUpdateResultCode.ok)'
         else
             echo "[athena-self-update] Swap failed; restoring previous app bundle."
+            rm -rf \(shellQuote(destinationAppPath))
             if [ -d "$BACKUP" ]; then
                 mv "$BACKUP" \(shellQuote(destinationAppPath))
             fi
