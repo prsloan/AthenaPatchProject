@@ -153,10 +153,45 @@ static void test_apply_profile_for_app_and_override_precedence(void)
     rmdir(root);
 }
 
+static void test_quoted_inline_comment_and_oversized_line(void)
+{
+    char key[128], val[1024];
+    CHECK(athena_parse_env_line("D3DM_DEVICE=\"NVIDIA RTX 4070\" # trailing comment\n",
+                                key, sizeof key, val, sizeof val) == 1 &&
+          strcmp(key, "D3DM_DEVICE") == 0 && strcmp(val, "NVIDIA RTX 4070") == 0,
+          "double-quoted value with trailing inline comment");
+
+    char root[] = "/tmp/athena_env_long_XXXXXX";
+    CHECK(mkdtemp(root) != NULL, "create long-line temp dir");
+    char env_path[512];
+    snprintf(env_path, sizeof env_path, "%s/long.env", root);
+    FILE *fp = fopen(env_path, "w");
+    CHECK(fp != NULL, "open long.env");
+    if (fp) {
+        fputc('#', fp);
+        for (int i = 0; i < 2100; i++) fputc('a', fp);
+        fputs("INJECTED_FROM_COMMENT=1\nREAL_AFTER_LONG=ok\n", fp);
+        fclose(fp);
+    }
+
+    unsetenv("INJECTED_FROM_COMMENT");
+    unsetenv("REAL_AFTER_LONG");
+    int count = 0;
+    CHECK(athena_load_env_file(env_path, athena_posix_setenv_no_overwrite, &count) == 1,
+          "oversized comment line skipped without parsing its tail");
+    CHECK(getenv("INJECTED_FROM_COMMENT") == NULL, "oversized comment tail must not be set");
+    CHECK(getenv("REAL_AFTER_LONG") && strcmp(getenv("REAL_AFTER_LONG"), "ok") == 0,
+          "line after oversized comment still parsed");
+    unsetenv("REAL_AFTER_LONG");
+    unlink(env_path);
+    rmdir(root);
+}
+
 int main(void)
 {
     test_parse_line_variants();
     test_apply_profile_for_app_and_override_precedence();
+    test_quoted_inline_comment_and_oversized_line();
     printf("profile_loader tests: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

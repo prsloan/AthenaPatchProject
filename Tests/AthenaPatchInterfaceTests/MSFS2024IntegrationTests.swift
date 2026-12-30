@@ -559,13 +559,13 @@ final class MSFS2024IntegrationTests: XCTestCase {
         XCTAssertEqual(msfs.runnerStack?.runnerVariants?.count, 2)
         XCTAssertEqual(msfs.allPayloads.count, 49)
         if case .supported(let variant, let resolved) = msfs.runnerPayloads(forSharedRunnerName: "crossover-27.0.0.41303-fex") {
-            XCTAssertEqual(variant?.label, "CrossOver Preview 41303 (FEX)")
+            XCTAssertEqual(variant?.label, "CrossOver Preview 41303 (ARM64)")
             XCTAssertEqual(resolved.count, 29)
         } else {
             XCTFail("Expected crossover-27.0.0.41303-fex to be supported")
         }
         if case .supported(let variant, let resolved) = msfs.runnerPayloads(forSharedRunnerName: "crossover-27.0.0.41428-fex") {
-            XCTAssertEqual(variant?.label, "CrossOver Preview 41428 (FEX)")
+            XCTAssertEqual(variant?.label, "CrossOver Preview 41428 (ARM64)")
             XCTAssertEqual(variant?.payloadArchive, "msfs2024-fex-41428-stack.tar.gz")
             XCTAssertEqual(resolved.count, 29)
         } else {
@@ -573,7 +573,7 @@ final class MSFS2024IntegrationTests: XCTestCase {
         }
         if case .unsupported(let active, let supportedLabels) = msfs.runnerPayloads(forSharedRunnerName: "crossover-27.0.0.99999-fex") {
             XCTAssertEqual(active, "crossover-27.0.0.99999-fex")
-            XCTAssertEqual(supportedLabels, ["CrossOver Preview 41303 (FEX)", "CrossOver Preview 41428 (FEX)"])
+            XCTAssertEqual(supportedLabels, ["CrossOver Preview 41303 (ARM64)", "CrossOver Preview 41428 (ARM64)"])
         } else {
             XCTFail("Expected unknown runner crossover-27.0.0.99999-fex to be unsupported")
         }

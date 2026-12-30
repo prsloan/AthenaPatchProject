@@ -390,30 +390,37 @@ static int patch_isg1(unsigned char *part, uint32_t size, uint32_t from, uint32_
 /* PSV0 input signature elements (PSVSignatureElement0) with SemanticKind `from` become `to`. */
 static int patch_psv0(unsigned char *part, uint32_t size, uint8_t from, uint8_t to, int apply)
 {
-    uint32_t info_size, res_count, at, strings, idx_count, elem_size, i; uint8_t inputs; int n = 0;
+    uint32_t info_size, res_count, strings, idx_count, elem_size, i;
+    size_t at;
+    uint8_t inputs;
+    int n = 0;
     if (size < 4) return -1;
     info_size = rd32(part); at = 4;
-    if (info_size < 36 || (size_t)at + info_size + 4 > size) return -1;   /* needs PSVRuntimeInfo1 for the signature */
+    if (info_size < 36 || at + (size_t)info_size + 4 > size) return -1;   /* needs PSVRuntimeInfo1 for the signature */
     inputs = part[at + 28];
     at += info_size;
     res_count = rd32(part + at); at += 4;
     if (res_count) {
         uint32_t res_size;
-        if ((size_t)at + 4 > size) return -1;
+        if (at + 4 > size) return -1;
         res_size = rd32(part + at); at += 4;
-        if ((size_t)at + (size_t)res_count * res_size > size) return -1;
-        at += res_count * res_size;
+        if (res_size > 0 && (size_t)res_count > (size - at) / res_size) return -1;
+        at += (size_t)res_count * res_size;
     }
-    if ((size_t)at + 4 > size) return -1;
-    strings = rd32(part + at); at += 4 + strings;
-    if ((size_t)at + 4 > size) return -1;
-    idx_count = rd32(part + at); at += 4 + idx_count * 4;
+    if (at + 4 > size) return -1;
+    strings = rd32(part + at); at += 4;
+    if ((size_t)strings > size - at) return -1;
+    at += strings;
+    if (at + 4 > size) return -1;
+    idx_count = rd32(part + at); at += 4;
+    if ((size_t)idx_count > (size - at) / 4) return -1;
+    at += (size_t)idx_count * 4;
     if (!inputs) return 0;
-    if ((size_t)at + 4 > size) return -1;
+    if (at + 4 > size) return -1;
     elem_size = rd32(part + at); at += 4;
-    if (elem_size < 16 || (size_t)at + (size_t)inputs * elem_size > size) return -1;
+    if (elem_size < 16 || (size_t)inputs > (size - at) / elem_size) return -1;
     for (i = 0; i < inputs; i++) {
-        unsigned char *e = part + at + i * elem_size;
+        unsigned char *e = part + at + (size_t)i * elem_size;
         if (e[11] == from) { if (apply) e[11] = to; n++; }
     }
     return n;

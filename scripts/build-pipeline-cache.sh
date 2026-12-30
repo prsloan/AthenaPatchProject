@@ -48,7 +48,7 @@ mkdir -p "$(dirname "$OUT")"
     -install_name @rpath/athena-pipeline-cache.dylib \
     -o "$WORK/athena-pipeline-cache.dylib"
 
-codesign --force --sign - "$WORK/athena-pipeline-cache.dylib" 2>/dev/null || true
+codesign --force --sign - "$WORK/athena-pipeline-cache.dylib"
 mv -f "$WORK/athena-pipeline-cache.dylib" "$OUT"
 chmod 755 "$OUT"
 

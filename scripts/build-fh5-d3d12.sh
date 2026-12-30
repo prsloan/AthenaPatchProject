@@ -13,19 +13,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/runtime/d3d12-proxy/fh6"
 OUT="${1:-$ROOT/runtime/build/d3d12-fh5.dll}"
 
-CC="${MGVF_MINGW_CC:-}"
-if [ -z "$CC" ]; then
-    for candidate in \
-        "$HOME/.local/cxge/toolchains/llvm-mingw/bin/x86_64-w64-mingw32-clang" \
-        x86_64-w64-mingw32-clang x86_64-w64-mingw32-gcc; do
-        if [[ "$candidate" = */* ]]; then
-            [ -x "$candidate" ] && { CC="$candidate"; break; }
-        elif command -v "$candidate" >/dev/null 2>&1; then
-            CC="$candidate"; break
-        fi
-    done
-fi
-[ -n "$CC" ] || { echo "error: no x86_64-w64-mingw32 C compiler found" >&2; exit 1; }
+source "$ROOT/scripts/lib/mingw-cc.sh"
+CC="$(find_mingw64_cc)"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

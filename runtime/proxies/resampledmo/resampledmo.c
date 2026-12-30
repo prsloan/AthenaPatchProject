@@ -218,8 +218,10 @@ static BOOL parse_media_type(const ATHENA_DMO_MEDIA_TYPE *pmt, StoredMediaType *
     else if (isPcm && wfx->wBitsPerSample == 32) sf = ATHENA_FMT_PCM32;
     else return FALSE;
 
+    if (wfx->nChannels == 0 || wfx->nChannels > ATHENA_RESAMPLER_MAX_CHANNELS) return FALSE;
     uint16_t expectedAlign = (uint16_t)(wfx->nChannels * (wfx->wBitsPerSample / 8));
     if (expectedAlign == 0) return FALSE;
+    if (wfx->nBlockAlign != 0 && wfx->nBlockAlign != expectedAlign) return FALSE;
 
     if (out) {
         memset(out, 0, sizeof(*out));
@@ -228,7 +230,7 @@ static BOOL parse_media_type(const ATHENA_DMO_MEDIA_TYPE *pmt, StoredMediaType *
         out->fmt.sampleRate = wfx->nSamplesPerSec;
         out->fmt.channels = wfx->nChannels;
         out->fmt.bitsPerSample = wfx->wBitsPerSample;
-        out->fmt.blockAlign = wfx->nBlockAlign ? wfx->nBlockAlign : expectedAlign;
+        out->fmt.blockAlign = expectedAlign;
         out->rawType = *pmt;
         out->rawType.pUnk = NULL;
         ULONG copyLen = pmt->cbFormat;
@@ -269,6 +271,7 @@ static inline ResamplerObj *obj_from_propstore(ATHENA_IPropertyStore *iface) {
 static HRESULT STDMETHODCALLTYPE resampler_QueryInterface(ATHENA_IMediaObject *This, REFIID riid, void **ppv) {
     if (!ppv) return E_POINTER;
     *ppv = NULL;
+    if (!riid) return E_INVALIDARG;
     ResamplerObj *obj = obj_from_media(This);
 
     if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &ATHENA_IID_IMediaObject)) {
@@ -409,7 +412,10 @@ static HRESULT copy_current_type(const StoredMediaType *mt, ATHENA_DMO_MEDIA_TYP
     pmt->pUnk = NULL;
     if (mt->rawType.cbFormat > 0) {
         pmt->pbFormat = (BYTE *)CoTaskMemAlloc(mt->rawType.cbFormat);
-        if (!pmt->pbFormat) return E_OUTOFMEMORY;
+        if (!pmt->pbFormat) {
+            pmt->cbFormat = 0;
+            return E_OUTOFMEMORY;
+        }
         memcpy(pmt->pbFormat, mt->rawFormat, mt->rawType.cbFormat);
     } else {
         pmt->pbFormat = NULL;
@@ -598,9 +604,9 @@ static HRESULT STDMETHODCALLTYPE resampler_ProcessOutput(
     if (incomplete) {
         pOutputBuffers[0].dwStatus |= DMO_OUTPUT_DATA_BUFFERF_INCOMPLETE;
     }
-    outBuf->lpVtbl->SetLength(outBuf, (DWORD)written);
+    hr = outBuf->lpVtbl->SetLength(outBuf, (DWORD)written);
     LeaveCriticalSection(&obj->cs);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE resampler_Lock(ATHENA_IMediaObject *This, LONG bLock) {
@@ -718,11 +724,12 @@ static const ATHENA_IPropertyStoreVtbl g_propStoreVtbl = {
 
 static HRESULT STDMETHODCALLTYPE cf_QueryInterface(IClassFactory *This, REFIID riid, void **ppv) {
     if (!ppv) return E_POINTER;
+    *ppv = NULL;
+    if (!riid) return E_INVALIDARG;
     if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IClassFactory)) {
         *ppv = This;
         return S_OK;
     }
-    *ppv = NULL;
     return E_NOINTERFACE;
 }
 static ULONG STDMETHODCALLTYPE cf_AddRef(IClassFactory *This) { (void)This; return 2; }
@@ -769,6 +776,7 @@ static IClassFactory g_classFactory = { &g_cfVtbl };
 HRESULT WINAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv) {
     if (!ppv) return E_POINTER;
     *ppv = NULL;
+    if (!rclsid || !riid) return E_INVALIDARG;
     if (IsEqualCLSID(rclsid, &ATHENA_CLSID_CResamplerMediaObject)) {
         return cf_QueryInterface(&g_classFactory, riid, ppv);
     }

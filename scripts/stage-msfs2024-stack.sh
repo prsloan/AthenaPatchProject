@@ -17,9 +17,15 @@ ARCHIVE_OUT=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --lab-dir) LAB_DIR="$2"; shift 2 ;;
-        --out-dir) OUT_DIR="$2"; shift 2 ;;
-        --archive) ARCHIVE_OUT="$2"; shift 2 ;;
+        --lab-dir)
+            [[ $# -ge 2 ]] || { echo "error: --lab-dir requires a value" >&2; exit 2; }
+            LAB_DIR="$2"; shift 2 ;;
+        --out-dir)
+            [[ $# -ge 2 ]] || { echo "error: --out-dir requires a value" >&2; exit 2; }
+            OUT_DIR="$2"; shift 2 ;;
+        --archive)
+            [[ $# -ge 2 ]] || { echo "error: --archive requires a value" >&2; exit 2; }
+            ARCHIVE_OUT="$2"; shift 2 ;;
         -h|--help)
             sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
             exit 0

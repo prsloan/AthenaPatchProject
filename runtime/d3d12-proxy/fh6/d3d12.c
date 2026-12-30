@@ -99,8 +99,8 @@ static FILE *dbg_out(void)
     }
     return dbg_file;
 }
-static CRITICAL_SECTION log_lock; static int log_lock_ready;
-#define LOG(...) do { if (dbg) { if (!log_lock_ready) { InitializeCriticalSection(&log_lock); log_lock_ready = 1; } \
+static CRITICAL_SECTION log_lock;
+#define LOG(...) do { if (dbg) { \
     EnterCriticalSection(&log_lock); FILE *f_ = dbg_out(); SYSTEMTIME st_; GetLocalTime(&st_); \
     fprintf(f_, "%02u:%02u:%02u.%03u tsshim[%lu]: ", st_.wHour, st_.wMinute, st_.wSecond, st_.wMilliseconds, (unsigned long)GetCurrentThreadId()); fprintf(f_, __VA_ARGS__); fputc('\n', f_); fflush(f_); LeaveCriticalSection(&log_lock); } } while (0)
 
@@ -245,6 +245,7 @@ static HRESULT STDMETHODCALLTYPE hook_CreateQueryHeap(ID3D12Device *dev, const D
     h = calloc(1, sizeof *h); if (!h) return E_OUTOFMEMORY;
     h->lpVtbl = &fake_heap_vtbl; h->ref = 1; h->count = desc->Count;
     h->values = calloc(desc->Count ? desc->Count : 1, sizeof(UINT64));
+    if (!h->values) { free(h); return E_OUTOFMEMORY; }
     h->device = dev; dev->lpVtbl->AddRef(dev);
     hr = fh_QueryInterface((ID3D12QueryHeap *)h, riid, out);
     fh_Release((ID3D12QueryHeap *)h);
@@ -1264,6 +1265,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         qt_init();
         { char v[8]; hb_debug = GetEnvironmentVariableA("HB_DEBUG", v, sizeof v) == 1 && v[0] == '1'; }
         DisableThreadLibraryCalls(inst);
+        InitializeCriticalSection(&log_lock);
         InitializeCriticalSection(&ring_lock);
         InitializeCriticalSection(&pso_lock);
 #if !MGF_FH6_PROFILE

@@ -40,6 +40,7 @@ done
 DEST="$1"
 
 if [[ -n "$VARIANT" ]]; then
+    [[ "$VARIANT" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "error: invalid --variant '$VARIANT'" >&2; exit 2; }
     PIN="$ROOT/runtime/msfs2024/stack-${VARIANT}-archive.pin"
     CHECKSUMS="$ROOT/runtime/msfs2024/stack-${VARIANT}-checksums.sha256"
     TOP_DIR="msfs2024-${VARIANT}"
@@ -85,6 +86,12 @@ done < <(tar -tzf "$WORK/stack.tar.gz")
 
 mkdir "$WORK/unpacked"
 tar -xzf "$WORK/stack.tar.gz" -C "$WORK/unpacked"
+non_regular="$(find "$WORK/unpacked/$TOP_DIR" ! -type f ! -type d)"
+if [[ -n "$non_regular" ]]; then
+    echo "error: runner stack archive contains unsupported non-regular entries:" >&2
+    printf '%s\n' "$non_regular" >&2
+    exit 1
+fi
 (cd "$WORK/unpacked/$TOP_DIR" && shasum -a 256 -c --quiet "$CHECKSUMS")
 
 # The archive must hold exactly the pinned files: nothing missing (checked above) and nothing extra.

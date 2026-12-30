@@ -126,10 +126,31 @@ static void test_pcm16_stereo_to_mono_upsample(void) {
     athena_resampler_free(&c);
 }
 
+static void test_safety_guards(void) {
+    AthenaResamplerCore c;
+    memset(&c, 0, sizeof(c));
+    /* Reject blockAlign smaller than channels * bytesPerSample (prevents buffer over-read). */
+    c.inFmt = (AthenaAudioStreamFmt){ ATHENA_FMT_FLOAT32, 48000, 2, 32, 4 };
+    c.outFmt = (AthenaAudioStreamFmt){ ATHENA_FMT_FLOAT32, 48000, 2, 32, 8 };
+    uint8_t buf[16] = {0};
+    CHECK(athena_resampler_push_input(&c, buf, sizeof(buf)) == 0);
+
+    /* Reject oversized capacity request without infinite doubling loop. */
+    c.inFmt = (AthenaAudioStreamFmt){ ATHENA_FMT_FLOAT32, 48000, 2, 32, 8 };
+    CHECK(athena_resampler_ensure_capacity(&c, (size_t)0x90000000u) == 0);
+    CHECK(athena_resampler_ensure_capacity(&c, ATHENA_RESAMPLER_MAX_FRAMES + 1) == 0);
+
+    /* Reject > 16 channels (stack tmpIn/tmpOut bound). */
+    c.inFmt = (AthenaAudioStreamFmt){ ATHENA_FMT_PCM16, 48000, 20, 16, 40 };
+    CHECK(athena_resampler_push_input(&c, buf, sizeof(buf)) == 0);
+    athena_resampler_free(&c);
+}
+
 int main(void) {
     test_mono_48k_to_stereo_48k();
     test_mono_48k_to_stereo_44k1_naudio_bounds();
     test_pcm16_stereo_to_mono_upsample();
+    test_safety_guards();
     printf("PASS: %d resampler_core assertions succeeded.\n", g_passed);
     return 0;
 }

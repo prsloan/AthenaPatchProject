@@ -256,8 +256,9 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
                     errors.append(f"{path.name}: plugin descriptor {field} '{dup}' is used more than once")
 
     validate_env_map(path, "defaultEnv", data.get("defaultEnv", {}), errors)
-    built_in = data.get("builtInEnv", {})
-    validate_env_map(path, "builtInEnv", built_in, errors)
+    built_in = data.get("builtInEnv")
+    if built_in is not None:
+        validate_env_map(path, "builtInEnv", built_in, errors)
     if isinstance(built_in, dict) and isinstance(data.get("defaultEnv", {}), dict):
         for key in sorted(set(built_in) & set(data.get("defaultEnv", {}))):
             errors.append(f"{path.name}: '{key}' is in both defaultEnv and builtInEnv")
@@ -277,10 +278,10 @@ def validate_manifest(path: pathlib.Path, seen_ids: set[str], seen_app_ids: set[
             if chips is not None:
                 if not isinstance(chips, list) or any(c not in CHIPS for c in chips):
                     errors.append(f"{path.name}: hardwareRules[{idx}].chipFamilies has invalid entry")
-            for mem_field in ("minMemoryGB", "maxMemoryGB"):
-                mv = rule.get(mem_field)
+            for int_field in ("minMemoryGB", "maxMemoryGB", "minMacOSMajor", "maxLogicalCores"):
+                mv = rule.get(int_field)
                 if mv is not None and (not isinstance(mv, int) or isinstance(mv, bool) or mv < 1):
-                    errors.append(f"{path.name}: hardwareRules[{idx}].{mem_field} must be positive integer or null")
+                    errors.append(f"{path.name}: hardwareRules[{idx}].{int_field} must be positive integer or null")
             validate_env_map(path, f"hardwareRules[{idx}].env", rule.get("env"), errors)
 
     compat = data.get("recommendedCompatTool")

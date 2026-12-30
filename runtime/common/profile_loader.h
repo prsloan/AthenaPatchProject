@@ -72,31 +72,52 @@ static int athena_parse_env_line(const char *line, char *key_out, size_t key_cap
     while (vend > vstart && (vend[-1] == '\r' || vend[-1] == '\n')) vend--;
     while (vend > vstart && (vend[-1] == ' ' || vend[-1] == '\t')) vend--;
 
-    if ((size_t)(vend - vstart) >= 2 && vstart[0] == '"' && vend[-1] == '"') {
+    if (vstart < vend && vstart[0] == '"') {
         const char *q = vstart + 1;
-        const char *qend = vend - 1;
         int escaping = 0;
-        while (q < qend && vlen + 1 < val_cap) {
-            char c = *q++;
+        const char *closing = NULL;
+        while (q < vend) {
+            char c = *q;
             if (escaping) {
-                if (c == 'n') val_out[vlen++] = '\n';
-                else if (c == '"' || c == '\\') val_out[vlen++] = c;
-                else {
-                    if (vlen + 2 < val_cap) {
-                        val_out[vlen++] = '\\';
-                        val_out[vlen++] = c;
-                    }
-                }
                 escaping = 0;
             } else if (c == '\\') {
                 escaping = 1;
-            } else {
-                val_out[vlen++] = c;
+            } else if (c == '"') {
+                closing = q;
+                break;
+            }
+            q++;
+        }
+        if (closing) {
+            // Confirm nothing non-comment follows the closing quote.
+            const char *after = closing + 1;
+            while (after < vend && (*after == ' ' || *after == '\t')) after++;
+            if (after == vend || *after == '#') {
+                q = vstart + 1;
+                escaping = 0;
+                while (q < closing && vlen + 1 < val_cap) {
+                    char c = *q++;
+                    if (escaping) {
+                        if (c == 'n') val_out[vlen++] = '\n';
+                        else if (c == '"' || c == '\\') val_out[vlen++] = c;
+                        else {
+                            if (vlen + 2 < val_cap) {
+                                val_out[vlen++] = '\\';
+                                val_out[vlen++] = c;
+                            }
+                        }
+                        escaping = 0;
+                    } else if (c == '\\') {
+                        escaping = 1;
+                    } else {
+                        val_out[vlen++] = c;
+                    }
+                }
+                if (escaping && vlen + 1 < val_cap) val_out[vlen++] = '\\';
+                val_out[vlen] = '\0';
+                return 1;
             }
         }
-        if (escaping && vlen + 1 < val_cap) val_out[vlen++] = '\\';
-        val_out[vlen] = '\0';
-        return 1;
     }
 
     // Unquoted value: strip inline `#` comment and trailing spaces before `#`.
@@ -126,6 +147,12 @@ static int athena_load_env_file(const char *path, athena_env_setter_fn setter, v
     fp = fopen(path, "r");
     if (!fp) return -1;
     while (fgets(line, (int)sizeof line, fp)) {
+        if (!strchr(line, '\n') && !feof(fp)) {
+            // Drain oversized line so its tail cannot be parsed as a separate KEY=VALUE entry.
+            int ch;
+            while ((ch = fgetc(fp)) != '\n' && ch != EOF) {}
+            continue;
+        }
         if (athena_parse_env_line(line, key, sizeof key, val, sizeof val)) {
             setter(key, val, ctx);
             applied++;
