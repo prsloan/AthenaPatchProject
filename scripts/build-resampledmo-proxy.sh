@@ -14,19 +14,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/runtime/proxies/resampledmo"
 OUT="${1:-$ROOT/runtime/build/resampledmo-x86.dll}"
 
-CC="${ATHENA_MINGW32_CC:-}"
-if [ -z "$CC" ]; then
-    for candidate in \
-        "$HOME/.local/cxge/toolchains/llvm-mingw/bin/i686-w64-mingw32-clang" \
-        i686-w64-mingw32-clang i686-w64-mingw32-gcc; do
-        if [[ "$candidate" = */* ]]; then
-            [ -x "$candidate" ] && { CC="$candidate"; break; }
-        elif command -v "$candidate" >/dev/null 2>&1; then
-            CC="$candidate"; break
-        fi
-    done
-fi
-[ -n "$CC" ] || { echo "error: no i686-w64-mingw32 C compiler found" >&2; exit 1; }
+source "$ROOT/scripts/lib/mingw-cc.sh"
+CC="$(find_mingw32_cc)"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

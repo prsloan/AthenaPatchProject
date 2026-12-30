@@ -16,7 +16,6 @@
     "MacBook Pro M5 Pro (macOS 27, CrossOver 26.3.0.39832 via NotProton, Steam build 16736575)"
   ],
   "strategy": "declarative",
-  "legacyInstaller": "install-buckshot-fix.sh",
   "payloads": [
     {
       "source": "steam_api64-buckshot.dll",

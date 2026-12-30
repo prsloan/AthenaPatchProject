@@ -110,6 +110,9 @@ static void pacer_init(void)
         if (is_wow64_2 && is_wow64_2(GetCurrentProcess(), &process, &native) && native == IMAGE_FILE_MACHINE_ARM64) return;
     }
     pacer_env_duty = d > 100 ? 100 : d; pacer_env_bytes = pacer_clamp_bytes(b);
-    CloseHandle(CreateThread(NULL, 0, pacer_thread, NULL, 0, NULL));
+    {
+        HANDLE h = CreateThread(NULL, 0, pacer_thread, NULL, 0, NULL);
+        if (h) CloseHandle(h);
+    }
 }
 #endif

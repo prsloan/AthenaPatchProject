@@ -137,8 +137,11 @@ static atomic_uint_fast64_t g_clamped_key_events = 0;
 static void ath_post_key(id self, SEL _cmd, uint16_t keyCode, BOOL pressed,
                          NSUInteger modifiers, id theEvent) {
     g_post_key_depth++;
-    ((post_key_imp_t)g_orig_post_key)(self, _cmd, keyCode, pressed, modifiers, theEvent);
-    g_post_key_depth--;
+    @try {
+        ((post_key_imp_t)g_orig_post_key)(self, _cmd, keyCode, pressed, modifiers, theEvent);
+    } @finally {
+        g_post_key_depth--;
+    }
 }
 
 static double ath_ticks_for_event_time(id self, SEL _cmd, double eventTime) {
@@ -189,6 +192,11 @@ struct ath_work_area {
 };
 
 static NSData *ath_snapshot_display_modes(void) {
+    uint32_t total = 0;
+    if (CGGetOnlineDisplayList(0, NULL, &total) != kCGErrorSuccess || total > ATH_MAX_DISPLAYS) {
+        return nil;
+    }
+
     CGDirectDisplayID displays[ATH_MAX_DISPLAYS];
     uint32_t count = 0;
     if (CGGetOnlineDisplayList(ATH_MAX_DISPLAYS, displays, &count) != kCGErrorSuccess) {
@@ -255,8 +263,8 @@ static void ath_send_displays_changed(id self, SEL _cmd, BOOL activating) {
             unchanged = true;
             skipped = ++g_skipped_display_syncs;
         } else {
-            if (display_modes) g_last_forwarded_display_modes = [display_modes copy];
-            if (work_areas) g_last_forwarded_work_areas = [work_areas copy];
+            g_last_forwarded_display_modes = display_modes ? [display_modes copy] : nil;
+            g_last_forwarded_work_areas = work_areas ? [work_areas copy] : nil;
             forwarded = ++g_forwarded_display_syncs;
         }
         os_unfair_lock_unlock(&g_display_lock);
@@ -373,8 +381,12 @@ static void *ath_deferred_arm_thread(void *arg) {
         }
         usleep(ATH_CLASS_POLL_INTERVAL_USEC);
     }
+    os_unfair_lock_lock(&g_arm_lock);
+    bool key_armed = g_key_time_armed;
+    bool disp_armed = g_display_dedup_armed;
+    os_unfair_lock_unlock(&g_arm_lock);
     ath_log("timed out waiting for winemac.so Objective-C classes (key_armed=%d disp_armed=%d)",
-            g_key_time_armed ? 1 : 0, g_display_dedup_armed ? 1 : 0);
+            key_armed ? 1 : 0, disp_armed ? 1 : 0);
     return NULL;
 }
 

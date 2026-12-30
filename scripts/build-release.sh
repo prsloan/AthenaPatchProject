@@ -63,6 +63,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 TAG="${RELEASE_TAG:-v$VERSION}"
+[[ "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "error: invalid VERSION '$VERSION'" >&2; exit 2; }
+[[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "error: invalid RELEASE_TAG '$TAG'" >&2; exit 2; }
 REPO="${GITHUB_REPOSITORY:-prsloan/AthenaPatchProject}"
 SIGN_ID="${APPLE_SIGNING_IDENTITY:--}"
 BUILD_NUMBER="${ATHENA_BUILD_NUMBER:-${VERSION%%-*}}"
@@ -357,6 +359,8 @@ if (out / "msfs2024-fex-41428-stack.tar.gz").is_file():
 source_inputs = {
     "athena-engine.dylib": [
         "runtime/engine-hooks",
+        "runtime/common/profile_loader.h",
+        "runtime/common/notproton_plugin.h",
         "legacy/fixes/d3dmetal-hookable",
         "scripts/build-engine.sh",
         "scripts/lib/universal-clang.sh",
@@ -375,28 +379,34 @@ source_inputs = {
         "runtime/d3d12-proxy/fh6",
         "runtime/engine-hooks/rosetta-interp",
         "scripts/build-fh6-plugin.sh",
+        "scripts/lib/mingw-cc.sh",
     ],
     "d3d12-fh6.dll": [
         "runtime/d3d12-proxy/fh6",
         "runtime/engine-hooks/rosetta-interp",
         "scripts/build-fh6-d3d12.sh",
+        "scripts/lib/mingw-cc.sh",
     ],
     "d3d12-fh5.dll": [
         "runtime/d3d12-proxy/fh6",
         "scripts/build-fh5-d3d12.sh",
+        "scripts/lib/mingw-cc.sh",
     ],
     "steam_api64-buckshot.dll": [
         "runtime/proxies/buckshot",
         "scripts/build-buckshot-proxy.sh",
+        "scripts/lib/mingw-cc.sh",
     ],
     "steam_api64-aot3.dll": [
         "runtime/proxies/aot3",
         "scripts/build-aot3-proxy.sh",
+        "scripts/lib/mingw-cc.sh",
     ],
     "amd_ags_x64-katana.dll": [
         "legacy/fixes/dwo-video-bridge.c",
         "runtime/proxies/katana-video-bridge",
         "scripts/build-katana-video-bridge.sh",
+        "scripts/lib/mingw-cc.sh",
     ],
     "mgvf-asf-reader.dll": [
         "legacy/fixes/asf-reader.c",
@@ -408,6 +418,7 @@ source_inputs = {
     "resampledmo-x86.dll": [
         "runtime/proxies/resampledmo",
         "scripts/build-resampledmo-proxy.sh",
+        "scripts/lib/mingw-cc.sh",
     ],
 }
 

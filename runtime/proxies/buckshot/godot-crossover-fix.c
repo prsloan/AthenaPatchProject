@@ -336,8 +336,8 @@ static void *hook_import(const char *dll, const char *func, void *repl)
     {
         IMAGE_THUNK_DATA *orig, *iat;
         if (lstrcmpiA((const char *)base + imp->Name, dll) != 0) continue;
-        orig = (IMAGE_THUNK_DATA *)((char *)base + (imp->OriginalFirstThunk
-                                    ? imp->OriginalFirstThunk : imp->FirstThunk));
+        if (!imp->OriginalFirstThunk) continue;
+        orig = (IMAGE_THUNK_DATA *)((char *)base + imp->OriginalFirstThunk);
         iat  = (IMAGE_THUNK_DATA *)((char *)base + imp->FirstThunk);
         for (; orig->u1.AddressOfData; ++orig, ++iat)
         {
@@ -372,8 +372,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
             logf_("attached: GetProcAddress hooked in the game executable");
         else
             logf_("attached: the game executable does not import GetProcAddress; picture left alone");
-        real_CoCreateInstance = (PFN_CoCreateInstance)(void *)
-            GetProcAddress(GetModuleHandleA("ole32.dll"), "CoCreateInstance");
+        HMODULE ole32 = GetModuleHandleA("ole32.dll");
+        real_CoCreateInstance = ole32
+            ? (PFN_CoCreateInstance)(void *)GetProcAddress(ole32, "CoCreateInstance")
+            : NULL;
         if (real_CoCreateInstance &&
             hook_import("ole32.dll", "CoCreateInstance", (void *)hook_CoCreateInstance))
             logf_("attached: CoCreateInstance hooked in the game executable");

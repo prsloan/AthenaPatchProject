@@ -63,7 +63,6 @@
       "injectDylib": "athena-pipeline-cache.dylib"
     }
   ],
-  "legacyInstaller": "install-fh6-fix.sh",
   "payloads": [
     {
       "source": "athena-fh6-plugin.dll",

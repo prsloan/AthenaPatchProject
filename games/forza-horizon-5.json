@@ -19,7 +19,6 @@
     "MacBook Pro M4 Max (CrossOver Preview 41303 Rosetta, D3DMetal 4.0b3)"
   ],
   "strategy": "declarative",
-  "legacyInstaller": "install-fh5-fix.sh",
   "payloads": [
     {
       "source": "d3d12-fh5.dll",

@@ -74,7 +74,10 @@ static BOOL WINAPI inj_DeviceIoControl(HANDLE h, DWORD code, void *in, DWORD in_
 static int inj_import(HMODULE mod, const char *dll, const char *name, void *hook, void **orig)
 {
     BYTE *base = (BYTE *)mod;
-    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
+    if (!dos || dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return 0;
     IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!dir.VirtualAddress) return 0;
     for (IMAGE_IMPORT_DESCRIPTOR *d = (void *)(base + dir.VirtualAddress); d->Name; d++) {
@@ -84,6 +87,7 @@ static int inj_import(HMODULE mod, const char *dll, const char *name, void *hook
             if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
             if (strcmp((char *)((IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData))->Name, name)) continue;
             *orig = (void *)slots->u1.Function;
+            MemoryBarrier();
             inj_write(&slots->u1.Function, &hook, sizeof hook);
             return 1;
         }
@@ -97,11 +101,9 @@ static const char *inj_signin(void)
     if (GetEnvironmentVariableA("MGF_FH6_SIGNIN", v, sizeof v) == 1 && v[0] == '0') return "Xbox sign in fix is off (MGF_FH6_SIGNIN=0)";
     HMODULE adv = LoadLibraryW(L"advapi32.dll");
     if (!adv) return "Xbox sign in fix not applied, advapi32.dll isn't loaded";
-    void *orig = NULL;
-    if (!inj_import(adv, "kernelbase.dll", "DeviceIoControl", (void *)inj_DeviceIoControl, &orig)
-        && !inj_import(adv, "kernel32.dll", "DeviceIoControl", (void *)inj_DeviceIoControl, &orig))
+    if (!inj_import(adv, "kernelbase.dll", "DeviceIoControl", (void *)inj_DeviceIoControl, (void **)&inj_real_DeviceIoControl)
+        && !inj_import(adv, "kernel32.dll", "DeviceIoControl", (void *)inj_DeviceIoControl, (void **)&inj_real_DeviceIoControl))
         return "Xbox sign in fix not applied, advapi32 doesn't import DeviceIoControl";
-    inj_real_DeviceIoControl = orig;
     return "Xbox sign in fix is on";
 }
 

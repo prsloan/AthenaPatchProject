@@ -436,8 +436,8 @@ static bool vid_sync_window_open(void) {
 }
 
 static void mark_video_writer_cb(id cb) {
-    uint64_t now = now_ns();
     os_unfair_lock_lock(&g_vid_sync_lock);
+    uint64_t now = now_ns();
     struct writer_slot *match = NULL, *vacant = NULL, *oldest = &g_writers[0];
     for (uint32_t i = 0; i < WRITER_SLOTS; i++) {
         struct writer_slot *s = &g_writers[i];
@@ -447,7 +447,7 @@ static void mark_video_writer_cb(id cb) {
         }
         // A command buffer that was dropped without a commit must not hold its slot, nor pass its
         // address on to the next one made there.
-        if (s->cb && now - s->ns > VID_WRITER_TTL_NS) {
+        if (s->cb && now > s->ns && (now - s->ns) > VID_WRITER_TTL_NS) {
             s->cb = NULL;
             atomic_fetch_sub(&g_writers_live, 1);
         }
@@ -464,13 +464,13 @@ static void mark_video_writer_cb(id cb) {
 
 static bool take_video_writer_cb(id cb) {
     if (atomic_load(&g_writers_live) == 0) return false;
-    uint64_t now = now_ns();
     bool found = false;
     os_unfair_lock_lock(&g_vid_sync_lock);
+    uint64_t now = now_ns();
     for (uint32_t i = 0; i < WRITER_SLOTS; i++) {
         struct writer_slot *s = &g_writers[i];
         if (s->cb != (void *)cb) continue;
-        found = now - s->ns <= VID_WRITER_TTL_NS;
+        found = (now <= s->ns) || ((now - s->ns) <= VID_WRITER_TTL_NS);
         s->cb = NULL;
         atomic_fetch_sub(&g_writers_live, 1);
         break;
@@ -520,25 +520,32 @@ static void commit_in_order(id<MTLCommandBuffer> cb, SEL _cmd, bool writer) {
     }
     bool used_pre = false;
 
+    uint64_t wait_val = 0, sig_val = 0;
     os_unfair_lock_lock(&g_vid_sync_lock);
-    uint64_t wait_val = g_vid_seq;
-    if (wait_val > 0) {
-        if (pre) {
-            [pre encodeWaitForEvent:g_vid_event value:wait_val];
-            g_orig_cb_commit(pre, @selector(commit));
-            used_pre = true;
-        } else if (writer) {
-            // Already enqueued, so nothing can go before it: wait a moment on the CPU instead.
-            os_unfair_lock_unlock(&g_vid_sync_lock);
-            uint64_t deadline = now_ns() + VID_ENQUEUED_WAIT_NS;
-            while (g_vid_event.signaledValue < wait_val && now_ns() < deadline) usleep(100);
-            os_unfair_lock_lock(&g_vid_sync_lock);
+    bool lock_held = true;
+    @try {
+        wait_val = g_vid_seq;
+        if (wait_val > 0) {
+            if (pre) {
+                [pre encodeWaitForEvent:g_vid_event value:wait_val];
+                g_orig_cb_commit(pre, @selector(commit));
+                used_pre = true;
+            } else if (writer) {
+                // Already enqueued, so nothing can go before it: wait a moment on the CPU instead.
+                lock_held = false;
+                os_unfair_lock_unlock(&g_vid_sync_lock);
+                uint64_t deadline = now_ns() + VID_ENQUEUED_WAIT_NS;
+                while (g_vid_event.signaledValue < wait_val && now_ns() < deadline) usleep(100);
+                os_unfair_lock_lock(&g_vid_sync_lock);
+                lock_held = true;
+            }
         }
+        sig_val = ++g_vid_seq;
+        [cb encodeSignalEvent:g_vid_event value:sig_val];
+        g_orig_cb_commit(cb, _cmd);
+    } @finally {
+        if (lock_held) os_unfair_lock_unlock(&g_vid_sync_lock);
     }
-    uint64_t sig_val = ++g_vid_seq;
-    [cb encodeSignalEvent:g_vid_event value:sig_val];
-    g_orig_cb_commit(cb, _cmd);
-    os_unfair_lock_unlock(&g_vid_sync_lock);
 
     if (writer) {
         uint32_t wc = atomic_fetch_add(&g_sync_writer_commits, 1) + 1;
@@ -579,9 +586,12 @@ static void swizzled_cb_commit(id self, SEL _cmd) {
     g_orig_cb_commit(self, _cmd);
 }
 
+static _Thread_local int g_q4_commit_depth = 0;
+
 // Starts an ordered commit on the Metal 4 queue `q4`: with the lock held, the queue is told to
-// wait for the value before. False, with nothing done, when the sync is off.
+// wait for the value before. False, with nothing done, when the sync is off or re-entered.
 static bool q4_order_begin(id q4, uint64_t *wait_val) {
+    if (g_q4_commit_depth > 0) return false;
     if (!g_video_sync_enabled || !g_vid_event || !vid_sync_window_open()) return false;
     os_unfair_lock_lock(&g_vid_sync_lock);
     *wait_val = g_vid_seq;
@@ -590,31 +600,50 @@ static bool q4_order_begin(id q4, uint64_t *wait_val) {
 }
 
 // Ends it, after the commit: the queue signals its own value, and the lock is released.
-static void q4_order_end(id q4, const char *kind, NSUInteger count, uint64_t wait_val) {
-    uint64_t sig_val = ++g_vid_seq;
-    ((q4_event_fn)objc_msgSend)(q4, g_sel_q4_signal, g_vid_event, sig_val);
+static void q4_order_end(id q4, const char *kind, NSUInteger count, uint64_t wait_val, bool committed) {
+    uint64_t sig_val = 0;
+    if (committed) {
+        sig_val = ++g_vid_seq;
+        ((q4_event_fn)objc_msgSend)(q4, g_sel_q4_signal, g_vid_event, sig_val);
+    }
     os_unfair_lock_unlock(&g_vid_sync_lock);
 
-    uint32_t rc = atomic_fetch_add(&g_sync_reader_commits, 1) + 1;
-    if (rc <= 3) {
-        d3dm_log("VID_SYNC reader(%s) #%u: q4=%p count=%lu wait=%llu sig=%llu",
-                 kind, rc, (void *)q4, (unsigned long)count,
-                 (unsigned long long)wait_val, (unsigned long long)sig_val);
+    if (committed) {
+        uint32_t rc = atomic_fetch_add(&g_sync_reader_commits, 1) + 1;
+        if (rc <= 3) {
+            d3dm_log("VID_SYNC reader(%s) #%u: q4=%p count=%lu wait=%llu sig=%llu",
+                     kind, rc, (void *)q4, (unsigned long)count,
+                     (unsigned long long)wait_val, (unsigned long long)sig_val);
+        }
     }
 }
 
 static void swizzled_q4_commit_opts(id self, SEL _cmd, id *cbs, NSUInteger count, id opts) {
     uint64_t wait_val = 0;
     bool ordered = q4_order_begin(self, &wait_val);
-    g_orig_q4_commit_opts(self, _cmd, cbs, count, opts);
-    if (ordered) q4_order_end(self, "mtl4-opts", count, wait_val);
+    bool committed = false;
+    g_q4_commit_depth++;
+    @try {
+        g_orig_q4_commit_opts(self, _cmd, cbs, count, opts);
+        committed = true;
+    } @finally {
+        g_q4_commit_depth--;
+        if (ordered) q4_order_end(self, "mtl4-opts", count, wait_val, committed);
+    }
 }
 
 static void swizzled_q4_commit(id self, SEL _cmd, id *cbs, NSUInteger count) {
     uint64_t wait_val = 0;
     bool ordered = q4_order_begin(self, &wait_val);
-    g_orig_q4_commit(self, _cmd, cbs, count);
-    if (ordered) q4_order_end(self, "mtl4", count, wait_val);
+    bool committed = false;
+    g_q4_commit_depth++;
+    @try {
+        g_orig_q4_commit(self, _cmd, cbs, count);
+        committed = true;
+    } @finally {
+        g_q4_commit_depth--;
+        if (ordered) q4_order_end(self, "mtl4", count, wait_val, committed);
+    }
 }
 
 // Releases a wait nobody is going to end, and notes when the sync goes idle.

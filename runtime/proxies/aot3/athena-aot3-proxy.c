@@ -149,10 +149,11 @@ static void logf_(const char *fmt, ...)
     va_end(args);
     if (length < 0) return;
 
-    length = _snprintf(line, sizeof(line) - 2, "[%6lu.%03lu][t=%04lx] %s\r\n",
-                       (unsigned long)(elapsed_ms / 1000), (unsigned long)(elapsed_ms % 1000),
-                       (unsigned long)GetCurrentThreadId(), message);
+    length = snprintf(line, sizeof(line), "[%6lu.%03lu][t=%04lx] %s\r\n",
+                      (unsigned long)(elapsed_ms / 1000), (unsigned long)(elapsed_ms % 1000),
+                      (unsigned long)GetCurrentThreadId(), message);
     if (length < 0) return;
+    if ((size_t)length >= sizeof(line)) length = (int)(sizeof(line) - 1);
 
     EnterCriticalSection(&g_log_cs);
     file = CreateFileA(ATHENA_AOT3_LOGFILE, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -178,19 +179,26 @@ static int log_is_due(LONG occurrence, LONG first, LONG every)
  * slots below count on from it. */
 #define UNKNOWN_QUERY_INTERFACE 0
 
+static CRITICAL_SECTION g_patch_cs;
+
 /* Points one vtable slot at a replacement, once; the original goes to *original. */
 static int patch_slot(void *obj, int slot, void *replacement, void **original)
 {
     if (!obj) return 0;
     void **vtbl = *(void ***)obj;
     if (!vtbl) return 0;
-    if (vtbl[slot] == replacement) return 1;
-    if (*original && *original != vtbl[slot]) return 0; /* another class; leave it */
+    EnterCriticalSection(&g_patch_cs);
+    if (vtbl[slot] == replacement) { LeaveCriticalSection(&g_patch_cs); return 1; }
+    if (*original && *original != vtbl[slot]) { LeaveCriticalSection(&g_patch_cs); return 0; }
     DWORD old_protect = 0;
-    if (!VirtualProtect(&vtbl[slot], sizeof(void *), PAGE_READWRITE, &old_protect)) return 0;
+    if (!VirtualProtect(&vtbl[slot], sizeof(void *), PAGE_READWRITE, &old_protect)) {
+        LeaveCriticalSection(&g_patch_cs);
+        return 0;
+    }
     if (!*original) *original = vtbl[slot];
     vtbl[slot] = replacement;
     VirtualProtect(&vtbl[slot], sizeof(void *), old_protect, &old_protect);
+    LeaveCriticalSection(&g_patch_cs);
     return 1;
 }
 
@@ -212,8 +220,8 @@ static void *hook_iat_in_module(HMODULE module, const char *dll, const char *fun
          import->Name; ++import)
     {
         if (lstrcmpiA(base + import->Name, dll) != 0) continue;
-        IMAGE_THUNK_DATA *orig = (IMAGE_THUNK_DATA *)(base +
-            (import->OriginalFirstThunk ? import->OriginalFirstThunk : import->FirstThunk));
+        if (!import->OriginalFirstThunk) continue;
+        IMAGE_THUNK_DATA *orig = (IMAGE_THUNK_DATA *)(base + import->OriginalFirstThunk);
         IMAGE_THUNK_DATA *iat = (IMAGE_THUNK_DATA *)(base + import->FirstThunk);
         for (; orig->u1.AddressOfData; ++orig, ++iat) {
             if (IMAGE_SNAP_BY_ORDINAL(orig->u1.Ordinal)) continue;
@@ -331,10 +339,11 @@ static PFN_SetCursorPos real_SetCursorPos;
 /* What the last ClipCursor call that reached USER32 asked for. */
 enum { LAST_CLIP_UNKNOWN, LAST_CLIP_RELEASED, LAST_CLIP_RECT };
 
-static volatile LONG g_cursor_msg_streak = 0;
+static _Thread_local LONG g_cursor_msg_streak = 0;
 static volatile LONG g_storm_breaks = 0;
 static volatile LONG g_clip_suppressed = 0;
 static volatile LONG g_setpos_skipped = 0;
+static CRITICAL_SECTION g_clip_cs;
 static int   g_last_clip = LAST_CLIP_UNKNOWN;
 static RECT  g_last_clip_rect;
 static DWORD g_last_clip_tick = 0;
@@ -343,10 +352,13 @@ static BOOL WINAPI hook_ClipCursor(const RECT *rect)
 {
     if (g_cursor_fix) {
         DWORD now = GetTickCount();
+        EnterCriticalSection(&g_clip_cs);
         int repeats_last = rect
             ? (g_last_clip == LAST_CLIP_RECT && memcmp(rect, &g_last_clip_rect, sizeof(RECT)) == 0)
             : (g_last_clip == LAST_CLIP_RELEASED);
-        if (repeats_last && (now - g_last_clip_tick) < CLIP_REPEAT_WINDOW_MS) {
+        int suppress = repeats_last && (now - g_last_clip_tick) < CLIP_REPEAT_WINDOW_MS;
+        LeaveCriticalSection(&g_clip_cs);
+        if (suppress) {
             LONG suppressed = InterlockedIncrement(&g_clip_suppressed);
             if (log_is_due(suppressed, 3, 10000)) {
                 logf_("CURSOR suppressed duplicate ClipCursor #%ld (rect=%s)",
@@ -354,9 +366,15 @@ static BOOL WINAPI hook_ClipCursor(const RECT *rect)
             }
             return TRUE;
         }
-        g_last_clip_tick = now;
-        if (rect) { g_last_clip = LAST_CLIP_RECT; g_last_clip_rect = *rect; }
-        else      { g_last_clip = LAST_CLIP_RELEASED; }
+        BOOL ok = real_ClipCursor(rect);
+        if (ok) {
+            EnterCriticalSection(&g_clip_cs);
+            g_last_clip_tick = now;
+            if (rect) { g_last_clip = LAST_CLIP_RECT; g_last_clip_rect = *rect; }
+            else      { g_last_clip = LAST_CLIP_RELEASED; }
+            LeaveCriticalSection(&g_clip_cs);
+        }
+        return ok;
     }
     return real_ClipCursor(rect);
 }
@@ -387,7 +405,7 @@ static BOOL WINAPI hook_PeekMessageA(LPMSG msg, HWND hwnd, UINT filter_min, UINT
     if (!g_cursor_fix) return found;
 
     if (!found) {
-        InterlockedExchange(&g_cursor_msg_streak, 0);
+        g_cursor_msg_streak = 0;
         return FALSE;
     }
 
@@ -396,7 +414,7 @@ static BOOL WINAPI hook_PeekMessageA(LPMSG msg, HWND hwnd, UINT filter_min, UINT
                          message == WM_NCMOUSEMOVE);
     if (!is_cursor_msg) {
         /* Never drop non-cursor messages (WM_SIZE, WM_WINDOWPOSCHANGED, input, etc.). */
-        InterlockedExchange(&g_cursor_msg_streak, 0);
+        g_cursor_msg_streak = 0;
         return TRUE;
     }
 
@@ -404,14 +422,14 @@ static BOOL WINAPI hook_PeekMessageA(LPMSG msg, HWND hwnd, UINT filter_min, UINT
         return TRUE;
     }
 
-    LONG streak = InterlockedIncrement(&g_cursor_msg_streak);
+    LONG streak = ++g_cursor_msg_streak;
     if (streak > CURSOR_MSG_STREAK_LIMIT) {
         LONG breaks = InterlockedIncrement(&g_storm_breaks);
         if (log_is_due(breaks, 5, 500)) {
             logf_("CURSOR broke PeekMessageA storm #%ld (streak=%ld msg=0x%04x)",
                   (long)breaks, (long)streak, message);
         }
-        InterlockedExchange(&g_cursor_msg_streak, 0);
+        g_cursor_msg_streak = 0;
         return FALSE;
     }
     return TRUE;
@@ -620,13 +638,47 @@ static HRESULT STDMETHODCALLTYPE hook_EnumAdapterByGpuPreference(
     return hr;
 }
 
+static const GUID IID_IDXGIFactory_ =
+    {0x7B7166EC, 0x21C7, 0x44AE, {0xB2, 0x1A, 0xC9, 0xAE, 0x32, 0x1A, 0xE3, 0x69}};
+static const GUID IID_IDXGIFactory1_ =
+    {0x770AAE78, 0xF26F, 0x4DBA, {0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87}};
+static const GUID IID_IDXGIFactory2_ =
+    {0x50C83A1C, 0xE072, 0x4C48, {0x87, 0xB0, 0x36, 0x30, 0xFA, 0x36, 0xA6, 0xD0}};
+static const GUID IID_IDXGIFactory3_ =
+    {0x25483823, 0xCD46, 0x4C7D, {0x86, 0xCA, 0x47, 0xAA, 0x95, 0xB8, 0x37, 0xBD}};
+static const GUID IID_IDXGIFactory4_ =
+    {0x1BC6EA02, 0xEF36, 0x464F, {0xBF, 0x0C, 0x21, 0xCA, 0x39, 0xE5, 0x16, 0x8A}};
+static const GUID IID_IDXGIFactory5_ =
+    {0x7632E1F5, 0xEE65, 0x4DCA, {0x87, 0xFD, 0x84, 0xCD, 0x75, 0xF8, 0x83, 0x8D}};
+static const GUID IID_IDXGIFactory7_ =
+    {0xA4966EED, 0x76DB, 0x44DA, {0x84, 0xC1, 0xEE, 0x9A, 0x7A, 0xFB, 0x20, 0xA8}};
+
+static int is_dxgi_factory_iid(REFIID riid)
+{
+    if (!riid) return 0;
+    return memcmp(riid, &IID_IDXGIFactory_, sizeof(GUID)) == 0
+        || memcmp(riid, &IID_IDXGIFactory1_, sizeof(GUID)) == 0
+        || memcmp(riid, &IID_IDXGIFactory2_, sizeof(GUID)) == 0
+        || memcmp(riid, &IID_IDXGIFactory3_, sizeof(GUID)) == 0
+        || memcmp(riid, &IID_IDXGIFactory4_, sizeof(GUID)) == 0
+        || memcmp(riid, &IID_IDXGIFactory5_, sizeof(GUID)) == 0
+        || memcmp(riid, &IID_IDXGIFactory6_, sizeof(GUID)) == 0
+        || memcmp(riid, &IID_IDXGIFactory7_, sizeof(GUID)) == 0;
+}
+
 static HRESULT STDMETHODCALLTYPE hook_FactoryQueryInterface(IUnknown *self, REFIID riid, void **out)
 {
     HRESULT hr = real_FactoryQueryInterface(self, riid, out);
-    if (SUCCEEDED(hr) && out && *out && *out != (void *)self) {
+    if (SUCCEEDED(hr) && out && *out && *out != (void *)self && is_dxgi_factory_iid(riid)) {
         wrap_factory(*out);
     }
     return hr;
+}
+
+static void patch_factory1(void *factory1)
+{
+    patch_slot(factory1, FACTORY1_ENUM_ADAPTERS1,
+               (void *)hook_EnumAdapters1, (void **)&real_EnumAdapters1);
 }
 
 static void patch_factory6(void *factory6)
@@ -643,8 +695,7 @@ static void wrap_factory(void *factory)
                (void *)hook_FactoryQueryInterface, (void **)&real_FactoryQueryInterface);
     patch_slot(factory, FACTORY_ENUM_ADAPTERS,
                (void *)hook_EnumAdapters, (void **)&real_EnumAdapters);
-    patch_slot(factory, FACTORY1_ENUM_ADAPTERS1,
-               (void *)hook_EnumAdapters1, (void **)&real_EnumAdapters1);
+    patch_interface(factory, real_FactoryQueryInterface, &IID_IDXGIFactory1_, patch_factory1);
     patch_interface(factory, real_FactoryQueryInterface, &IID_IDXGIFactory6_, patch_factory6);
 }
 
@@ -1208,17 +1259,17 @@ static void wrap_d3d12_device_for_copy_queue(void *device)
 static void install_audio_hooks(HMODULE exe)
 {
     HMODULE ole32 = GetModuleHandleA("ole32.dll");
-    if (!ole32) ole32 = LoadLibraryA("ole32.dll");
     if (ole32) {
         real_CoCreateInstance =
             (PFN_CoCreateInstance)(void *)GetProcAddress(ole32, "CoCreateInstance");
     }
-    if (!real_CoCreateInstance) return;
-
     void *exe_import = hook_iat_in_module(
         exe, "ole32.dll", "CoCreateInstance", (void *)hook_CoCreateInstance);
+    if (!real_CoCreateInstance && exe_import) {
+        real_CoCreateInstance = (PFN_CoCreateInstance)exe_import;
+    }
     HMODULE xaudio = GetModuleHandleA("XAudio2_9.dll");
-    void *xaudio_import = xaudio
+    void *xaudio_import = (xaudio && real_CoCreateInstance)
         ? hook_iat_in_module(xaudio, "ole32.dll", "CoCreateInstance", (void *)hook_CoCreateInstance)
         : NULL;
     logf_("IAT AUDIO: exe=%d XAudio2_9=%d", exe_import != NULL, xaudio_import != NULL);
@@ -1301,6 +1352,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, void *reserved)
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(inst);
         InitializeCriticalSection(&g_log_cs);
+        InitializeCriticalSection(&g_patch_cs);
+        InitializeCriticalSection(&g_clip_cs);
         g_start_tick = GetTickCount();
 
         g_log_enabled    = env_flag("ATHENA_AOT3_LOG", 0);

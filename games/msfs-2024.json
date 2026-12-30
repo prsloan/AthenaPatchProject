@@ -41,7 +41,7 @@
     "runnerVariants": [
       {
         "runnerPattern": "crossover-27.0.0.41303-fex",
-        "label": "CrossOver Preview 41303 (FEX)",
+        "label": "CrossOver Preview 41303 (ARM64)",
         "payloads": [
           {
             "source": "msfs2024/ntdll.dll",
@@ -167,7 +167,7 @@
       },
       {
         "runnerPattern": "crossover-27.0.0.41428-fex",
-        "label": "CrossOver Preview 41428 (FEX)",
+        "label": "CrossOver Preview 41428 (ARM64)",
         "payloadArchive": "msfs2024-fex-41428-stack.tar.gz",
         "payloads": [
           {
@@ -396,7 +396,7 @@
     }
   ],
   "tips": [
-    "First-time setup: select NotProton CrossOver Preview 41428 or 41303 (labeled 'CrossOver 2026 12 11 - ARM64' in NotProton 1.3.2+) in Steam and launch MSFS 2024 once so NotProton creates its per-game runner clone and Wine prefix, then quit and click Apply Latest Patch.",
+    "First-time setup: select a supported NotProton CrossOver Preview ARM64 runner (41428 or 41303, labeled 'CrossOver ... - ARM64' in NotProton 1.3.2+) in Steam and launch MSFS 2024 once so NotProton creates its per-game runner clone and Wine prefix, then quit and click Apply Latest Patch.",
     "Athena Patch automatically loads the runtime flags from 2537590.env (via athena-2537590.conf + athena-engine.dylib) — only WINEMSYNC=1 NOTPROTON_ENV_WINEDEBUG=-all NOTPROTON_ENV_JSC_useJIT=false NOTPROTON_ATHENA_2537590=1 %command% is needed in Steam Launch Options.",
     "D3DMetal 4 + MetalFX 4 (CrossOver Preview 41428+): switch the Graphics Backend in the Runner Stack card to unlock NVIDIA DLSS (mapped to MetalFX 4 Temporal) and DLSS Frame Generation (MetalFX Frame Interpolation). In a 787-10 at KLAX on M5 Pro, DLSS Quality + Frame Gen reaches 56-64 fps (and DLAA + Frame Gen reaches 49-64 fps with sharper glass-cockpit digits) vs. 29-39 fps on native TAA, with lower VRAM usage.",
     "Known Issue — Live Frame Generation Toggle: enabling NVIDIA DLSS Frame Generation (DLSSG) live mid-session can crash on Start Flight (SEH 0xC0000005). Toggle Frame Generation before launching using the Graphics Preset Helper below, or save it in Settings, quit MSFS 2024, and relaunch cold. Switching DLSS Quality / Balanced / DLAA live does not crash.",

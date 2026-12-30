@@ -107,9 +107,10 @@ static inline void athena_encode_frame_from_float(
             int32_t v = (int32_t)lrintf(s * 8388607.0f);
             if (v > 8388607) v = 8388607;
             if (v < -8388608) v = -8388608;
-            dst[c * 3 + 0] = (uint8_t)(v & 0xFF);
-            dst[c * 3 + 1] = (uint8_t)((v >> 8) & 0xFF);
-            dst[c * 3 + 2] = (uint8_t)((v >> 16) & 0xFF);
+            uint32_t u = (uint32_t)v;
+            dst[c * 3 + 0] = (uint8_t)(u & 0xFFu);
+            dst[c * 3 + 1] = (uint8_t)((u >> 8) & 0xFFu);
+            dst[c * 3 + 2] = (uint8_t)((u >> 16) & 0xFFu);
         }
         break;
     case ATHENA_FMT_PCM32: {
@@ -166,19 +167,42 @@ static inline void athena_resampler_free(AthenaResamplerCore *core) {
     athena_resampler_reset(core);
 }
 
+#define ATHENA_RESAMPLER_MAX_FRAMES   (4u * 1024u * 1024u)
+#define ATHENA_RESAMPLER_MAX_CHANNELS 16u
+
+static inline uint16_t athena_sample_byte_width(AthenaSampleFormat fmt) {
+    switch (fmt) {
+    case ATHENA_FMT_PCM16:   return 2;
+    case ATHENA_FMT_PCM24:   return 3;
+    case ATHENA_FMT_PCM32:   return 4;
+    case ATHENA_FMT_FLOAT32: return 4;
+    default:                 return 0;
+    }
+}
+
 static inline int athena_resampler_ensure_capacity(AthenaResamplerCore *core, size_t neededFrames) {
+    if (neededFrames > ATHENA_RESAMPLER_MAX_FRAMES) {
+        return 0;
+    }
     if (neededFrames <= core->inFrameCapacity) {
         return 1;
     }
-    size_t newCap = core->inFrameCapacity ? core->inFrameCapacity * 2 : 8192;
+    size_t newCap = core->inFrameCapacity ? core->inFrameCapacity : 8192;
     while (newCap < neededFrames) {
+        if (newCap >= ATHENA_RESAMPLER_MAX_FRAMES / 2) {
+            newCap = ATHENA_RESAMPLER_MAX_FRAMES;
+            break;
+        }
         newCap *= 2;
     }
-    if (newCap > 4 * 1024 * 1024) {
+    if (newCap > ATHENA_RESAMPLER_MAX_FRAMES) {
         return 0;
     }
     uint16_t ch = core->inFmt.channels ? core->inFmt.channels : 2;
-    float *grown = (float *)realloc(core->inFrames, newCap * ch * sizeof(float));
+    if (ch > ATHENA_RESAMPLER_MAX_CHANNELS) {
+        return 0;
+    }
+    float *grown = (float *)realloc(core->inFrames, newCap * (size_t)ch * sizeof(float));
     if (!grown) {
         return 0;
     }
@@ -190,12 +214,20 @@ static inline int athena_resampler_ensure_capacity(AthenaResamplerCore *core, si
 static inline int athena_resampler_push_input(
     AthenaResamplerCore *core, const uint8_t *srcData, size_t srcLen
 ) {
-    if (core->inFmt.blockAlign == 0) return 0;
+    uint16_t inCh = core->inFmt.channels;
+    uint16_t bps = athena_sample_byte_width(core->inFmt.sampleFmt);
+    if (inCh == 0 || inCh > ATHENA_RESAMPLER_MAX_CHANNELS || bps == 0 ||
+        core->inFmt.blockAlign < (uint16_t)(inCh * bps)) {
+        return 0;
+    }
     size_t frames = srcLen / core->inFmt.blockAlign;
     core->lastInputFrames = frames;
     if (frames == 0 || !srcData) return 1;
+    if (core->inFrameCount > ATHENA_RESAMPLER_MAX_FRAMES ||
+        frames > ATHENA_RESAMPLER_MAX_FRAMES - core->inFrameCount) {
+        return 0;
+    }
     if (!athena_resampler_ensure_capacity(core, core->inFrameCount + frames)) return 0;
-    uint16_t inCh = core->inFmt.channels;
     float *dst = core->inFrames + (core->inFrameCount * inCh);
     athena_decode_samples_to_float(srcData, frames * inCh, core->inFmt.sampleFmt, dst);
     core->inFrameCount += frames;
@@ -214,7 +246,10 @@ static inline size_t athena_resampler_pull_output(
     uint16_t inCh = core->inFmt.channels;
     uint16_t outCh = core->outFmt.channels;
     uint16_t outAlign = core->outFmt.blockAlign;
-    if (!dstData || outAlign == 0 || inCh == 0 || outCh == 0 ||
+    uint16_t outBps = athena_sample_byte_width(core->outFmt.sampleFmt);
+    if (!dstData || outBps == 0 || inCh == 0 || outCh == 0 ||
+        inCh > ATHENA_RESAMPLER_MAX_CHANNELS || outCh > ATHENA_RESAMPLER_MAX_CHANNELS ||
+        outAlign < (uint16_t)(outCh * outBps) ||
         core->inFmt.sampleRate == 0 || core->outFmt.sampleRate == 0) {
         return 0;
     }
