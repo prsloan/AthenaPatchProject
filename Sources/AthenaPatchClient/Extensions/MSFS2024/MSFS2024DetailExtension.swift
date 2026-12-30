@@ -18,8 +18,8 @@ struct MSFS2024DetailExtension: GameDetailExtension {
         AnyView(
             MSFSFlightToolsBar(entry: entry, viewModel: viewModel)
                 // Initial load + gentle 3s liveness polling ONLY while app is active in the foreground;
-                // `didBecomeActiveNotification` immediately performs a full refresh on focus return.
-                .task(id: entry) { [viewModel] in
+                // keyed on `entry.id` so `.env` toggles don't re-scan disk or restart polling.
+                .task(id: entry.id) { [viewModel] in
                     await viewModel.reload(for: entry)
                     while !Task.isCancelled {
                         try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -29,7 +29,7 @@ struct MSFS2024DetailExtension: GameDetailExtension {
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    viewModel.refreshATCStatus(for: entry)
+                    viewModel.refreshATCStatusOnActivate(for: entry)
                 }
         )
     }

@@ -313,20 +313,12 @@ struct MSFSGraphicsPresetCard: View {
         isEnabled: Bool = true,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(isActive ? .black : .white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isActive ? AthenaTheme.gold : AthenaTheme.surfaceElevated)
-                )
-        }
-        .buttonStyle(.plain)
-        .opacity(isEnabled || isActive ? 1.0 : 0.45)
-        .disabled(viewModel.isBusy || !isEnabled)
+        AthenaChoicePillButton(
+            title: title,
+            isActive: isActive,
+            isDisabled: viewModel.isBusy || !isEnabled,
+            action: action
+        )
     }
 
     private func infoTag(label: String, value: String) -> some View {

@@ -80,10 +80,9 @@ struct MSFSATCPanelCard: View {
             }
         }
         .athenaCard()
-        .onChange(of: viewModel.addOnSectionRequest?.id) { _, _ in
+        .task(id: viewModel.addOnSectionRequest?.id) {
             guard let request = viewModel.addOnSectionRequest else { return }
             let target = request.section
-            let requestId = request.id
             withAnimation(.easeInOut(duration: 0.18)) {
                 switch target {
                 case .shared:
@@ -99,13 +98,10 @@ struct MSFSATCPanelCard: View {
                 }
                 highlightedSection = target
             }
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 1_400_000_000)
-                if viewModel.addOnSectionRequest?.id == requestId {
-                    withAnimation(.easeOut(duration: 0.35)) {
-                        highlightedSection = nil
-                    }
-                }
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.35)) {
+                highlightedSection = nil
             }
         }
     }

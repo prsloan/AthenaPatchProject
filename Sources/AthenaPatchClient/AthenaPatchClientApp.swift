@@ -174,6 +174,7 @@ private struct RootContentView: View {
                 case .game:
                     if let entry = viewModel.selectedEntry {
                         GameDetailView(entry: entry, viewModel: viewModel)
+                            .id(entry.id)
                     } else {
                         emptyDetailState
                     }
@@ -190,7 +191,10 @@ private struct RootContentView: View {
             Task { await viewModel.handleAppBecameActive() }
         }
         .sheet(isPresented: $viewModel.showingReportIssueSheet) {
-            ReportIssueSheet(viewModel: viewModel)
+            ReportIssueSheet(
+                viewModel: viewModel,
+                initialGameId: viewModel.reportIssueGameId
+            )
         }
         .alert(
             updateDialogTitle,

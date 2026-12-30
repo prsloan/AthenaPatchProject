@@ -29,7 +29,8 @@ struct GameDetailView: View {
         if case .missingTokens = snapshot.launchOptionsReport?.status {
             return false
         }
-        if !entry.manifest.allPayloads.isEmpty && !snapshot.payloads.isEmpty {
+        if !entry.manifest.allPayloads.isEmpty {
+            guard !snapshot.payloads.isEmpty else { return false }
             let allDeployed = snapshot.payloads.allSatisfy { item in
                 if case .deployed = item.deploymentState { return true }
                 return false

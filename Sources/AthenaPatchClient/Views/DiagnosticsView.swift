@@ -63,6 +63,7 @@ struct DiagnosticsView: View {
                         .font(.caption)
                 }
                 .buttonStyle(.bordered)
+                .disabled(viewModel.isBusy)
             }
 
             VStack(spacing: 8) {
@@ -301,7 +302,7 @@ struct DiagnosticsView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(report.updates.isEmpty ? AthenaTheme.emerald : AthenaTheme.amber)
                     }
-                    ForEach(report.updates, id: \.fileName) { item in
+                    ForEach(report.updates, id: \.stableRowId) { item in
                         let suffix = item.isLocalDevBuild ? copy(Copy.app.diagnostics.updates.localDevSuffix) : ""
                         let installedHash = item.installedSha256Prefix ?? copy(Copy.common.label.none)
                         Text("• \(item.targetTitle) (\(item.fileName)): \(installedHash) → \(item.latestSha256Prefix)\(suffix)")
@@ -380,4 +381,8 @@ struct DiagnosticsView: View {
         case .missing: return AthenaTheme.crimson
         }
     }
+}
+
+private extension AvailableUpdateItem {
+    var stableRowId: String { "\(targetId)/\(fileName)" }
 }

@@ -94,7 +94,7 @@ struct MSFSRunnerAndDevModeCard: View {
             }
 
             if inspection.runnerCloneExists && !inspection.isRunnerSupported {
-                let active = inspection.activeRunnerName ?? "unknown"
+                let active = inspection.activeRunnerName ?? copy(Copy.common.label.unknown)
                 let supported = (entry.manifest.runnerStack?.runnerVariants ?? []).map(\.label).joined(separator: ", ")
                 WarningBanner(
                     text: copy(Copy.msfs2024.runnerDiagnostics.warning.unsupportedRunner(
@@ -139,7 +139,7 @@ struct MSFSRunnerAndDevModeCard: View {
                 if d3dMetalUnsupportedByRunner {
                     WarningBanner(
                         text: copy(Copy.msfs2024.runnerDiagnostics.backend.warningUnsupportedRunner(
-                            active: inspection.activeRunnerName ?? "unknown"
+                            active: inspection.activeRunnerName ?? copy(Copy.common.label.unknown)
                         ))
                     )
                 }
@@ -213,22 +213,9 @@ struct MSFSRunnerAndDevModeCard: View {
         isActive: Bool,
         disabled: Bool
     ) -> some View {
-        Button {
+        AthenaChoicePillButton(title: title, isActive: isActive, isDisabled: disabled) {
             Task { await viewModel.applyGraphicsBackend(backend, for: entry) }
-        } label: {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(isActive ? .black : .white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isActive ? AthenaTheme.gold : AthenaTheme.surfaceElevated)
-                )
         }
-        .buttonStyle(.plain)
-        .opacity(disabled && !isActive ? 0.45 : 1.0)
-        .disabled(disabled)
     }
 
     private func devToggle(

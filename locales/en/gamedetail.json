@@ -71,6 +71,7 @@
   "gamedetail.profile.copyEnv": "Copy .env",
   "gamedetail.profile.copyEnvHelp": "Copy active .env settings to paste into a GitHub issue or troubleshooting report",
   "gamedetail.profile.copyEnvClipboardLabel": ".env profile",
+  "gamedetail.profile.copyEnvHeader": "Athena Patch .env for {title} (AppID {appId}) on {chip} (macOS {macOS}, {memoryGB} GB)",
   "gamedetail.profile.revealEnv": "Reveal .env",
   "gamedetail.profile.toggleMetalHUD": "Metal Performance HUD",
   "gamedetail.profile.toggleDisableDXR": "Disable Ray Tracing (DXR Off)",

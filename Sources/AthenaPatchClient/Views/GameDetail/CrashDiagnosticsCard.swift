@@ -17,17 +17,22 @@ struct CrashDiagnosticsCard: View {
         let files = viewModel.detailSnapshot(for: entry).diagnosticFiles
 
         VStack(alignment: .leading, spacing: 10) {
+            Label(copy(Copy.gamedetail.crash.title(engineName: engineName)), systemImage: "waveform.path.ecg")
+                .font(.headline)
+                .foregroundStyle(AthenaTheme.violet)
+
+            Text(copy(Copy.gamedetail.crash.subtitle(title: entry.manifest.title, engineName: engineName)))
+                .font(.caption)
+                .foregroundStyle(AthenaTheme.muted)
+
             HStack(spacing: 8) {
-                Label(copy(Copy.gamedetail.crash.title(engineName: engineName)), systemImage: "waveform.path.ecg")
-                    .font(.headline)
-                    .foregroundStyle(AthenaTheme.violet)
-                Spacer()
                 if entry.manifest.crashReportSubpath != nil {
                     Button(copy(Copy.gamedetail.crash.scanLatest)) {
                         Task { await viewModel.scanLatestCrash(for: entry) }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(AthenaTheme.violet)
+                    .disabled(viewModel.isInspectingDiagnostics)
                 }
                 if let ext = detailExtension, let actions = ext.diagnosticActions(for: entry) {
                     actions
@@ -37,11 +42,9 @@ struct CrashDiagnosticsCard: View {
                     Task { await viewModel.pickAndInspectCrashLog(for: entry) }
                 }
                 .buttonStyle(.bordered)
+                .disabled(viewModel.isInspectingDiagnostics)
+                Spacer(minLength: 0)
             }
-
-            Text(copy(Copy.gamedetail.crash.subtitle(title: entry.manifest.title, engineName: engineName)))
-                .font(.caption)
-                .foregroundStyle(AthenaTheme.muted)
 
             if let result = currentResult {
                 VStack(alignment: .leading, spacing: 8) {

@@ -143,6 +143,9 @@ extension Copy {
             public static let copyEnv = CopyText(key: "gamedetail.profile.copyEnv", english: "Copy .env")
             public static let copyEnvHelp = CopyText(key: "gamedetail.profile.copyEnvHelp", english: "Copy active .env settings to paste into a GitHub issue or troubleshooting report")
             public static let copyEnvClipboardLabel = CopyText(key: "gamedetail.profile.copyEnvClipboardLabel", english: ".env profile")
+            public static func copyEnvHeader(title: String, appId: String, chip: String, macOS: String, memoryGB: String) -> CopyText {
+                CopyText(key: "gamedetail.profile.copyEnvHeader", english: "Athena Patch .env for {title} (AppID {appId}) on {chip} (macOS {macOS}, {memoryGB} GB)", args: ["title": title, "appId": appId, "chip": chip, "macOS": macOS, "memoryGB": memoryGB])
+            }
             public static let revealEnv = CopyText(key: "gamedetail.profile.revealEnv", english: "Reveal .env")
             public static let toggleMetalHUD = CopyText(key: "gamedetail.profile.toggleMetalHUD", english: "Metal Performance HUD")
             public static let toggleDisableDXR = CopyText(key: "gamedetail.profile.toggleDisableDXR", english: "Disable Ray Tracing (DXR Off)")

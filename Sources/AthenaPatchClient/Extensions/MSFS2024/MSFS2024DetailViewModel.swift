@@ -46,11 +46,16 @@ final class MSFS2024DetailViewModel {
     /// state, so the rest of the app stays usable during a download of several gigabytes.
     private(set) var isInstallingFSLTL = false
     @ObservationIgnored private var fsltlInstallTask: Task<Void, Never>?
+    private(set) var isLaunchingVPilot = false
+    private(set) var isLaunchingBeyondATC = false
     var beyondATCProgress: String? = nil
     /// Live state of the in-process MSFS 2024 Telemetry & EFB Bridge (Navigraph Simlink + UDP).
     private(set) var telemetryState = TelemetryBridgeState()
     @ObservationIgnored private var telemetryTask: Task<Void, Never>?
+    @ObservationIgnored private var telemetryRunToken: UUID?
     @ObservationIgnored private var pendingScrollTask: Task<Void, Never>?
+    @ObservationIgnored private var reloadTask: Task<Void, Never>?
+    @ObservationIgnored private var lastActivateRefreshAt: Date?
 
     @ObservationIgnored private weak var host: (any GameExtensionHost)?
     @ObservationIgnored private let service: MSFS2024Service
@@ -59,6 +64,13 @@ final class MSFS2024DetailViewModel {
         self.host = host
         self.service = service
         Self.migrateLegacyVATSIMDefaults(into: service)
+    }
+
+    deinit {
+        fsltlInstallTask?.cancel()
+        telemetryTask?.cancel()
+        pendingScrollTask?.cancel()
+        reloadTask?.cancel()
     }
 
     var isBusy: Bool { host?.isBusy ?? false }
@@ -228,7 +240,9 @@ final class MSFS2024DetailViewModel {
             let aaSummary = savedAA.uppercased() == "DLSS"
                 ? (state.dlssMode.map { "DLSS \($0)" } ?? "DLSS")
                 : savedAA
-            let fgSummary = state.isDLSSFrameGenEnabled ? "Frame Gen ON" : "Frame Gen OFF"
+            let fgSummary = text(state.isDLSSFrameGenEnabled
+                ? Copy.msfs2024.status.graphics.frameGenOn
+                : Copy.msfs2024.status.graphics.frameGenOff)
             return text(Copy.msfs2024.status.graphics.upscalingApplied(summary: "\(aaSummary) · \(fgSummary)"))
         }
     }
@@ -256,9 +270,13 @@ final class MSFS2024DetailViewModel {
                 service.simBriefExportPaths(for: entry)
             )
         }
+        guard !Task.isCancelled else { return }
         if atcStatus != latestATC { atcStatus = latestATC }
-        if !telemetryState.isRunning || telemetryState.simlinkAppInstalled != latestATC.telemetry.simlinkAppInstalled {
+        if !telemetryState.isRunning {
             telemetryState = latestATC.telemetry
+        } else {
+            telemetryState.simlinkAppInstalled = latestATC.telemetry.simlinkAppInstalled
+            telemetryState.config = latestATC.telemetry.config
         }
         if runnerStack != latestRunnerStack { runnerStack = latestRunnerStack }
         if simBriefPaths != latestSimBrief { simBriefPaths = latestSimBrief }
@@ -289,9 +307,22 @@ final class MSFS2024DetailViewModel {
         host?.setStatus(text(Copy.msfs2024.status.telemetry.yieldedToDaemon))
     }
 
-    /// Fire-and-forget `reload`, for button actions and for use after an operation completes.
+    /// Coalesced fire-and-forget `reload`, for button actions and post-operation refreshes.
     func refreshATCStatus(for entry: LibraryEntry) {
-        Task { await reload(for: entry) }
+        reloadTask?.cancel()
+        reloadTask = Task { [weak self] in
+            await self?.reload(for: entry)
+        }
+    }
+
+    /// Throttled focus-return refresh so rapid Cmd-Tabbing doesn't stack disk scans.
+    func refreshATCStatusOnActivate(for entry: LibraryEntry) {
+        let now = Date()
+        if let last = lastActivateRefreshAt, now.timeIntervalSince(last) < 5 {
+            return
+        }
+        lastActivateRefreshAt = now
+        refreshATCStatus(for: entry)
     }
 
     func setSimConnect(enabled: Bool, allowLAN: Bool, for entry: LibraryEntry) async {
@@ -349,7 +380,9 @@ final class MSFS2024DetailViewModel {
     }
 
     func launchVPilot(for entry: LibraryEntry) async {
-        guard let host else { return }
+        guard let host, !isLaunchingVPilot else { return }
+        isLaunchingVPilot = true
+        defer { isLaunchingVPilot = false }
         do {
             try await runOffMain { [service] in try service.launchVPilot(for: entry) }
             host.setStatus(text(Copy.msfs2024.status.vPilot.launched))
@@ -467,7 +500,9 @@ final class MSFS2024DetailViewModel {
     }
 
     func launchBeyondATC(for entry: LibraryEntry) async {
-        guard let host else { return }
+        guard let host, !isLaunchingBeyondATC else { return }
+        isLaunchingBeyondATC = true
+        defer { isLaunchingBeyondATC = false }
         do {
             try await runOffMain { [service] in try service.launchBeyondATC(for: entry) }
             host.setStatus(text(Copy.msfs2024.status.beyondATC.launched))
@@ -492,41 +527,54 @@ final class MSFS2024DetailViewModel {
     func startTelemetryBridge(for entry: LibraryEntry) {
         guard !telemetryState.isRunning, !telemetryDaemonStatus.isEnabled else { return }
         host?.setError(nil)
+        let runToken = UUID()
+        telemetryRunToken = runToken
         telemetryTask = Task { [weak self, service] in
             do {
                 try await service.runTelemetryBridge(for: entry) { [weak self] snapshot in
                     Task { @MainActor in
-                        self?.telemetryState = snapshot
+                        guard let self, self.telemetryRunToken == runToken else { return }
+                        self.telemetryState = snapshot
                     }
                 }
             } catch is CancellationError {
                 // Clean user stop.
             } catch {
-                self?.host?.setError(error.localizedDescription)
+                if self?.telemetryRunToken == runToken {
+                    self?.host?.setError(error.localizedDescription)
+                }
             }
-            self?.telemetryTask = nil
-            self?.telemetryState = service.telemetryBridge.inspect()
+            let finalState = await runOffMain { service.telemetryBridge.inspect() }
+            guard let self, self.telemetryRunToken == runToken else { return }
+            self.telemetryTask = nil
+            self.telemetryRunToken = nil
+            self.telemetryState = finalState
         }
         host?.setStatus(text(Copy.msfs2024.status.telemetry.started))
     }
 
     func stopTelemetryBridge() {
         guard let task = telemetryTask else { return }
-        task.cancel()
+        telemetryRunToken = nil
         telemetryTask = nil
+        task.cancel()
         host?.setStatus(text(Copy.msfs2024.status.telemetry.stopped))
     }
 
     func updateTelemetryConfig(_ mutate: (inout TelemetryBridgeConfig) -> Void) {
         var cfg = telemetryState.config
         mutate(&cfg)
-        do {
-            let saved = try service.saveTelemetryBridgeConfig(cfg)
-            telemetryState.config = saved
-            updateATC(telemetry: telemetryState)
-            host?.setError(nil)
-        } catch {
-            host?.setError(error.localizedDescription)
+        let nextConfig = cfg
+        Task { @MainActor [weak self, service] in
+            do {
+                let saved = try await runOffMain { try service.saveTelemetryBridgeConfig(nextConfig) }
+                guard let self else { return }
+                self.telemetryState.config = saved
+                self.updateATC(telemetry: self.telemetryState)
+                self.host?.setError(nil)
+            } catch {
+                self?.host?.setError(error.localizedDescription)
+            }
         }
     }
 

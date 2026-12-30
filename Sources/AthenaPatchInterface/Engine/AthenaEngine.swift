@@ -62,6 +62,17 @@ public struct LibraryEntry: Equatable, Sendable, Identifiable {
 
     public var isOwnedAndInstalled: Bool { installation != nil }
 
+    /// Returns a copy of this entry with an updated `.env` profile without re-scanning Steam.
+    public func withActiveProfile(_ profile: GameProfile?) -> LibraryEntry {
+        LibraryEntry(
+            manifest: manifest,
+            installation: installation,
+            fixStatus: fixStatus,
+            activeProfile: profile,
+            recommendedProfile: recommendedProfile
+        )
+    }
+
     /// Effective standard `.env` values for the active graphics backend. When a `.runnerStack`
     /// manifest declares `d3dMetalEnv` and the user has selected `CX_GRAPHICS_BACKEND=d3dmetal`,
     /// those backend-specific overrides replace the default backend keys so switching backends is

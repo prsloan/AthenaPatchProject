@@ -24,6 +24,7 @@ extension Copy {
             public static let configured = CopyText(key: "common.label.configured", english: "Configured")
             public static let error = CopyText(key: "common.label.error", english: "Error")
             public static let none = CopyText(key: "common.label.none", english: "none")
+            public static let unknown = CopyText(key: "common.label.unknown", english: "unknown")
         }
 
         public enum status {

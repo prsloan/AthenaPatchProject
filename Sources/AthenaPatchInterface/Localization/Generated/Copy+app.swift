@@ -163,6 +163,7 @@ extension Copy {
             public static let revealAll = CopyText(key: "app.reportIssue.revealAll", english: "Reveal All in Finder")
             public static let copyDiagnostics = CopyText(key: "app.reportIssue.copyDiagnostics", english: "Copy Diagnostics")
             public static let clipboardLabel = CopyText(key: "app.reportIssue.clipboardLabel", english: "issue diagnostics")
+            public static let copied = CopyText(key: "app.reportIssue.copied", english: "Copied")
             public static let openGitHub = CopyText(key: "app.reportIssue.openGitHub", english: "Open Pre-Filled GitHub Issue")
             public static let preparing = CopyText(key: "app.reportIssue.preparing", english: "Gathering diagnostics…")
         }

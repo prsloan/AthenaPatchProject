@@ -131,7 +131,8 @@ final class AthenaClientViewModel: GameExtensionHost {
     var selection: SidebarSelection?
     var showUnowned: Bool = false {
         didSet {
-            Task { await refreshLibrary() }
+            guard showUnowned != oldValue else { return }
+            scheduleLibraryRefresh()
         }
     }
     var searchText: String = ""
@@ -183,17 +184,30 @@ final class AthenaClientViewModel: GameExtensionHost {
     var showingReportIssueSheet: Bool = false
     /// Game ID pre-selected inside the Report an Issue sheet (`nil` = General / App issue).
     var reportIssueGameId: String?
+    /// `true` while scanning/picking/revealing crash or Wine logs so double-clicks cannot open duplicate panels.
+    private(set) var isInspectingDiagnostics: Bool = false
     var crashResultsByGame: [String: GameCrashResult] = [:]
     /// Incrementing scroll request targeting a `.id(...)` anchor inside `GameDetailView`'s `ScrollView`.
     private(set) var scrollRequest: (id: Int, targetId: String)?
     private var detailSnapshots: [String: GameDetailSnapshot] = [:]
+    @ObservationIgnored private var hasBootstrapped: Bool = false
     @ObservationIgnored private var lastFocusRefreshAt: Date?
+    /// Serializes coalesced library refreshes so toggling `showUnowned` rapidly cannot apply stale results.
+    @ObservationIgnored private var libraryRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var libraryRefreshGeneration: Int = 0
+    /// Serializes rapid `.env` toggle writes per AppID so concurrent clicks never clobber each other.
+    @ObservationIgnored private var profileWriteTasks: [UInt32: Task<Void, Never>] = [:]
     /// The pass that refreshes the games other than the selected one, behind `refreshLibrary()`.
     @ObservationIgnored private var otherSnapshotsRefresh: Task<Void, Never>?
     /// When the latest release was last asked about, by the user or automatically.
     @ObservationIgnored private var lastUpdateCheckAt: Date?
     /// How stale the last check may get before returning to the app asks again.
     private static let automaticUpdateCheckInterval: TimeInterval = 6 * 60 * 60
+
+    deinit {
+        libraryRefreshTask?.cancel()
+        otherSnapshotsRefresh?.cancel()
+    }
 
     /// Available app update that is still strictly newer than the currently running version.
     var activeAppUpdate: AvailableAppUpdate? {
@@ -346,12 +360,14 @@ final class AthenaClientViewModel: GameExtensionHost {
     // MARK: - Loading
 
     func bootstrap() async {
+        lastFocusRefreshAt = Date()
         _ = detailExtensions
         await refreshReadiness()
         await refreshLibrary()
         if selection == nil, let first = entries.first {
             selection = .game(first.id)
         }
+        hasBootstrapped = true
         await ensureHookInstalledOnLaunch()
         await reportLastUpdateOutcome()
         if !skipAutomaticRemoteUpdateCheck {
@@ -394,11 +410,12 @@ final class AthenaClientViewModel: GameExtensionHost {
     /// that is already installed is left alone; System Readiness offers its update.
     private func ensureHookInstalledOnLaunch() async {
         guard hookStatus.needsFirstInstall else { return }
-        let progress = copyText(services.hookManager.needsSourceDownload
-            ? Copy.app.status.hookDownloadingAndInstalling
-            : Copy.app.status.hookInstalling)
         busyCount += 1
         defer { busyCount -= 1 }
+        let needsDownload = await runOffMain { [services] in services.hookManager.needsSourceDownload }
+        let progress = copyText(needsDownload
+            ? Copy.app.status.hookDownloadingAndInstalling
+            : Copy.app.status.hookInstalling)
         do {
             let result = try await showingProgress(progress) {
                 try await services.ensureHookInstalledIfReady()
@@ -417,17 +434,37 @@ final class AthenaClientViewModel: GameExtensionHost {
         }
     }
 
+    private func scheduleLibraryRefresh() {
+        libraryRefreshTask?.cancel()
+        libraryRefreshTask = Task { [weak self] in
+            await self?.refreshLibrary()
+        }
+    }
+
     func refreshLibrary() async {
+        let includeUnowned = showUnowned
+        libraryRefreshGeneration += 1
+        let generation = libraryRefreshGeneration
         do {
-            let loaded = try await services.engine.loadLibrary(includeUnowned: showUnowned)
+            let loaded = try await services.engine.loadLibrary(includeUnowned: includeUnowned)
+            guard !Task.isCancelled,
+                  generation == libraryRefreshGeneration,
+                  includeUnowned == showUnowned else {
+                return
+            }
             entries = loaded.sorted { lhs, rhs in
                 if lhs.isOwnedAndInstalled != rhs.isOwnedAndInstalled {
                     return lhs.isOwnedAndInstalled && !rhs.isOwnedAndInstalled
                 }
                 return lhs.manifest.title.localizedCaseInsensitiveCompare(rhs.manifest.title) == .orderedAscending
             }
+            if case .game(let selectedId) = selection,
+               !entries.contains(where: { $0.id == selectedId }) {
+                selection = entries.first.map { .game($0.id) }
+            }
             lastError = nil
         } catch {
+            guard generation == libraryRefreshGeneration else { return }
             lastError = copyText(Copy.app.failure.libraryScan(reason: error.localizedDescription))
         }
         // Anything that refreshes the library may also have changed Steam's config or the deployed
@@ -436,6 +473,7 @@ final class AthenaClientViewModel: GameExtensionHost {
         if let selectedEntry {
             await loadDetailSnapshot(for: selectedEntry)
         }
+        guard !Task.isCancelled, generation == libraryRefreshGeneration else { return }
         // The other games are refreshed behind this call, so it returns once the selected game is
         // current. One pass at a time: a newer refresh replaces the pass before it, which then
         // stops and writes nothing more, so an older reading never lands on top of a newer one.
@@ -510,6 +548,8 @@ final class AthenaClientViewModel: GameExtensionHost {
     }
 
     func rescanLibrary() async {
+        busyCount += 1
+        defer { busyCount -= 1 }
         await refreshReadiness()
         await refreshLibrary()
     }
@@ -517,6 +557,7 @@ final class AthenaClientViewModel: GameExtensionHost {
     /// Lightweight check when returning focus to the app: immediately detects a newer bundle
     /// replaced on disk (e.g. after `brew upgrade` in Terminal) and gently rescans after a gap.
     func handleAppBecameActive() async {
+        guard hasBootstrapped else { return }
         let now = Date()
         let (installReport, steamRunning) = await runOffMain { [services] in
             (services.appInspector.inspect(), services.isSteamRunning)
@@ -620,11 +661,14 @@ final class AthenaClientViewModel: GameExtensionHost {
         }
         await run { [self] in
             // Applying downloads whatever the fix (or hook) needs first, so say so while it happens.
-            let missingPayloads = entry.isOwnedAndInstalled
-                && !services.payloadRepository.missingPayloadSources(for: entry.manifest).isEmpty
-            let missingHook = entry.isOwnedAndInstalled
-                && entry.manifest.reliesOnNotProtonPlugins
-                && services.hookManager.needsSourceDownload
+            let (missingPayloads, missingHook) = await runOffMain { [services] in
+                let payloadsMissing = entry.isOwnedAndInstalled
+                    && !services.payloadRepository.missingPayloadSources(for: entry.manifest).isEmpty
+                let hookMissing = entry.isOwnedAndInstalled
+                    && entry.manifest.reliesOnNotProtonPlugins
+                    && services.hookManager.needsSourceDownload
+                return (payloadsMissing, hookMissing)
+            }
             let progress: String? = if missingPayloads {
                 copyText(Copy.gamedetail.status.downloadingPatchFiles(title: entry.manifest.title))
             } else if missingHook {
@@ -807,16 +851,32 @@ final class AthenaClientViewModel: GameExtensionHost {
     }
 
     /// Not counted as busy: toggles call this in quick succession and must stay responsive.
+    /// Writes are serialized per `appId` so rapid clicks never race on read-modify-write, and only
+    /// the mutated entry's `activeProfile` is updated in-place to avoid rescanning the whole library.
     func setProfileValue(_ value: String?, forKey key: String, appId: UInt32) async {
-        do {
-            _ = try await runOffMain { [services] in try services.engine.setProfileValue(value, forKey: key, appId: appId) }
-            statusBanner = copyText(value.map { Copy.gamedetail.status.profileValueUpdated(key: key, value: $0) }
-                ?? Copy.gamedetail.status.profileValueRemoved(key: key))
-            lastError = nil
-            await refreshLibrary()
-        } catch {
-            lastError = error.localizedDescription
+        let previous = profileWriteTasks[appId]
+        let task = Task { @MainActor [weak self] in
+            if let previous {
+                await previous.value
+            }
+            guard let self else { return }
+            do {
+                let updatedProfile = try await runOffMain { [services] in
+                    try services.engine.setProfileValue(value, forKey: key, appId: appId)
+                }
+                if let idx = self.entries.firstIndex(where: { $0.manifest.steamAppId == appId }) {
+                    let persistedProfile: GameProfile? = updatedProfile.values.isEmpty ? nil : updatedProfile
+                    self.entries[idx] = self.entries[idx].withActiveProfile(persistedProfile)
+                }
+                self.statusBanner = self.copyText(value.map { Copy.gamedetail.status.profileValueUpdated(key: key, value: $0) }
+                    ?? Copy.gamedetail.status.profileValueRemoved(key: key))
+                self.lastError = nil
+            } catch {
+                self.lastError = error.localizedDescription
+            }
         }
+        profileWriteTasks[appId] = task
+        await task.value
     }
 
     func ensureRuntimeHookUpToDate(for manifest: GameManifest) async -> FixOperationResult? {
@@ -972,8 +1032,9 @@ final class AthenaClientViewModel: GameExtensionHost {
             default:
                 shouldRefresh = hasRemoteHookUpdate || preferReleaseOverLocalBuild
             }
+            let needsSourceDownload = await runOffMain { [services] in services.hookManager.needsSourceDownload }
             return try await showingProgress(
-                (services.hookManager.needsSourceDownload || shouldRefresh)
+                (needsSourceDownload || shouldRefresh)
                     ? copyText(Copy.app.status.hookDownloadingForUpdate)
                     : nil
             ) {
@@ -1077,16 +1138,21 @@ final class AthenaClientViewModel: GameExtensionHost {
         }
     }
 
-    func scanLatestCrash(for entry: LibraryEntry) async {
-        let (latest, files) = await runOffMain { [services] in
-            let discovered = services.discoverDiagnosticFiles(for: entry)
-            return (discovered.latestCrashReport, discovered)
-        }
+    private func refreshDiagnosticFiles(for entry: LibraryEntry) async -> GameDiagnosticFiles {
+        let files = await runOffMain { [services] in services.discoverDiagnosticFiles(for: entry) }
         if var snap = detailSnapshots[entry.id], snap.diagnosticFiles != files {
             snap.diagnosticFiles = files
             detailSnapshots[entry.id] = snap
         }
-        guard let latest else {
+        return files
+    }
+
+    func scanLatestCrash(for entry: LibraryEntry) async {
+        guard !isInspectingDiagnostics else { return }
+        isInspectingDiagnostics = true
+        defer { isInspectingDiagnostics = false }
+        let files = await refreshDiagnosticFiles(for: entry)
+        guard let latest = files.latestCrashReport else {
             statusBanner = copyText(Copy.gamedetail.status.noCrashReports(title: entry.manifest.title))
             return
         }
@@ -1096,11 +1162,10 @@ final class AthenaClientViewModel: GameExtensionHost {
     /// Opens an `NSOpenPanel` positioned directly inside the game's crash-report or NotProton log
     /// folder so users don't have to hunt through hidden `~/Library/Application Support` paths.
     func pickAndInspectCrashLog(for entry: LibraryEntry) async {
-        let files = await runOffMain { [services] in services.discoverDiagnosticFiles(for: entry) }
-        if var snap = detailSnapshots[entry.id], snap.diagnosticFiles != files {
-            snap.diagnosticFiles = files
-            detailSnapshots[entry.id] = snap
-        }
+        guard !isInspectingDiagnostics else { return }
+        isInspectingDiagnostics = true
+        defer { isInspectingDiagnostics = false }
+        let files = await refreshDiagnosticFiles(for: entry)
         let panel = NSOpenPanel()
         panel.title = copyText(Copy.gamedetail.crash.inspectLogPanelTitle)
         panel.message = copyText(Copy.gamedetail.crash.inspectLogPanelMessage(title: entry.manifest.title))
@@ -1122,11 +1187,10 @@ final class AthenaClientViewModel: GameExtensionHost {
 
     /// Reveals the best available crash report or Wine log folder for `entry` in Finder.
     func revealPrimaryLogs(for entry: LibraryEntry) async {
-        let files = await runOffMain { [services] in services.discoverDiagnosticFiles(for: entry) }
-        if var snap = detailSnapshots[entry.id], snap.diagnosticFiles != files {
-            snap.diagnosticFiles = files
-            detailSnapshots[entry.id] = snap
-        }
+        guard !isInspectingDiagnostics else { return }
+        isInspectingDiagnostics = true
+        defer { isInspectingDiagnostics = false }
+        let files = await refreshDiagnosticFiles(for: entry)
         if let crash = files.latestCrashReport {
             Finder.reveal(crash)
         } else if let dir = files.crashReportDirectory {
@@ -1144,8 +1208,9 @@ final class AthenaClientViewModel: GameExtensionHost {
 
     func openReportIssueSheet(for entry: LibraryEntry? = nil) {
         if let entry {
-            reportIssueGameId = entry.id
-        } else if case .game(let id) = selection {
+            reportIssueGameId = entry.isOwnedAndInstalled ? entry.id : nil
+        } else if case .game(let id) = selection,
+                  entries.first(where: { $0.id == id })?.isOwnedAndInstalled == true {
             reportIssueGameId = id
         } else {
             reportIssueGameId = nil
@@ -1157,19 +1222,26 @@ final class AthenaClientViewModel: GameExtensionHost {
         gameId: String?,
         options: IssueReportOptions
     ) async -> IssueReportDraft {
-        let entry = gameId.flatMap { id in entries.first(where: { $0.id == id }) }
-        let compatSummary: String? = entry.flatMap { entry in
-            switch detailSnapshot(for: entry).compatTool {
-            case .configured(let activeTool, _, _): return activeTool
-            case .mismatch(let activeTool, _, _, _, _): return activeTool
-            case .toolMissing, .notApplicable: return nil
-            }
-        }
+        let entry = gameId.flatMap { id in entries.first(where: { $0.id == id && $0.isOwnedAndInstalled }) }
+        let cachedSnap = entry.flatMap { detailSnapshots[$0.id] }
         let crashResult = entry.flatMap { crashResultsByGame[$0.id] }
         let checks = readinessChecks
         let crashFileName = crashResult.map { URL(fileURLWithPath: $0.sourcePath).lastPathComponent }
         return await runOffMain { [services] in
-            services.buildIssueReportDraft(
+            let compatStatus: CompatToolStatus? = entry.map { e in
+                if let snap = cachedSnap, snap.isLoaded {
+                    return snap.compatTool
+                }
+                return services.steamConfig.compatToolStatus(for: e.manifest)
+            }
+            let compatSummary: String? = compatStatus.flatMap { status in
+                switch status {
+                case .configured(let activeTool, _, _): return activeTool
+                case .mismatch(let activeTool, _, _, _, _): return activeTool
+                case .toolMissing, .notApplicable: return nil
+                }
+            }
+            return services.buildIssueReportDraft(
                 readinessChecks: checks,
                 entry: entry,
                 compatToolSummary: compatSummary,
